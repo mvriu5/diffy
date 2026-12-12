@@ -156,7 +156,7 @@ export function LiveProvider({ items, login, children }: { items: TrackedItem[];
         lastFullRefresh = Date.now();
         router.refresh();
       });
-      // GitHub no longer accepts the token: a reload renews it (proxy) or leads to the sign-in.
+      // Reload to display the CLI authentication error instead of stale results.
       source.addEventListener("reauth", () => {
         disconnect();
         window.location.reload();

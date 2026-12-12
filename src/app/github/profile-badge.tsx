@@ -5,7 +5,7 @@ import { Popover } from "@base-ui/react/popover";
 import type { ContributionCalendar, Viewer } from "@/lib/github";
 import styles from "./profile.module.css";
 
-export function ProfileBadge({ viewer, canSignOut = true }: { viewer: Viewer; canSignOut?: boolean }) {
+export function ProfileBadge({ viewer }: { viewer: Viewer }) {
   return (
     <Popover.Root>
       <Popover.Trigger className={styles.trigger}>
@@ -34,17 +34,6 @@ export function ProfileBadge({ viewer, canSignOut = true }: { viewer: Viewer; ca
               {viewer.contributions.total.toLocaleString("de")} Beiträge im letzten Jahr
             </Popover.Description>
             <Heatmap calendar={viewer.contributions} />
-            {canSignOut && (
-              // A plain form POST: the sign-out route only accepts it from this site.
-              <form method="post" action="/auth/logout" className={styles.signOut}>
-                <button type="submit" className={styles.signOutButton}>
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                    <path d="M6 2.75H3.75a1 1 0 0 0-1 1v8.5a1 1 0 0 0 1 1H6M10.5 11l3-3-3-3M13.25 8H6" />
-                  </svg>
-                  Abmelden
-                </button>
-              </form>
-            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

@@ -219,35 +219,3 @@
 .legend > span:last-child {
   margin-left: 4px;
 }
-
-.signOut {
-  margin: 12px -4px -4px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-
-.signOutButton {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 30px;
-  padding: 0 8px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--fg-muted);
-  background: none;
-  border: 0;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.signOutButton:hover {
-  color: var(--fg);
-  background: var(--hover);
-}
-
-.signOutButton:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}

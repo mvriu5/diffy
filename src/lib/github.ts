@@ -159,9 +159,6 @@ export interface Overview {
   loadedAt: number;
 }
 
-/** No signed-in user (kept under its old name for callers that show a sign-in hint). */
-export { NotSignedInError as MissingTokenError };
-
 /** Override for GitHub Enterprise, e.g. https://github.example.com/api/graphql */
 const ENDPOINT = process.env.GITHUB_GRAPHQL_URL ?? "https://api.github.com/graphql";
 const PAGE_SIZE = 50;

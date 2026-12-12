@@ -29,6 +29,9 @@ try {
     await sleep(100);
   }
   assert.equal((await request("/github")).status, 403);
+  assert.equal((await request("/api/github/live")).status, 403);
+  assert.equal((await request("/github", { cookie: "dashboard-session=legacy" })).status, 403);
+  assert.equal((await request("/actions", { cookie: "gitboard-window=invalid" })).status, 403);
   assert.equal((await request("/auth/desktop", { "x-gitboard-window": "invalid" })).status, 404);
   const response = await request("/auth/desktop", { "x-gitboard-window": key });
   assert.equal(response.status, 303);
@@ -36,6 +39,9 @@ try {
   const cookie = response.headers.get("set-cookie");
   assert.match(cookie, /HttpOnly/i);
   const headers = { cookie: cookie.split(";")[0] };
+  for (const path of ["/login", "/auth/login", "/auth/callback", "/auth/logout"]) {
+    assert.equal((await request(path, headers)).status, 404, path);
+  }
   assert.equal((await request("/github", { ...headers, origin: "https://example.org" })).status, 403);
   assert.equal((await request("/", headers)).status, 307);
   console.log("Desktop window authentication passed");

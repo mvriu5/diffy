@@ -34,18 +34,12 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
-  ...(process.env.GITBOARD_BUILD_DESKTOP === "1" && { output: "standalone" }),
+  output: "standalone",
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
-  },
-  experimental: {
-    // Behind a reverse proxy whose public host differs from the forwarded one (comma separated).
-    serverActions: process.env.ALLOWED_ORIGINS
-      ? { allowedOrigins: process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim()) }
-      : undefined,
   },
 };
 

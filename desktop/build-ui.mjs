@@ -7,7 +7,6 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const runtime = join(root, "desktop/target/release/runtime");
 execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
   cwd: root,
-  env: { ...process.env, GITBOARD_BUILD_DESKTOP: "1" },
   stdio: "inherit",
 });
 

@@ -1,22 +1,18 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { cookies } from "next/headers";
-import { localTokenMode } from "./config";
 import { desktopAccess, desktopCookie } from "./desktop";
-import { accessTokenValid, decodeSession, SESSION_COOKIE } from "./session";
-import { touchUser } from "./user-state";
 
 /** Who a GitHub call is made for. */
 export interface Auth {
-  /** GitHub user id ("local" with the development token). */
-  userId: string;
-  login: string | null;
+  /** One account per desktop runtime. */
+  userId: "desktop";
   token: string;
 }
 
 export class NotSignedInError extends Error {
   constructor() {
-    super("Nicht angemeldet.");
+    super("GitHub-Anmeldung ungültig. Bitte GitHub CLI prüfen und Gitboard neu starten.");
   }
 }
 
@@ -28,34 +24,21 @@ export function runAs<T>(auth: Auth, fn: () => T): T {
   return background.run(auth, fn);
 }
 
-/**
- * The current user's GitHub token: from the background context if set, else from the
- * request's session cookie (renewed by the proxy before it expires). Every GitHub call
- * goes through here, so nothing reaches GitHub without a signed-in user.
- */
+/** Only this window and its background tasks can use the native client's token. */
 export async function getAuth(): Promise<Auth> {
   const bound = background.getStore();
   if (bound) return bound;
 
-  if (localTokenMode()) {
-    return { userId: "local", login: null, token: process.env.GITHUB_TOKEN! };
-  }
-  let cookie: string | undefined;
+  let key: string | undefined;
   try {
-    const jar = await cookies();
-    if (desktopAccess(jar.get(desktopCookie)?.value)) {
-      return { userId: "desktop", login: null, token: process.env.GITBOARD_WINDOW_TOKEN! };
-    }
-    cookie = jar.get(SESSION_COOKIE)?.value;
+    key = (await cookies()).get(desktopCookie)?.value;
   } catch {
     // Outside a request (and outside runAs): nobody to act for.
     throw new NotSignedInError();
   }
-  const session = decodeSession(cookie);
-  if (!session || !accessTokenValid(session)) throw new NotSignedInError();
-  const auth = { userId: session.uid, login: session.login, token: session.at };
-  touchUser(auth);
-  return auth;
+  const token = process.env.GITBOARD_WINDOW_TOKEN;
+  if (!token || !desktopAccess(key)) throw new NotSignedInError();
+  return { userId: "desktop", token };
 }
 
 /** Like getAuth, but null instead of an error. */

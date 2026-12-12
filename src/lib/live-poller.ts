@@ -1,6 +1,6 @@
 import "server-only";
 import { getAuth, NotSignedInError, runAs, type Auth } from "./auth/context";
-import { latestAuth, onDrop } from "./auth/user-state";
+import { onDrop } from "./auth/user-state";
 import { checkFeeds } from "./change-feed";
 import { getLiveStatus, getRateBudget, invalidateOverview, type LiveStatus } from "./github";
 import { getMainStatuses, getRecentPushes, userReposPushed, type RecentPush } from "./pushes";
@@ -30,12 +30,11 @@ interface Subscriber {
 }
 
 /**
- * One poller per signed-in user with open tabs, shared by all of that user's tabs.
- * Each runs with its own user's token, so nothing one user sees reaches another.
+ * Share a poller across live subscriptions in the desktop runtime.
  */
 interface UserPoller {
   generation: symbol;
-  /** Token at subscription; renewed tokens are picked up through latestAuth. */
+  /** GitHub CLI credentials for this desktop runtime. */
   auth: Auth;
   status: {
     subscribers: Set<Subscriber>;
@@ -55,7 +54,7 @@ interface UserPoller {
   };
   /** The list itself changed on GitHub (new assignment or review request). */
   refresh: Set<SignalListener>;
-  /** The token stopped working: the tab reconnects, which renews it or asks to sign in. */
+  /** Signal the window when GitHub stops accepting the token. */
   reauth: Set<SignalListener>;
 }
 
@@ -84,9 +83,6 @@ function pollerFor(auth: Auth): UserPoller {
   return p;
 }
 
-/** The freshest token for this poller's user. */
-const authOf = (p: UserPoller) => latestAuth(p.auth.userId) ?? p.auth;
-
 function stopAll(p: UserPoller) {
   if (p.status.timer) clearTimeout(p.status.timer);
   if (p.pushes.timer) clearTimeout(p.pushes.timer);
@@ -106,7 +102,7 @@ function signedOut(p: UserPoller) {
  * so the full overview reloads always have points left.
  */
 function nextDelay(p: UserPoller, failed: boolean): number {
-  const budget = getRateBudget(authOf(p));
+  const budget = getRateBudget(p.auth);
   const untilReset = budget ? Math.max(budget.resetAt - Date.now(), 0) + 2_000 : 60_000;
   if (budget && budget.remaining <= 50) return untilReset;
   if (failed) return 60_000;
@@ -138,7 +134,7 @@ async function tick(p: UserPoller) {
   s.running = true;
   let failed = false;
   try {
-    await runAs(authOf(p), async () => {
+    await runAs(p.auth, async () => {
       const all = [...new Set([...s.subscribers].flatMap((sub) => sub.ids))];
       const issuesDue = Date.now() - s.lastIssuePoll >= ISSUE_INTERVAL_MS || Date.now() < s.hotUntil;
       // Known issues ride along only every few minutes; unknown ids are always fetched.
@@ -222,7 +218,7 @@ async function pushTick(p: UserPoller) {
   if (p.generation !== GENERATION) return;
   if (ps.running || ps.listeners.size === 0) return;
   ps.running = true;
-  const auth = authOf(p);
+  const auth = p.auth;
   try {
     await runAs(auth, async () => {
       // Free feeds first (ETag, 304 when unchanged); GraphQL only when they report something.

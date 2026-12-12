@@ -1,6 +1,5 @@
 import { connection } from "next/server";
-import { redirect } from "next/navigation";
-import { getOverview, MissingTokenError, type Overview } from "@/lib/github";
+import { getOverview, type Overview } from "@/lib/github";
 import { HeaderActions } from "@/components/header-slot";
 import { NewIssueButton } from "./create-issue-dialog";
 import { NotificationsButton } from "./notifications-button";
@@ -22,8 +21,6 @@ export async function GithubOverview() {
   try {
     overview = await getOverview();
   } catch (error) {
-    // Session gone or token revoked at GitHub: sign in again.
-    if (error instanceof MissingTokenError) redirect("/login?next=/github");
     return (
       <div className={styles.notice}>
         <strong>GitHub konnte nicht geladen werden.</strong>

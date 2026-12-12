@@ -31,13 +31,16 @@ recently pushed repositories, skipping archived ones. The app refreshes every
 two minutes and loads runs only while Actions is selected. Click a row to
 open GitHub for details and edits. The web app retains the full editing workflow.
 
-1. Install [GitHub CLI](https://cli.github.com/) and run `gh auth login --hostname github.com`.
-   Check access with `gh auth status`. Desktop uses the CLI's active github.com
-   account and does not read the web app's .env files.
-2. Download the matching artifact from a **Desktop** GitHub Actions run and
-   extract it. Run `gitboard.exe` on Windows or unzip `Gitboard-macOS.zip`
-   and launch `Gitboard.app` on macOS. These are development builds without
-   publisher signing or notarization.
+Windows [MSIX packages](desktop/windows/README.md) include GitHub CLI and a
+Start menu entry. The **Desktop** workflow produces unsigned development
+artifacts. A Store submission requires Partner Center identity values and
+Microsoft certification before users can install the Store-signed package.
+
+For the standalone Windows executable and macOS app, install
+[GitHub CLI](https://cli.github.com/) separately. Launch Gitboard and select
+**Mit GitHub anmelden** if prompted. Enter the displayed code at
+[github.com/login/device](https://github.com/login/device). Gitboard uses
+the CLI's active github.com account and does not read the web app's .env files.
 
 To build locally, install stable Rust and the native build tools (Xcode on
 macOS or Visual Studio's Desktop development with C++ workload and Windows SDK

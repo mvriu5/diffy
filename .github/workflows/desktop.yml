@@ -1,8 +1,16 @@
 name: Desktop
 on:
+  push:
+    branches: [main]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
   pull_request:
     paths: ["desktop/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
+    inputs:
+      store:
+        description: Build an unsigned MSIX using Partner Center identity variables
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,7 +39,25 @@ jobs:
           cp target/release/gitboard Gitboard.app/Contents/MacOS/
           codesign --force --sign - Gitboard.app
           ditto -c -k --keepParent Gitboard.app Gitboard-macOS.zip
-      - uses: actions/upload-artifact@v4
+      - name: Build and verify Windows MSIX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSIX_NAME: ${{ vars.MSIX_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
+          STORE_BUILD: ${{ inputs.store }}
+        run: |
+          $store = $env:STORE_BUILD -eq 'true'
+          ./windows/package.ps1 -Version "1.0.$env:GITHUB_RUN_NUMBER.0" -Store:$store
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: Gitboard-MSIX-${{ inputs.store && 'Store' || 'Preview' }}-X64
+          if-no-files-found: error
+          path: desktop/target/msix/*.msix
+      - uses: actions/upload-artifact@v7
         with:
           name: Gitboard-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error

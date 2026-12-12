@@ -1,9 +1,21 @@
 use serde::{Deserialize, de::DeserializeOwned};
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-fn api<T: DeserializeOwned>(args: &[&str]) -> Result<T> {
+fn cli() -> Command {
+    #[cfg(windows)]
+    let mut gh = {
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("tools/gh.exe")));
+        match bundled {
+            Some(path) if path.is_file() => Command::new(path),
+            _ => Command::new("gh"),
+        }
+    };
+    #[cfg(not(windows))]
     let mut gh = Command::new("gh");
     #[cfg(target_os = "macos")]
     gh.env(
@@ -18,16 +30,66 @@ fn api<T: DeserializeOwned>(args: &[&str]) -> Result<T> {
         use std::os::windows::process::CommandExt;
         gh.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    let output = gh
+    gh.env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1");
+    gh
+}
+
+// gh writes instructions and diagnostics to stderr. Only surface the device code.
+fn device_code(line: &str) -> Option<&str> {
+    let (_, code) = line.split_once("First copy your one-time code: ")?;
+    let code = code.trim();
+    let valid = code.len() == 9
+        && code.bytes().enumerate().all(|(i, b)| {
+            if i == 4 {
+                b == b'-'
+            } else {
+                b.is_ascii_uppercase() || b.is_ascii_digit()
+            }
+        });
+    valid.then_some(code)
+}
+
+pub fn login(codes: async_channel::Sender<String>) -> Result<()> {
+    let mut child = cli()
+        .args([
+            "auth",
+            "login",
+            "--hostname",
+            "github.com",
+            "--web",
+            "--clipboard=false",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "GitHub CLI konnte nicht gestartet werden.")?;
+    let stderr = child.stderr.take().expect("piped stderr");
+    for line in BufReader::new(stderr)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
+        if let Some(code) = device_code(&line) {
+            let _ = codes.try_send(code.to_owned());
+        }
+    }
+    if child.wait().is_ok_and(|status| status.success()) {
+        Ok(())
+    } else {
+        Err("Anmeldung fehlgeschlagen oder Code abgelaufen. Bitte erneut versuchen.")
+    }
+}
+
+fn api<T: DeserializeOwned>(args: &[&str]) -> Result<T> {
+    let output = cli()
         .args(["api", "--hostname", "github.com"])
         .args(args)
-        .env("GH_PROMPT_DISABLED", "1")
         .output()
         .map_err(|_| "GitHub CLI fehlt. Installiere gh und führe gh auth login aus.")?;
     if !output.status.success() {
-        return Err(
-            "GitHub nicht erreichbar. Verbindung, Berechtigungen und gh auth status prüfen.",
-        );
+        return Err("GitHub-Daten nicht verfügbar. Bitte Anmeldung und Verbindung prüfen.");
     }
     serde_json::from_slice(&output.stdout).map_err(|_| "Unerwartete Antwort von GitHub.")
 }
@@ -207,6 +269,19 @@ pub fn activity(login: &str) -> Result<Activity> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_displays_device_codes() {
+        assert_eq!(
+            device_code("! First copy your one-time code: AB12-CD34"),
+            Some("AB12-CD34")
+        );
+        assert_eq!(device_code("diagnostic: AB12-CD34"), None);
+        assert_eq!(
+            device_code("! First copy your one-time code: invalid"),
+            None
+        );
+    }
 
     #[test]
     fn distinguishes_issues_and_pr_checks() {

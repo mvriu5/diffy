@@ -26,6 +26,8 @@ struct Board {
     data: Option<github::Overview>,
     activity: Option<github::Activity>,
     loading: bool,
+    signing_in: bool,
+    code: Option<String>,
     error: Option<&'static str>,
 }
 
@@ -44,6 +46,38 @@ impl Board {
         })
         .detach();
         board
+    }
+
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.signing_in = true;
+        self.error = None;
+        cx.notify();
+        let (sender, receiver) = async_channel::bounded(1);
+        let task = cx.background_spawn(async move { github::login(sender) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(code) = receiver.recv().await {
+                let _ = this.update(cx, |board, cx| {
+                    board.code = Some(code);
+                    cx.notify();
+                });
+            }
+            let result = task.await;
+            let _ = this.update(cx, |board, cx| {
+                board.loading = false;
+                board.signing_in = false;
+                board.code = None;
+                match result {
+                    Ok(()) => board.refresh(cx),
+                    Err(message) => board.error = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -100,7 +134,7 @@ impl Board {
             return list.child(note(if self.loading {
                 "GitHub wird geladen …"
             } else {
-                "Nach der Anmeldung auf „Aktualisieren“ klicken."
+                "Melde dich an, um deine Aufgaben und Reviews zu sehen."
             }));
         };
         if self.tab == Tab::Actions {
@@ -326,7 +360,50 @@ impl Render for Board {
             .when_some(self.error, |el, msg| {
                 el.child(div().px_6().pt_4().text_color(rgb(0xffad81)).child(msg))
             })
-            .child(self.list())
+            .when(self.data.is_none() && !self.loading, |el| {
+                el.child(
+                    div().px_6().pt_4().flex().child(
+                        div()
+                            .id("sign-in")
+                            .rounded_md()
+                            .bg(rgb(0x20344e))
+                            .text_color(rgb(BLUE))
+                            .cursor_pointer()
+                            .px_4()
+                            .py_2()
+                            .child("Mit GitHub anmelden")
+                            .on_click(cx.listener(|board, _, _, cx| board.sign_in(cx))),
+                    ),
+                )
+            })
+            .when(self.signing_in, |el| {
+                let mut panel = div().p_6().flex().flex_col().gap_4();
+                if let Some(code) = &self.code {
+                    panel = panel
+                        .child("Gib diesen Code nur auf github.com/login/device ein.")
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::BOLD)
+                                .child(code.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("device-login")
+                                .text_color(rgb(BLUE))
+                                .cursor_pointer()
+                                .child("GitHub im Browser öffnen ↗")
+                                .on_click(|_, _, cx| {
+                                    cx.open_url("https://github.com/login/device")
+                                }),
+                        )
+                        .child(note("Warte auf Bestätigung …"));
+                } else {
+                    panel = panel.child(note("Anmeldecode wird angefordert …"));
+                }
+                el.child(panel)
+            })
+            .when(!self.signing_in, |el| el.child(self.list()))
     }
 }
 

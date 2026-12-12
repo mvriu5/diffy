@@ -1,30 +1,32 @@
 # gitboard
 
-Ein schlankes Dashboard für deine Arbeit auf GitHub: zugewiesene Issues und Pull Requests, Review-Anfragen und Pipelines auf einen Blick, mit Live-Status statt ständigem Neuladen.
+A lean dashboard for your work on GitHub: assigned issues and pull requests, review requests and pipelines at a glance, with live status instead of constant reloading.
 
-## Funktionen
+## Features
 
 **Todos** (`/github`)
-- Zugewiesene Issues und PRs, nach Repository gruppiert; PRs erscheinen unter dem Issue, das sie schließen
-- Eigener Bereich „Review angefragt“, Dependabot-PRs zusammengefasst als „Dependency Updates“
-- Live-Status per Server-Sent Events: CI, Merge-Konflikte, Reviews und Kommentare
-- Details direkt in der Zeile: Beschreibung, Kommentare, Änderungen (Diff mit Syntax-Highlighting), Pipeline mit Job-Logs
-- Aktionen: Mergen, Schließen und Wiedereröffnen (mit Rückgängig), Reviews, Kommentare
-- Projekt-Status und Sprint (GitHub Projects) sowie „Blockiert durch“ inline bearbeiten
-- Issue anlegen, auch mehrere hintereinander
-- Nach einem Push: Hinweis mit Dialog zum Anlegen des Pull Requests
-- Benachrichtigungen, Rate-Limit-Anzeige, Tastenkürzel
+- Assigned issues and PRs, grouped by repository; PRs appear under the issue they close
+- A separate "review requested" section; Dependabot PRs are grouped as "Dependency Updates"
+- Live status via Server-Sent Events: CI, merge conflicts, reviews and comments
+- Details right in the row: description, comments, changes (diff with syntax highlighting), pipeline with job logs
+- Actions: merge, close and reopen (with undo), reviews, comments
+- Edit project status and sprint (GitHub Projects) and "blocked by" inline
+- Create issues, including several in a row
+- After a push: a prompt with a dialog to open the pull request
+- Notifications, rate-limit display, keyboard shortcuts
 
 **Actions** (`/actions`)
-- Deine letzten Workflow-Runs über alle Repositories
+- Your latest workflow runs across all repositories
 
-## Technik
+The interface is in German.
 
-[Next.js 16](https://nextjs.org) (App Router, Cache Components) · React 19 · [Base UI](https://base-ui.com) · CSS Modules · [Shiki](https://shiki.style). GitHub wird über GraphQL und REST angesprochen. Unveränderte REST-Abfragen werden per ETag beantwortet und kosten kein Rate-Limit.
+## Stack
 
-## Lokal starten
+[Next.js 16](https://nextjs.org) (App Router, Cache Components) · React 19 · [Base UI](https://base-ui.com) · CSS Modules · [Shiki](https://shiki.style). GitHub is accessed via GraphQL and REST. REST requests for unchanged data are answered via ETag and cost no rate limit.
 
-Voraussetzung: Node.js 20 oder neuer.
+## Run locally
+
+Requires Node.js 20 or newer.
 
 ```bash
 npm install
@@ -32,54 +34,54 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Dann <http://localhost:3000> öffnen.
+Then open <http://localhost:3000>.
 
-Für die lokale Entwicklung reicht ein persönlicher Token in `.env.local`: ein [klassischer Personal Access Token](https://github.com/settings/tokens) mit den Scopes `repo`, `read:org`, `project` und `notifications`.
+For local development, a personal token in `.env.local` is enough: a [classic personal access token](https://github.com/settings/tokens) with the scopes `repo`, `read:org`, `project` and `notifications`.
 
 ```env
 GITHUB_TOKEN=ghp_…
 ```
 
-Ohne eingerichtete OAuth App nutzt `next dev` diesen Token für alle Anfragen. In Produktion wird er nie verwendet.
+Without an OAuth app configured, `next dev` uses this token for all requests. In production it is never used.
 
-## Anmeldung einrichten (für den Betrieb mit mehreren Nutzern)
+## Set up sign-in (for multiple users)
 
-Jeder Nutzer meldet sich mit seinem eigenen GitHub-Account an. Alle Anfragen laufen mit seinem Token, deshalb sieht und ändert jeder nur, was er auf GitHub auch darf.
+Each user signs in with their own GitHub account. Every request runs with their token, so everyone sees and changes only what GitHub allows them to.
 
-1. **OAuth App anlegen** unter [GitHub → Settings → Developer settings → OAuth Apps](https://github.com/settings/developers):
-   - Homepage URL: `https://<deine-domain>`
-   - Authorization callback URL: `https://<deine-domain>/auth/callback` (lokal `http://localhost:3000/auth/callback`)
-2. **Client Secret erzeugen** und mit der Client ID eintragen:
+1. **Create an OAuth app** under [GitHub → Settings → Developer settings → OAuth Apps](https://github.com/settings/developers):
+   - Homepage URL: `https://<your-domain>`
+   - Authorization callback URL: `https://<your-domain>/auth/callback` (locally `http://localhost:3000/auth/callback`)
+2. **Generate a client secret** and set it together with the client ID:
 
    ```env
    GITHUB_CLIENT_ID=…
    GITHUB_CLIENT_SECRET=…
-   SESSION_SECRET=…   # mindestens 32 Zeichen
+   SESSION_SECRET=…   # at least 32 characters
    ```
 
-   Ein `SESSION_SECRET` erzeugst du so:
+   Generate a `SESSION_SECRET` with:
 
    ```bash
    node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
    ```
 
-3. **Organisationen freigeben:** Hat eine Organisation den Zugriff für fremde OAuth Apps eingeschränkt, muss ein Admin die App einmal erlauben. Sonst fehlen ihre Repositories.
+3. **Approve it in organizations:** if an organization restricts third-party OAuth app access, an admin has to approve the app once. Otherwise its repositories are missing.
 
-Eine GitHub App funktioniert ebenfalls, ihre Tokens laufen ab und werden automatisch erneuert. GitHub gibt diesen Tokens aber keinen Zugriff auf Benachrichtigungen, und die App muss in jeder Organisation installiert werden. Deshalb ist die OAuth App die empfohlene Variante.
+A GitHub App works too; its tokens expire and are renewed automatically. However, GitHub gives these tokens no access to notifications, and the app has to be installed in every organization. That is why the OAuth app is the recommended option.
 
-### Umgebungsvariablen
+### Environment variables
 
-| Variable | Pflicht | Beschreibung |
+| Variable | Required | Description |
 | --- | --- | --- |
-| `GITHUB_CLIENT_ID` | ja | Client ID der OAuth App |
-| `GITHUB_CLIENT_SECRET` | ja | Client Secret der OAuth App |
-| `SESSION_SECRET` | ja | Schlüssel für die Session-Cookies, ≥ 32 Zeichen; ändern meldet alle ab |
-| `APP_URL` | hinter Proxy | Öffentliche Adresse, z. B. `https://gitboard.example.com` |
-| `ALLOWED_ORIGINS` | hinter Proxy | Zusätzlich erlaubte Hosts für Server Actions (kommagetrennt) |
-| `ALLOWED_LOGINS` | nein | Nur diese GitHub-Logins dürfen sich anmelden (kommagetrennt) |
-| `GITHUB_OAUTH_SCOPES` | nein | Standard: `repo read:org project notifications` |
-| `GITHUB_TOKEN` | nein | Nur für `next dev` ohne OAuth App |
-| `GITHUB_WEB_URL`, `GITHUB_GRAPHQL_URL`, `GITHUB_REST_URL` | nein | Für GitHub Enterprise |
+| `GITHUB_CLIENT_ID` | yes | Client ID of the OAuth app |
+| `GITHUB_CLIENT_SECRET` | yes | Client secret of the OAuth app |
+| `SESSION_SECRET` | yes | Key for the session cookies, ≥ 32 characters; changing it signs everyone out |
+| `APP_URL` | behind a proxy | Public address, e.g. `https://gitboard.example.com` |
+| `ALLOWED_ORIGINS` | behind a proxy | Additional allowed hosts for Server Actions (comma-separated) |
+| `ALLOWED_LOGINS` | no | Only these GitHub logins may sign in (comma-separated) |
+| `GITHUB_OAUTH_SCOPES` | no | Default: `repo read:org project notifications` |
+| `GITHUB_TOKEN` | no | Only for `next dev` without an OAuth app |
+| `GITHUB_WEB_URL`, `GITHUB_GRAPHQL_URL`, `GITHUB_REST_URL` | no | For GitHub Enterprise |
 
 ## Hosting
 
@@ -88,24 +90,24 @@ npm run build
 npm start
 ```
 
-- **Dauerhaft laufender Node-Server**, z. B. Docker auf einem VPS, Railway oder Fly.io. Serverless-Plattformen passen nicht: Live-Stream, Hintergrund-Polling und Caches brauchen einen durchgehend laufenden Prozess.
-- **Genau eine Instanz:** Caches und Poller liegen im Arbeitsspeicher.
-- **HTTPS ist Pflicht:** In Produktion sind die Cookies `Secure`, und HSTS ist aktiv.
+- **A long-running Node server**, e.g. Docker on a VPS, Railway or Fly.io. Serverless platforms don't fit: the live stream, background polling and caches need a process that keeps running.
+- **Exactly one instance:** caches and pollers live in memory.
+- **HTTPS is required:** in production the cookies are `Secure` and HSTS is on.
 
-## Sicherheit
+## Security
 
-- **Login** über GitHub OAuth mit `state` (gegen CSRF) und PKCE. Nach dem Login geht es nur auf Pfade der eigenen Seite zurück.
-- **Session** als Cookie mit `httpOnly`, `Secure` und `SameSite=Lax`, verschlüsselt mit AES-256-GCM. Im Browser liegt nur verschlüsselter Text. Nach 30 Tagen ist eine neue Anmeldung nötig.
-- **Abmelden** widerruft den Token bei GitHub und löscht die Browser-Daten der Seite.
-- **Login-Pflicht:** Der Proxy (`src/proxy.ts`) prüft jede Anfrage, zusätzlich prüft jede GitHub-Anfrage die Session selbst.
-- **Keine geteilten Daten:** Caches, ETags, Poller und Benachrichtigungen sind pro Nutzer getrennt.
-- **Security-Header:** CSP, HSTS, `X-Frame-Options: DENY`, `nosniff` und `Referrer-Policy`.
+- **Sign-in** via GitHub OAuth with `state` (against CSRF) and PKCE. After sign-in, users are only sent back to paths on this site.
+- **Session** in a cookie with `httpOnly`, `Secure` and `SameSite=Lax`, encrypted with AES-256-GCM. The browser holds only ciphertext. Signing in again is required after 30 days.
+- **Signing out** revokes the token at GitHub and clears the site's data in the browser.
+- **Sign-in required:** the proxy (`src/proxy.ts`) checks every request, and every GitHub request checks the session itself as well.
+- **No shared data:** caches, ETags, pollers and notifications are kept separate per user.
+- **Security headers:** CSP, HSTS, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy`.
 
-## Skripte
+## Scripts
 
-| Befehl | |
+| Command | |
 | --- | --- |
-| `npm run dev` | Entwicklungsserver |
-| `npm run build` | Produktions-Build |
-| `npm start` | Produktionsserver |
+| `npm run dev` | Development server |
+| `npm run build` | Production build |
+| `npm start` | Production server |
 | `npm run lint` | ESLint |

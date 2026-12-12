@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { localTokenMode } from "@/lib/auth/config";
+import { desktopAccess, desktopCookie } from "@/lib/auth/desktop";
 import {
   accessTokenValid,
   cookieOptions,
@@ -21,6 +22,16 @@ const PUBLIC = [/^\/login(\/|$)/, /^\/auth\//];
  */
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  if (process.env.GITBOARD_WINDOW_KEY) {
+    const origin = process.env.APP_URL;
+    const from = request.headers.get("origin");
+    if (origin && request.headers.get("host") === new URL(origin).host &&
+        (!from || from === origin) &&
+        (pathname === "/auth/desktop" || desktopAccess(request.cookies.get(desktopCookie)?.value))) {
+      return NextResponse.next();
+    }
+    return new NextResponse(null, { status: 403 });
+  }
   if (PUBLIC.some((p) => p.test(pathname)) || localTokenMode()) return NextResponse.next();
 
   const deny = () => {

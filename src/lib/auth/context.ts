@@ -2,6 +2,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { cookies } from "next/headers";
 import { localTokenMode } from "./config";
+import { desktopAccess, desktopCookie } from "./desktop";
 import { accessTokenValid, decodeSession, SESSION_COOKIE } from "./session";
 import { touchUser } from "./user-state";
 
@@ -41,7 +42,11 @@ export async function getAuth(): Promise<Auth> {
   }
   let cookie: string | undefined;
   try {
-    cookie = (await cookies()).get(SESSION_COOKIE)?.value;
+    const jar = await cookies();
+    if (desktopAccess(jar.get(desktopCookie)?.value)) {
+      return { userId: "desktop", login: null, token: process.env.GITBOARD_WINDOW_TOKEN! };
+    }
+    cookie = jar.get(SESSION_COOKIE)?.value;
   } catch {
     // Outside a request (and outside runAs): nobody to act for.
     throw new NotSignedInError();

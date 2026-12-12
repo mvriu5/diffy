@@ -34,6 +34,14 @@ $work = New-Item -ItemType Directory -Path (Join-Path $target ([guid]::NewGuid()
 $stage = New-Item -ItemType Directory -Path (Join-Path $work.FullName 'package')
 $tools = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'tools')
 Copy-Item -LiteralPath $Executable -Destination "$stage/gitboard.exe"
+$runtime = Join-Path (Split-Path -Parent (Resolve-Path $Executable)) 'runtime'
+foreach ($required in 'node.exe', 'server.js', 'start.cjs', '.next/static') {
+    if (!(Test-Path -LiteralPath "$runtime/$required")) { throw 'Run node desktop/build-ui.mjs before packaging.' }
+}
+if (Get-ChildItem -LiteralPath $runtime -Force -Recurse -Filter '.env*') {
+    throw 'Refusing to package local environment files.'
+}
+Copy-Item -LiteralPath $runtime -Destination "$stage/runtime" -Recurse -Force
 Copy-Item -LiteralPath "$PSScriptRoot/Assets" -Destination $stage.FullName -Recurse
 
 # Pin the official binary together with its license and verify it before extraction.
@@ -46,6 +54,9 @@ if ((Get-FileHash $archive).Hash -ne 'c3614688f33174151507c695fecdcf6cb66455106a
 }
 Expand-Archive -LiteralPath $archive -DestinationPath "$work/gh"
 Copy-Item -LiteralPath "$work/gh/bin/gh.exe", "$work/gh/LICENSE" -Destination $tools.FullName
+
+& tar.exe -a -cf "$target/Gitboard-Windows.zip" -C $stage.FullName gitboard.exe runtime tools
+if ($LASTEXITCODE) { throw 'Portable packaging failed.' }
 
 [xml]$manifest = Get-Content -LiteralPath "$PSScriptRoot/AppxManifest.xml" -Raw
 $package = $manifest.Package

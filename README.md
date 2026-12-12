@@ -22,31 +22,33 @@ The interface is in German.
 
 ## Desktop for macOS and Windows
 
-The native [GPUI](https://github.com/zed-industries/gpui) client in
-[`desktop/`](desktop/) works independently of Next.js. It groups assigned
-issues and pull requests and review requests by repository, with CI, review
-and conflict indicators. Each list shows up to 100 recently updated entries.
-Actions shows up to ten of your runs per repository across the twelve most
-recently pushed repositories, skipping archived ones. The app refreshes every
-two minutes and loads runs only while Actions is selected. Click a row to
-open GitHub for details and edits. The web app retains the full editing workflow.
+The [GPUI](https://github.com/zed-industries/gpui) window in [`desktop/`](desktop/)
+hosts the same dashboard components, CSS, fonts, shortcuts, live updates and
+server actions as the web app. Wry embeds WebView2 on Windows and WKWebView
+on macOS. A bundled Node runtime starts Next.js on a random loopback port
+with a private window key and exits when the window closes. No separate
+server, Node installation or browser tab is needed to run the packaged app.
 
 Windows [MSIX packages](desktop/windows/README.md) include GitHub CLI and a
 Start menu entry. The **Desktop** workflow produces unsigned development
 artifacts. A Store submission requires Partner Center identity values and
 Microsoft certification before users can install the Store-signed package.
 
-For the standalone Windows executable and macOS app, install
-[GitHub CLI](https://cli.github.com/) separately. Launch Gitboard and select
+For Windows, extract the portable Gitboard-Windows.zip with its runtime and
+tools folders intact and run gitboard.exe. For macOS and local source builds,
+install [GitHub CLI](https://cli.github.com/) separately. Launch Gitboard and select
 **Mit GitHub anmelden** if prompted. Enter the displayed code at
 [github.com/login/device](https://github.com/login/device). Gitboard uses
 the CLI's active github.com account and does not read the web app's .env files.
 
-To build locally, install stable Rust and the native build tools (Xcode on
+To build locally, install Node.js 24, stable Rust and the native build tools (Xcode on
 macOS or Visual Studio's Desktop development with C++ workload and Windows SDK
 on Windows), then run:
 
 ```sh
+npm ci
+node desktop/build-ui.mjs
+node desktop/test-ui.mjs
 cd desktop
 cargo test --locked
 cargo run --release --locked

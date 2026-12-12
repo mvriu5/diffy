@@ -34,6 +34,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  ...(process.env.GITBOARD_BUILD_DESKTOP === "1" && { output: "standalone" }),
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,

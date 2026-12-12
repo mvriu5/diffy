@@ -2,9 +2,9 @@ name: Desktop
 on:
   push:
     branches: [main]
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "src/**", "public/**", "next.config.ts", "package*.json", "tsconfig.json", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "src/**", "public/**", "next.config.ts", "package*.json", "tsconfig.json", ".github/workflows/desktop.yml"]
   workflow_dispatch:
     inputs:
       store:
@@ -27,6 +27,14 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        working-directory: .
+      - run: node build-ui.mjs
+      - run: node test-ui.mjs
       - run: rustup update stable --no-self-update
       - run: cargo +stable fmt --check
       - run: cargo +stable test --release --locked
@@ -37,6 +45,7 @@ jobs:
           mkdir -p Gitboard.app/Contents/MacOS
           cp Info.plist Gitboard.app/Contents/
           cp target/release/gitboard Gitboard.app/Contents/MacOS/
+          cp -R target/release/runtime Gitboard.app/Contents/MacOS/
           codesign --force --sign - Gitboard.app
           ditto -c -k --keepParent Gitboard.app Gitboard-macOS.zip
       - name: Build and verify Windows MSIX
@@ -61,4 +70,4 @@ jobs:
         with:
           name: Gitboard-${{ runner.os }}-${{ runner.arch }}
           if-no-files-found: error
-          path: ${{ runner.os == 'macOS' && 'desktop/Gitboard-macOS.zip' || 'desktop/target/release/gitboard.exe' }}
+          path: ${{ runner.os == 'macOS' && 'desktop/Gitboard-macOS.zip' || 'desktop/target/msix/Gitboard-Windows.zip' }}

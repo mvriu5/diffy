@@ -194,6 +194,10 @@ function rateLimitMessage(auth: Auth) {
 }
 
 export async function gql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+  return (await requestGraphQL<T>(query, variables)).data;
+}
+
+async function requestGraphQL<T>(query: string, variables: Record<string, unknown>) {
   const auth = await getAuth();
   const token = auth.token;
 
@@ -234,17 +238,15 @@ export async function gql<T>(query: string, variables: Record<string, unknown>):
     throw new Error(rateLimitMessage(auth));
   }
   if (json.errors?.length) {
+    if (json.errors.every((e) => e.message.includes("required scopes") && e.message.includes("read:project"))) {
+      throw new Error("Für GitHub Projects fehlt die Berechtigung „read:project“.");
+    }
     throw new Error(json.errors.map((e) => e.message).join("; "));
   }
-  return json.data as T;
+  return { data: json.data as T, scopes: res.headers.get("x-oauth-scopes") };
 }
 
-/** Fragments shared by the search and the by-id query. */
-const REF_FRAGMENTS = /* GraphQL */ `
-  fragment IssueRef on Issue {
-    id number title url state body bodyHTML
-    author { __typename login avatarUrl(size: 40) url }
-    repository { nameWithOwner }
+const PROJECT_FIELDS = /* GraphQL */ `
     projectItems(first: 3, includeArchived: false) {
       nodes {
         project { id title closed }
@@ -252,6 +254,15 @@ const REF_FRAGMENTS = /* GraphQL */ `
         sprint: fieldValueByName(name: "Sprint") { ... on ProjectV2ItemFieldIterationValue { title } }
       }
     }
+`;
+
+/** GitHub validates project field permissions even when no items match. */
+const refFragments = (projects: boolean) => /* GraphQL */ `
+  fragment IssueRef on Issue {
+    id number title url state body bodyHTML
+    author { __typename login avatarUrl(size: 40) url }
+    repository { nameWithOwner }
+    ${projects ? PROJECT_FIELDS : ""}
     blockedBy(first: 10) {
       nodes { id number title state repository { nameWithOwner } }
     }
@@ -262,13 +273,7 @@ const REF_FRAGMENTS = /* GraphQL */ `
     reviewDecision
     mergeable
     mergeStateStatus
-    projectItems(first: 3, includeArchived: false) {
-      nodes {
-        project { id title closed }
-        status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name optionId color } }
-        sprint: fieldValueByName(name: "Sprint") { ... on ProjectV2ItemFieldIterationValue { title } }
-      }
-    }
+    ${projects ? PROJECT_FIELDS : ""}
     reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login avatarUrl(size: 32) } } } }
     latestOpinionatedReviews(first: 20) {
       nodes {
@@ -320,8 +325,8 @@ const NODE_FIELDS = /* GraphQL */ `
         }
 `;
 
-const SEARCH_QUERY = /* GraphQL */ `
-${REF_FRAGMENTS}
+const searchQuery = (projects: boolean) => /* GraphQL */ `
+${refFragments(projects)}
   query Assigned($q: String!, $cursor: String) {
     search(query: $q, type: ISSUE, first: ${PAGE_SIZE}, after: $cursor) {
       pageInfo { hasNextPage endCursor }
@@ -332,8 +337,8 @@ ${NODE_FIELDS}
   }
 `;
 
-const BY_ID_QUERY = /* GraphQL */ `
-${REF_FRAGMENTS}
+const byIdQuery = (projects: boolean) => /* GraphQL */ `
+${refFragments(projects)}
   query ById($ids: [ID!]!) {
     nodes(ids: $ids) {
 ${NODE_FIELDS}
@@ -639,11 +644,11 @@ function toViewer(raw: RawViewer): Viewer {
   };
 }
 
-async function search(q: string): Promise<RawNode[]> {
+async function search(q: string, projects: boolean): Promise<RawNode[]> {
   const nodes: RawNode[] = [];
   let cursor: string | null = null;
   for (let page = 0; page < MAX_PAGES; page++) {
-    const data: SearchResult = await gql<SearchResult>(SEARCH_QUERY, { q, cursor });
+    const data: SearchResult = await gql<SearchResult>(searchQuery(projects), { q, cursor });
     for (const n of data.search.nodes) {
       if ("__typename" in n) nodes.push(n as RawNode);
     }
@@ -664,22 +669,24 @@ export async function rememberCreated(id: string) {
   (await createdState()).set(id, Date.now());
 }
 
-async function fetchCreated(missing: string[]): Promise<RawNode[]> {
+async function fetchCreated(missing: string[], projects: boolean): Promise<RawNode[]> {
   if (missing.length === 0) return [];
-  const data = await gql<{ nodes: (RawNode | null)[] }>(BY_ID_QUERY, { ids: missing });
+  const data = await gql<{ nodes: (RawNode | null)[] }>(byIdQuery(projects), { ids: missing });
   return data.nodes.filter((n): n is RawNode => !!n && "__typename" in n);
 }
 
 async function fetchAssigned(): Promise<{ viewer: Viewer; nodes: RawNode[]; reviewNodes: RawNode[] }> {
-  const { viewer: rawViewer } = await gql<{ viewer: RawViewer }>(VIEWER_QUERY, {});
+  const { data: { viewer: rawViewer }, scopes } = await requestGraphQL<{ viewer: RawViewer }>(VIEWER_QUERY, {});
+  // GitHub Apps use permissions instead of OAuth scopes and omit this header.
+  const projects = scopes === null || scopes.split(",").some((s) => ["project", "read:project"].includes(s.trim()));
   const viewer = toViewer(rawViewer);
   const viewerCache = await viewerState();
   viewerCache.value = viewer;
   viewerCache.at = Date.now();
   const created = await createdState();
   const [nodes, reviewNodes] = await Promise.all([
-    search(`is:open assignee:${viewer.login} archived:false sort:updated-desc`),
-    search(`is:open is:pr review-requested:${viewer.login} archived:false sort:updated-desc`),
+    search(`is:open assignee:${viewer.login} archived:false sort:updated-desc`, projects),
+    search(`is:open is:pr review-requested:${viewer.login} archived:false sort:updated-desc`, projects),
   ]);
 
   const found = new Set(nodes.map((n) => n.id));
@@ -687,7 +694,7 @@ async function fetchAssigned(): Promise<{ viewer: Viewer; nodes: RawNode[]; revi
     if (found.has(id) || Date.now() - at > CREATED_GRACE_MS) created.delete(id);
   }
   try {
-    nodes.unshift(...(await fetchCreated([...created.keys()])));
+    nodes.unshift(...(await fetchCreated([...created.keys()], projects)));
   } catch (error) {
     console.error("[overview] created items:", error instanceof Error ? error.message : error);
   }

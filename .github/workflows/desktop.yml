@@ -42,11 +42,12 @@ jobs:
       - name: Package macOS application
         if: runner.os == 'macOS'
         run: |
-          mkdir -p Gitboard.app/Contents/MacOS
+          mkdir -p Gitboard.app/Contents/{MacOS,Resources}
           cp Info.plist Gitboard.app/Contents/
           cp target/release/gitboard Gitboard.app/Contents/MacOS/
-          cp -R target/release/runtime Gitboard.app/Contents/MacOS/
+          cp -R target/release/runtime Gitboard.app/Contents/Resources/
           codesign --force --sign - Gitboard.app
+          codesign --verify --strict Gitboard.app
           ditto -c -k --keepParent Gitboard.app Gitboard-macOS.zip
       - name: Build and verify Windows MSIX
         if: runner.os == 'Windows'

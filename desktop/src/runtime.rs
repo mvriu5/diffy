@@ -21,10 +21,15 @@ impl Drop for Runtime {
 
 impl Runtime {
     pub fn start(token: String) -> Result<Self, &'static str> {
-        let dir = std::env::current_exe()
-            .ok()
-            .and_then(|path| Some(path.parent()?.join("runtime")))
-            .ok_or("Das App-Verzeichnis fehlt.")?;
+        let exe = std::env::current_exe().map_err(|_| "Das App-Verzeichnis fehlt.")?;
+        let base = exe.parent().ok_or("Das App-Verzeichnis fehlt.")?;
+        #[cfg(target_os = "macos")]
+        let base = if base.ends_with("Contents/MacOS") {
+            base.with_file_name("Resources")
+        } else {
+            base.to_owned()
+        };
+        let dir = base.join("runtime");
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .map_err(|_| "Kein lokaler Port verfügbar.")?;
         let addr = listener.local_addr().map_err(|_| "Lokale Adresse fehlt.")?;

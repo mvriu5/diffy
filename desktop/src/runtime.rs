@@ -1,112 +1,103 @@
+use crate::api::Backend;
 use gpui::Window;
-use std::{
-    net::{Ipv4Addr, TcpListener, TcpStream},
-    process::{Child, Command, Stdio},
-    time::Duration,
+use std::{borrow::Cow, path::Path};
+use wry::{
+    NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, dpi::LogicalSize, http::Response,
 };
-use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, dpi::LogicalSize};
 
-pub struct Runtime {
-    child: Child,
-    origin: String,
-    key: String,
+#[cfg(windows)]
+const ORIGIN: &str = "https://gitboard.localhost/";
+#[cfg(not(windows))]
+const ORIGIN: &str = "gitboard://localhost/";
+
+fn asset(root: &Path, path: &str) -> Option<Response<Cow<'static, [u8]>>> {
+    let relative = if path == "/" {
+        "index.html"
+    } else {
+        path.strip_prefix('/')?
+    };
+    if relative
+        .split('/')
+        .any(|p| p.is_empty() || p.starts_with('.') || p.contains(['\\', ':']))
+    {
+        return None;
+    }
+    let mime = match relative.rsplit('.').next()? {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript",
+        "css" => "text/css",
+        "png" => "image/png",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        _ => return None,
+    };
+    let bytes = std::fs::read(root.join(relative)).ok()?;
+    Response::builder().header("Content-Type",mime).header("X-Content-Type-Options","nosniff")
+      .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://*.githubusercontent.com https://github.com; media-src https://*.githubusercontent.com https://github.com; base-uri 'none'; frame-src 'none'; form-action 'none'")
+      .body(Cow::Owned(bytes)).ok()
 }
 
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Runtime {
-    pub fn start(token: String) -> Result<Self, &'static str> {
-        let exe = std::env::current_exe().map_err(|_| "Das App-Verzeichnis fehlt.")?;
-        let base = exe.parent().ok_or("Das App-Verzeichnis fehlt.")?;
-        #[cfg(target_os = "macos")]
-        let base = if base.ends_with("Contents/MacOS") {
-            base.with_file_name("Resources")
-        } else {
-            base.to_owned()
-        };
-        let dir = base.join("runtime");
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .map_err(|_| "Kein lokaler Port verfügbar.")?;
-        let addr = listener.local_addr().map_err(|_| "Lokale Adresse fehlt.")?;
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes)
-            .map_err(|_| "Fensterschlüssel konnte nicht erstellt werden.")?;
-        let key = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let mut command = Command::new(dir.join(if cfg!(windows) { "node.exe" } else { "node" }));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        drop(listener);
-        let child = command
-            .current_dir(dir)
-            .arg("start.cjs")
-            .env("PORT", addr.port().to_string())
-            .env("GITBOARD_WINDOW_KEY", &key)
-            .env("GITBOARD_WINDOW_TOKEN", token)
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .map_err(|_| "Die gebündelte Oberfläche fehlt oder konnte nicht gestartet werden.")?;
-        let mut server = Self {
-            child,
-            origin: format!("http://{addr}"),
-            key,
-        };
-        for _ in 0..150 {
-            if server.child.try_wait().ok().flatten().is_some() {
-                break;
-            }
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(75)).is_ok() {
-                return Ok(server);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Err("Der lokale Gitboard-Dienst ist nicht erreichbar.")
-    }
-
-    pub fn attach(&self, window: &Window) -> wry::Result<WebView> {
-        let mut headers = wry::http::HeaderMap::new();
-        headers.insert("x-gitboard-window", self.key.parse().expect("hex key"));
-        let prefix = format!("{}/", self.origin);
-        let data = std::env::var_os("LOCALAPPDATA")
-            .map(|dir| std::path::PathBuf::from(dir).join("Gitboard/WebView"));
-        let mut context = WebContext::new(data);
-        let builder = WebViewBuilder::new_with_web_context(&mut context);
-        #[cfg(windows)]
-        let builder = {
-            use wry::WebViewBuilderExtWindows;
-            builder.with_additional_browser_args("")
-        };
+pub fn attach(
+    window: &Window,
+    backend: Backend,
+) -> wry::Result<(WebView, async_channel::Receiver<String>)> {
+    let exe = std::env::current_exe().expect("application location");
+    let base = exe.parent().expect("application directory");
+    #[cfg(target_os = "macos")]
+    let base = if base.ends_with("Contents/MacOS") {
+        base.with_file_name("Resources")
+    } else {
+        base.to_owned()
+    };
+    let root = base.join("ui");
+    let (results, replies) = async_channel::bounded(12);
+    let tasks = backend.workers(results);
+    let data = dirs::cache_dir().map(|dir| dir.join("Gitboard/WebView"));
+    let mut context = WebContext::new(data);
+    let builder = WebViewBuilder::new_with_web_context(&mut context);
+    #[cfg(windows)]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
         builder
-            .with_bounds(bounds(window))
-            .with_incognito(true)
-            .with_url_and_headers(format!("{}/auth/desktop", self.origin), headers)
-            .with_navigation_handler(move |url| {
-                if url.starts_with(&prefix) {
-                    return true;
-                }
-                external(&url);
-                false
+            .with_additional_browser_args("")
+            .with_https_scheme(true)
+    };
+    let view = builder
+        .with_bounds(bounds(window))
+        .with_incognito(true)
+        .with_custom_protocol("gitboard".into(), move |_, req| {
+            asset(&root, req.uri().path()).unwrap_or_else(|| {
+                Response::builder()
+                    .status(404)
+                    .body(Cow::Owned(Vec::new()))
+                    .unwrap()
             })
-            .with_new_window_req_handler(|url, _| {
-                external(&url);
-                NewWindowResponse::Deny
-            })
-            .build_as_child(window)
-    }
+        })
+        .with_ipc_handler(move |req| {
+            if req.uri().to_string().starts_with(ORIGIN)
+                && let Ok(call) = serde_json::from_str(req.body())
+            {
+                let _ = tasks.try_send(call);
+            }
+        })
+        .with_url(ORIGIN)
+        .with_navigation_handler(|url| {
+            if url.starts_with(ORIGIN) {
+                return true;
+            }
+            external(&url);
+            false
+        })
+        .with_new_window_req_handler(|url, _| {
+            external(&url);
+            NewWindowResponse::Deny
+        })
+        .build_as_child(window)?;
+    Ok((view, replies))
 }
 
 fn external(url: &str) {
-    if url.starts_with("https://") {
+    if url.starts_with("https://") && !url.starts_with(ORIGIN) {
         let _ = open::that_detached(url);
     }
 }

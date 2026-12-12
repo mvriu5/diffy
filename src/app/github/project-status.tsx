@@ -1,5 +1,3 @@
-"use client";
-
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { Toast } from "@base-ui/react/toast";

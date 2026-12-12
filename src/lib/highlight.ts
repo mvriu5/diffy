@@ -1,4 +1,3 @@
-import "server-only";
 // Shiki is imported lazily: as an async (top-level-await) module it would otherwise make
 // every importer async, which breaks server-action exports in the Turbopack dev server.
 import type { BundledLanguage, HighlighterGeneric } from "shiki";

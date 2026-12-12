@@ -1,4 +1,3 @@
-import "server-only";
 import { getAuth } from "./context";
 import { stateFor } from "./user-state";
 

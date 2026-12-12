@@ -1,5 +1,4 @@
-import { connection } from "next/server";
-import { getOverview, type Overview } from "@/lib/github";
+import type { Overview } from "@/lib/github";
 import { HeaderActions } from "@/components/header-slot";
 import { NewIssueButton } from "./create-issue-dialog";
 import { NotificationsButton } from "./notifications-button";
@@ -14,21 +13,7 @@ import { EmptyState } from "@/components/ui";
 import { ExpandProvider, RepoSection, ReviewSection } from "./repo-section";
 import styles from "./github.module.css";
 
-export async function GithubOverview() {
-  await connection();
-
-  let overview: Overview;
-  try {
-    overview = await getOverview();
-  } catch (error) {
-    return (
-      <div className={styles.notice}>
-        <strong>GitHub konnte nicht geladen werden.</strong>
-        <p>{error instanceof Error ? error.message : String(error)}</p>
-      </div>
-    );
-  }
-
+export function GithubOverview({overview}: {overview: Overview}) {
   if (overview.repos.length === 0 && overview.reviewRequests.length === 0) {
     return (
       <EmptyState

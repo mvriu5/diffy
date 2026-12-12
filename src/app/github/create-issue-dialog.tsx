@@ -1,8 +1,6 @@
-"use client";
-
 import { buttonClass, SkeletonField } from "@/components/ui";
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/navigation";
 import { Button } from "@base-ui/react/button";
 import { Combobox } from "@base-ui/react/combobox";
 import { Switch } from "@base-ui/react/switch";

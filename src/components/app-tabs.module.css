@@ -5,6 +5,10 @@
 }
 
 .tab {
+  background: transparent;
+  border: none;
+  font: inherit;
+  cursor: pointer;
   display: flex;
   align-items: center;
   height: 40px;

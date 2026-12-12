@@ -1,5 +1,3 @@
-"use client";
-
 import { buttonClass, EmptyState, Skeleton } from "@/components/ui";
 import { useEffect, useState } from "react";
 import { Avatar } from "@base-ui/react/avatar";

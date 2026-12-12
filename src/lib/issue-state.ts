@@ -1,4 +1,3 @@
-import "server-only";
 import { gql, invalidateOverview, rememberCreated } from "./github";
 
 export type CloseReason = "COMPLETED" | "NOT_PLANNED";

@@ -1,4 +1,3 @@
-import "server-only";
 import { gql, invalidateOverview } from "./github";
 
 /** Code review on a PR: inline threads, replies, and submitting a review. */

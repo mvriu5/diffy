@@ -1,8 +1,6 @@
-"use client";
-
 import { buttonClass } from "@/components/ui";
 import { useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/navigation";
 import { Button } from "@base-ui/react/button";
 import styles from "./github.module.css";
 

@@ -1,4 +1,6 @@
 :root {
+  --font-geist-sans: "Geist Variable";
+  --font-geist-mono: "Geist Mono Variable";
   --bg: #ffffff;
   --bg-subtle: #fafafa;
   --fg: #171717;

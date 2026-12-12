@@ -1,5 +1,3 @@
-"use client";
-
 import { Avatar } from "@base-ui/react/avatar";
 import { Popover } from "@base-ui/react/popover";
 import type { ContributionCalendar, Viewer } from "@/lib/github";

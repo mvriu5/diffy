@@ -1,4 +1,3 @@
-import "server-only";
 import { restGet } from "./github-rest";
 import { highlightPatch, type Token } from "./highlight";
 

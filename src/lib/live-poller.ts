@@ -1,4 +1,3 @@
-import "server-only";
 import { getAuth, NotSignedInError, runAs, type Auth } from "./auth/context";
 import { onDrop } from "./auth/user-state";
 import { checkFeeds } from "./change-feed";

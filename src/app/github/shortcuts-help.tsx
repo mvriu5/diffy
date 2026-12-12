@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Button, CloseIcon } from "@/components/ui";

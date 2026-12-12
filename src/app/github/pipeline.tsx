@@ -1,5 +1,3 @@
-"use client";
-
 import { buttonClass, Skeleton } from "@/components/ui";
 import { useEffect, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";

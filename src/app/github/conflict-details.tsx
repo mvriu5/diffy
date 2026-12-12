@@ -1,5 +1,3 @@
-"use client";
-
 import { buttonClass, Skeleton } from "@/components/ui";
 import { useEffect, useState } from "react";
 import type { ConflictInfo, Item } from "@/lib/github";

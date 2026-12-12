@@ -1,5 +1,3 @@
-"use client";
-
 import { buttonClass, EmptyState, Skeleton, Tip } from "@/components/ui";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";

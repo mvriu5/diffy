@@ -1,5 +1,3 @@
-"use client";
-
 import type { ReactNode } from "react";
 import { EmptyState } from "@/components/ui";
 import { useList, type ListFilter } from "./list-context";

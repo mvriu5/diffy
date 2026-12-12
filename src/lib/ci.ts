@@ -1,11 +1,9 @@
-import "server-only";
 import { restGet, restSend } from "./github-rest";
-import { getAuth } from "./auth/context";
+import { github } from "./native";
 import { userState } from "./auth/state";
 
 /* GitHub Actions: logs, re-runs, cancelling, recent runs and duration estimates. */
 
-const REST_ENDPOINT = process.env.GITHUB_REST_URL ?? "https://api.github.com";
 
 export interface LogSection {
   /** Failing step or (for the GitLab pipeline action) failing GitLab job. */
@@ -84,14 +82,9 @@ export async function getJobLog(repo: string, jobId: number): Promise<JobLog> {
   const key = `${repo}#${jobId}`;
   const logCache = await logState();
   const cached = logCache.get(key);
-  const { token } = await getAuth();
   if (cached) return cached;
 
-  const res = await fetch(`${REST_ENDPOINT}/repos/${repo}/actions/jobs/${jobId}/logs`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-    redirect: "follow",
-    cache: "no-store",
-  });
+  const res = await github(`/repos/${repo}/actions/jobs/${jobId}/logs`);
   if (res.status === 404 || res.status === 410) {
     return { sections: [], totalLines: 0, unavailable: "Log nicht verfügbar (gelöscht, abgelaufen oder Job läuft noch)." };
   }

@@ -1,4 +1,3 @@
-import "server-only";
 import { getRateBudget, gql } from "./github";
 import { getAuth, type Auth } from "./auth/context";
 import { userState } from "./auth/state";

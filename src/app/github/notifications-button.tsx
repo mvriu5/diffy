@@ -1,5 +1,3 @@
-"use client";
-
 import { useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Toast } from "@base-ui/react/toast";

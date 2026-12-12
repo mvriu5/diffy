@@ -1,5 +1,3 @@
-"use client";
-
 import { Tip } from "@/components/ui";
 import { useRate } from "./live";
 import styles from "./github.module.css";

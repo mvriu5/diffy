@@ -2,9 +2,9 @@ name: Desktop
 on:
   push:
     branches: [main]
-    paths: ["desktop/**", "src/**", "public/**", "next.config.ts", "package*.json", "tsconfig.json", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "src/**", "public/**", "index.html", "vite.config.ts", "package*.json", "tsconfig.json", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["desktop/**", "src/**", "public/**", "next.config.ts", "package*.json", "tsconfig.json", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "src/**", "public/**", "index.html", "vite.config.ts", "package*.json", "tsconfig.json", ".github/workflows/desktop.yml"]
   workflow_dispatch:
     inputs:
       store:
@@ -33,8 +33,10 @@ jobs:
           cache: npm
       - run: npm ci
         working-directory: .
-      - run: node build-ui.mjs
-      - run: node test-ui.mjs
+      - run: npm run build
+        working-directory: .
+      - run: npm test
+        working-directory: .
       - run: rustup update stable --no-self-update
       - run: cargo +stable fmt --check
       - run: cargo +stable test --release --locked
@@ -45,7 +47,13 @@ jobs:
           mkdir -p Gitboard.app/Contents/{MacOS,Resources}
           cp Info.plist Gitboard.app/Contents/
           cp target/release/gitboard Gitboard.app/Contents/MacOS/
-          cp -R target/release/runtime Gitboard.app/Contents/Resources/
+          cp -R target/release/ui Gitboard.app/Contents/Resources/
+          mkdir Gitboard.iconset
+          for n in 16 32 128 256 512; do
+            sips -z "$n" "$n" icon-mac.png --out "Gitboard.iconset/icon_${n}x${n}.png"
+            sips -z "$((n*2))" "$((n*2))" icon-mac.png --out "Gitboard.iconset/icon_${n}x${n}@2x.png"
+          done
+          iconutil -c icns Gitboard.iconset -o Gitboard.app/Contents/Resources/Gitboard.icns
           codesign --force --sign - Gitboard.app
           codesign --verify --strict Gitboard.app
           ditto -c -k --keepParent Gitboard.app Gitboard-macOS.zip

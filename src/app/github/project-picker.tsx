@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState, type ReactNode } from "react";
 import { Select } from "@base-ui/react/select";
 import { FieldSkeleton } from "@/components/ui";

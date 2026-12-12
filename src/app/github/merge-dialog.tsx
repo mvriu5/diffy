@@ -1,8 +1,6 @@
-"use client";
-
 import { buttonClass, Tip } from "@/components/ui";
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/navigation";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
 import { Radio } from "@base-ui/react/radio";

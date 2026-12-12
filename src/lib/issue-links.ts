@@ -1,4 +1,3 @@
-import "server-only";
 import { gql, invalidateOverview } from "./github";
 
 /** An issue to pick as a blocker, from any repository. */

@@ -1,18 +1,19 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod api;
+mod cache;
 mod github;
 mod runtime;
 
+use api::Backend;
 use gpui::{
     App, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
     size,
 };
-use runtime::Runtime;
 
 #[derive(Default)]
 struct Board {
     webview: Option<wry::WebView>,
-    server: Option<Runtime>,
     busy: bool,
     code: Option<String>,
     message: Option<&'static str>,
@@ -46,7 +47,7 @@ impl Board {
                 drop(sender);
             }
             let token = github::token()?.ok_or("Melde dich bei GitHub an.")?;
-            Runtime::start(token)
+            Backend::new(token)
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(code) = receiver.recv().await {
@@ -60,10 +61,24 @@ impl Board {
                 board.busy = false;
                 board.code = None;
                 match result {
-                    Ok(server) => match server.attach(window) {
-                        Ok(view) => {
+                    Ok(backend) => match runtime::attach(window, backend) {
+                        Ok((view, replies)) => {
                             board.webview = Some(view);
-                            board.server = Some(server);
+                            cx.spawn(async move |this, cx| {
+                                while let Ok(script) = replies.recv().await {
+                                    if this
+                                        .update(cx, |board, _| {
+                                            if let Some(view) = &board.webview {
+                                                let _ = view.evaluate_script(&script);
+                                            }
+                                        })
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            })
+                            .detach();
                         }
                         Err(_) => {
                             board.message = Some("System-WebView konnte nicht geöffnet werden.")

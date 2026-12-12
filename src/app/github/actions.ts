@@ -1,5 +1,3 @@
-"use server";
-
 import { getPrFiles, type PrFile } from "@/lib/pr-files";
 import {
   getReviewData,

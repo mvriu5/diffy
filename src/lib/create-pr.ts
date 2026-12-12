@@ -1,4 +1,4 @@
-import "server-only";
+import { decodeBase64 } from "./native";
 import { getProjectOptions, invalidateOverview, rememberCreated, type ProjectOption } from "./github";
 import { getProjectState, setProjectStatus, type ContentProjectState } from "./projects";
 import { restGet, restSend } from "./github-rest";
@@ -43,7 +43,7 @@ async function pullRequestTemplate(repo: string, ref: string): Promise<string | 
       const { data } = await restGet<{ content?: string; encoding?: string }>(
         `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`,
       );
-      if (data.content && data.encoding === "base64") return Buffer.from(data.content, "base64").toString("utf8");
+      if (data.content && data.encoding === "base64") return decodeBase64(data.content);
     } catch {
       // not there, try the next location
     }

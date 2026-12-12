@@ -1,4 +1,4 @@
-import "server-only";
+import { github } from "./native";
 import { getAuth, NotSignedInError, runAs, type Auth } from "./auth/context";
 import { userState } from "./auth/state";
 import { stateFor } from "./auth/user-state";
@@ -159,8 +159,6 @@ export interface Overview {
   loadedAt: number;
 }
 
-/** Override for GitHub Enterprise, e.g. https://github.example.com/api/graphql */
-const ENDPOINT = process.env.GITHUB_GRAPHQL_URL ?? "https://api.github.com/graphql";
 const PAGE_SIZE = 50;
 const MAX_PAGES = 6;
 
@@ -196,23 +194,14 @@ export async function gql<T>(query: string, variables: Record<string, unknown>):
 
 async function requestGraphQL<T>(query: string, variables: Record<string, unknown>) {
   const auth = await getAuth();
-  const token = auth.token;
 
   let res: Response;
   try {
-    res = await fetch(ENDPOINT, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ query, variables }),
-      cache: "no-store",
-    });
+    res = await github("/graphql", "POST", { query, variables });
   } catch (error) {
     const cause = (error as { cause?: { code?: string; message?: string } }).cause;
     const reason = cause?.code ?? cause?.message ?? (error as Error).message;
-    throw new Error(`Keine Verbindung zu ${ENDPOINT} (${reason})`);
+    throw new Error(`Keine Verbindung zu GitHub (${reason})`);
   }
 
   const remaining = Number(res.headers.get("x-ratelimit-remaining"));
@@ -1191,15 +1180,10 @@ export interface ConflictInfo {
   files: string[];
 }
 
-const REST_ENDPOINT = process.env.GITHUB_REST_URL ?? "https://api.github.com";
 
 /** REST call; uses the separate "core" rate limit, not the GraphQL budget. */
 async function rest<T>(path: string): Promise<T> {
-  const { token } = await getAuth();
-  const res = await fetch(`${REST_ENDPOINT}${path}`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-    cache: "no-store",
-  });
+  const res = await github(path);
   if (!res.ok) throw new Error(`GitHub API antwortete mit ${res.status} ${res.statusText}`);
   return (await res.json()) as T;
 }

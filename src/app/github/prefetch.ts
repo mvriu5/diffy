@@ -1,5 +1,3 @@
-"use client";
-
 import type { Comment, Item } from "@/lib/github";
 import type { PrFile } from "@/lib/pr-files";
 import { withTimeout } from "@/lib/timeout";

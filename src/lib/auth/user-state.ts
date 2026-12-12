@@ -1,4 +1,3 @@
-import "server-only";
 import type { Auth } from "./context";
 
 /**
@@ -28,7 +27,7 @@ root.__userSweep ??= setInterval(() => {
     }
   }
 }, 10 * 60_000);
-root.__userSweep.unref?.();
+
 
 function entry(auth: Auth): UserEntry {
   let e = users.get(auth.userId);

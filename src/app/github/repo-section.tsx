@@ -1,5 +1,3 @@
-"use client";
-
 import { Chip } from "@/components/ui";
 import {
   useCallback,

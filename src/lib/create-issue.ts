@@ -1,4 +1,4 @@
-import "server-only";
+import { decodeBase64 } from "./native";
 import {
   getProjectOptions,
   gql,
@@ -127,7 +127,7 @@ async function issueTemplate(repo: string): Promise<string | null> {
     const { data: file } = await restGet<{ content: string }>(
       `/repos/${repo}/contents/.github/ISSUE_TEMPLATE/${md[0].name}`,
     );
-    const text = Buffer.from(file.content, "base64").toString("utf8");
+    const text = decodeBase64(file.content);
     return text.replace(/^---[\s\S]*?\n---\s*\n/, "").trim() || null;
   } catch {
     return null;

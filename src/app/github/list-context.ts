@@ -1,5 +1,3 @@
-"use client";
-
 import { createContext, useContext } from "react";
 
 /** Narrows the list from the summary line: only issues, only PRs, or only review requests. */

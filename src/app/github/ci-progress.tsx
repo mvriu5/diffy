@@ -1,5 +1,3 @@
-"use client";
-
 import type { Item } from "@/lib/github";
 import { useNow, useRunEstimates } from "./pipeline";
 import styles from "./github.module.css";

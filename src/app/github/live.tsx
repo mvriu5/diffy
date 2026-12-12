@@ -1,7 +1,10 @@
-"use client";
-
+import { account } from "@/lib/auth/context";
+import { getRateBudget } from "@/lib/github";
+import { subscribe, subscribePushes, subscribeReauth, subscribeRefresh } from "@/lib/live-poller";
+import { subscribeNotifications } from "@/lib/notifications";
+import { getMainStatuses } from "@/lib/pushes";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/navigation";
 import { Toast } from "@base-ui/react/toast";
 import type { ToastData } from "@/components/toaster";
 import type { ItemKind, LiveStatus } from "@/lib/github";
@@ -125,8 +128,7 @@ export function LiveProvider({ items, login, children }: { items: TrackedItem[];
   }, [items, toasts]);
 
   useEffect(() => {
-    let source: EventSource | null = null;
-    let retry: ReturnType<typeof setTimeout> | undefined;
+    let subscriptions: (() => void)[] = [];
     let lastFullRefresh = Date.now();
 
     function onStatus(status: Record<string, LiveStatus>) {
@@ -141,39 +143,18 @@ export function LiveProvider({ items, login, children }: { items: TrackedItem[];
     }
 
     function connect() {
-      if (source || document.hidden) return;
-      source = new EventSource(`/api/github/live?ids=${encodeURIComponent(idsKey)}`);
-      source.onmessage = (event) => onStatus(JSON.parse(event.data));
-      source.addEventListener("rate", (event) => {
-        const rate = JSON.parse((event as MessageEvent<string>).data) as RateInfo;
-        setState((s) => ({ ...s, rate }));
-      });
-      source.addEventListener("notifications", (event) => {
-        const notifications = JSON.parse((event as MessageEvent<string>).data) as Notification[];
-        setState((s) => ({ ...s, notifications }));
-      });
-      source.addEventListener("refresh", () => {
-        lastFullRefresh = Date.now();
-        router.refresh();
-      });
-      // Reload to display the CLI authentication error instead of stale results.
-      source.addEventListener("reauth", () => {
-        disconnect();
-        window.location.reload();
-      });
-      // Refused (signed out, too many tabs): EventSource gives up; try again later.
-      source.onerror = () => {
-        if (source?.readyState !== EventSource.CLOSED) return;
-        disconnect();
-        retry = setTimeout(connect, 30_000);
-      };
-      source.addEventListener("pushes", (event) => {
-        const pushes = JSON.parse((event as MessageEvent<string>).data) as RecentPush[];
-        setState((s) => ({ ...s, pushes }));
-      });
-      source.addEventListener("main", (event) => {
-        const mains = JSON.parse((event as MessageEvent<string>).data) as MainStatus[];
-        setState((s) => ({ ...s, mains }));
+      if (subscriptions.length || document.hidden) return;
+      subscriptions = [
+        subscribe(account, idsKey.split(",").filter(Boolean), (status) => {
+          onStatus(status);
+          setState((s) => ({...s,rate:getRateBudget(account)}));
+        }),
+        subscribeNotifications(account, (notifications) => setState((s) => ({...s,notifications}))),
+        subscribeRefresh(account, () => {lastFullRefresh=Date.now(); void router.refresh();}),
+        subscribeReauth(account, () => { disconnect(); void router.refresh(); }),
+        subscribePushes(account, (pushes) => {
+        const mains = getMainStatuses(account);
+        setState((s)=>({...s, pushes, mains}));
         // The first report is the baseline; afterwards a default branch turning red or green is a toast.
         const before = previousMains.current;
         previousMains.current = new Map(mains.map((m) => [m.repo, m]));
@@ -197,13 +178,13 @@ export function LiveProvider({ items, login, children }: { items: TrackedItem[];
             });
           }
         }
-      });
+      }),
+      ];
     }
 
     function disconnect() {
-      clearTimeout(retry);
-      source?.close();
-      source = null;
+      for (const unsubscribe of subscriptions) unsubscribe();
+      subscriptions = [];
     }
 
     function onVisibility() {

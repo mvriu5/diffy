@@ -1,5 +1,3 @@
-"use client";
-
 import { Fragment, useEffect, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import type { Item } from "@/lib/github";

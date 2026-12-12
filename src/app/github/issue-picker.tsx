@@ -1,5 +1,3 @@
-"use client";
-
 import { useMemo, useRef, useState } from "react";
 import { Combobox } from "@base-ui/react/combobox";
 import type { IssueOption } from "@/lib/issue-links";

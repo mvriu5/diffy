@@ -1,5 +1,3 @@
-"use client";
-
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Banner, Button, buttonClass, CloseIcon } from "@/components/ui";

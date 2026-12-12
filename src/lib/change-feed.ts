@@ -1,4 +1,3 @@
-import "server-only";
 import { userState } from "./auth/state";
 import { restGet } from "./github-rest";
 import { updateNotifications, type RawNotification } from "./notifications";

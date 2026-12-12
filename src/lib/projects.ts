@@ -1,4 +1,3 @@
-import "server-only";
 import { userState } from "./auth/state";
 import { gql, invalidateOverview, type ProjectState } from "./github";
 

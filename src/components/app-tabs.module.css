@@ -1,0 +1,39 @@
+.list {
+  position: relative;
+  display: flex;
+  gap: 4px;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 10px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  border-radius: 6px 6px 0 0;
+  outline: none;
+  user-select: none;
+  transition: color 120ms;
+}
+
+.tab:hover,
+.tab[data-active] {
+  color: var(--fg);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.indicator {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  width: var(--active-tab-width);
+  translate: var(--active-tab-left);
+  background: var(--fg);
+  transition: translate 150ms ease, width 150ms ease;
+}

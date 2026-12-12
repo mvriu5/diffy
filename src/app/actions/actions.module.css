@@ -1,0 +1,316 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.note {
+  padding: 12px 0;
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sectionTitle {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.count {
+  margin-left: 4px;
+  font-weight: 400;
+  color: var(--fg-faint);
+}
+
+.list {
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.run {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+}
+
+.item + .item {
+  border-top: 1px solid var(--border);
+}
+
+.run {
+  cursor: pointer;
+}
+
+.run:hover,
+.run[data-open] {
+  background: var(--hover);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--fg-faint);
+}
+
+.dot[data-state="success"] {
+  background: var(--open);
+}
+
+.dot[data-state="failure"] {
+  background: var(--danger);
+}
+
+.dot[data-state="pending"] {
+  background: var(--pending);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.title {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.title:hover {
+  text-decoration: underline;
+}
+
+.workflow {
+  margin-right: 8px;
+  color: var(--fg-muted);
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-faint);
+  white-space: nowrap;
+}
+
+.branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+  padding: 0 5px;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
+  font-size: 8px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+.timing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--fg-faint);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  width: 92px;
+  flex-shrink: 0;
+}
+
+
+
+.progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--border);
+}
+
+.progress span {
+  display: block;
+  height: 100%;
+  background: var(--pending);
+  transition: width 1s linear;
+}
+
+.expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  padding: 0;
+  color: var(--fg-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.expand svg {
+  transition: transform 0.2s ease;
+}
+
+.expand[data-panel-open] svg {
+  transform: rotate(90deg);
+}
+
+.expand:hover {
+  color: var(--fg);
+}
+
+.panel {
+  overflow: hidden;
+  height: var(--collapsible-panel-height);
+  transition: height 0.2s ease;
+}
+
+.panel[data-starting-style],
+.panel[data-ending-style] {
+  height: 0;
+}
+
+.details {
+  padding: 4px 14px 14px 34px;
+}
+
+.detailNote {
+  padding: 4px 14px 14px 34px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.jobDot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--fg-faint);
+}
+
+.jobDot[data-state="success"] {
+  background: var(--open);
+}
+
+.jobDot[data-state="failure"] {
+  background: var(--danger);
+}
+
+.jobDot[data-state="pending"] {
+  background: var(--pending);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.jobDot[data-state="skipped"] {
+  opacity: 0.5;
+}
+
+.stepList {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 10px 10px 30px;
+}
+
+.stepItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.stepItem .jobDot {
+  width: 6px;
+  height: 6px;
+}
+
+.stepItem[data-state="skipped"] {
+  color: var(--fg-faint);
+}
+
+.stepItem[data-state="failure"] {
+  color: var(--fg);
+}
+
+.stepName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stepTime {
+  margin-left: auto;
+  color: var(--fg-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.failedCount {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--danger);
+}

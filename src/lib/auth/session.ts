@@ -63,6 +63,16 @@ export function accessTokenValid(session: Session) {
   return session.atExp === null || session.atExp > Date.now() + 10_000;
 }
 
+/** Why a sign-in failed, as a short code that is safe to show (never contains secrets). */
+export class SignInError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 interface TokenResponse {
   access_token?: string;
   expires_in?: number;
@@ -73,15 +83,24 @@ interface TokenResponse {
 }
 
 async function tokenRequest(params: Record<string, string>): Promise<TokenResponse> {
-  const res = await fetch(`${authConfig.webUrl}/login/oauth/access_token`, {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: authConfig.clientId, client_secret: authConfig.clientSecret, ...params }),
-    cache: "no-store",
-  });
-  if (!res.ok) throw new Error(`GitHub-Anmeldung fehlgeschlagen (${res.status}).`);
+  let res: Response;
+  try {
+    res = await fetch(`${authConfig.webUrl}/login/oauth/access_token`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: authConfig.clientId, client_secret: authConfig.clientSecret, ...params }),
+      cache: "no-store",
+    });
+  } catch (error) {
+    const cause = (error as { cause?: { code?: string } }).cause?.code;
+    throw new SignInError("network", `GitHub nicht erreichbar${cause ? ` (${cause})` : ""}.`);
+  }
+  if (!res.ok) throw new SignInError(`http_${res.status}`, `GitHub-Anmeldung fehlgeschlagen (${res.status}).`);
   const json = (await res.json()) as TokenResponse;
-  if (json.error || !json.access_token) throw new Error(json.error_description ?? json.error ?? "Kein Token erhalten.");
+  if (json.error || !json.access_token) {
+    const code = /^[a-z_]{1,60}$/.test(json.error ?? "") ? json.error! : "no_token";
+    throw new SignInError(code, json.error_description ?? json.error ?? "Kein Token erhalten.");
+  }
   return json;
 }
 
@@ -102,7 +121,7 @@ export async function exchangeCode(code: string, redirectUri: string, verifier: 
     headers: { Authorization: `Bearer ${tokens.at}`, Accept: "application/vnd.github+json" },
     cache: "no-store",
   });
-  if (!res.ok) throw new Error(`GitHub-Profil nicht ladbar (${res.status}).`);
+  if (!res.ok) throw new SignInError(`profile_${res.status}`, `GitHub-Profil nicht ladbar (${res.status}).`);
   const user = (await res.json()) as { id: number; login: string };
   return { v: 1, uid: String(user.id), login: user.login, ...tokens, since: Date.now() };
 }

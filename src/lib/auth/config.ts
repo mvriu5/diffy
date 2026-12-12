@@ -3,9 +3,14 @@
  * notifications work and no installation per organization is needed) or a GitHub App
  * (expiring tokens, refreshed automatically; GitHub gives its tokens no notification access).
  */
+/** Env value without surrounding spaces or quotes (a common copy-paste slip in hosting panels). */
+function env(name: string) {
+  return (process.env[name] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2");
+}
+
 export const authConfig = {
-  clientId: process.env.GITHUB_CLIENT_ID ?? "",
-  clientSecret: process.env.GITHUB_CLIENT_SECRET ?? "",
+  clientId: env("GITHUB_CLIENT_ID"),
+  clientSecret: env("GITHUB_CLIENT_SECRET"),
   /** OAuth App scopes; a GitHub App ignores them and uses its configured permissions. */
   scopes: process.env.GITHUB_OAUTH_SCOPES ?? "repo read:org project notifications",
   /** Web host for the sign-in pages, e.g. https://github.example.com for GitHub Enterprise. */
@@ -16,7 +21,7 @@ export const authConfig = {
     .split(",")
     .map((l) => l.trim().toLowerCase())
     .filter(Boolean),
-  sessionSecret: process.env.SESSION_SECRET ?? "",
+  sessionSecret: env("SESSION_SECRET"),
   production: process.env.NODE_ENV === "production",
 };
 

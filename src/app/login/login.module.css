@@ -69,3 +69,13 @@
   line-height: 1.5;
   color: var(--fg-faint);
 }
+
+.detail {
+  display: block;
+  margin-top: 6px;
+  color: var(--fg-muted);
+}
+
+.detail code {
+  font-size: 11px;
+}

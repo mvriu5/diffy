@@ -10,6 +10,7 @@ import {
   OAUTH_PURPOSE,
   revokeToken,
   SESSION_COOKIE,
+  SignInError,
   sessionMaxAge,
 } from "@/lib/auth/session";
 
@@ -29,8 +30,9 @@ function sameState(a: string, b: string) {
 /** GitHub sends the user back here with a code; it becomes the session cookie. */
 export async function GET(request: NextRequest) {
   const origin = appOrigin(request);
-  const fail = (reason: string) => {
-    const response = NextResponse.redirect(`${origin}/login?error=${reason}`);
+  const fail = (reason: string, detail?: string) => {
+    const query = detail ? `error=${reason}&detail=${encodeURIComponent(detail)}` : `error=${reason}`;
+    const response = NextResponse.redirect(`${origin}/login?${query}`);
     response.cookies.set(OAUTH_COOKIE, "", cookieOptions(0));
     return response;
   };
@@ -49,7 +51,7 @@ export async function GET(request: NextRequest) {
     session = await exchangeCode(code, `${origin}/auth/callback`, saved.verifier);
   } catch (error) {
     console.error("[auth] sign-in failed:", error instanceof Error ? error.message : error);
-    return fail("exchange");
+    return fail("exchange", error instanceof SignInError ? error.code : "unknown");
   }
   if (!loginAllowed(session.login)) {
     await revokeToken(session.at);

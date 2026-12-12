@@ -314,3 +314,25 @@
   font-weight: 400;
   color: var(--danger);
 }
+
+/* Skeleton rows reuse the real classes; no hover, no pointer. */
+.skeletonStatic,
+.skeletonStatic:hover {
+  cursor: default;
+  background: none;
+}
+
+.skeletonStatic .expand:hover {
+  color: var(--fg-faint);
+}
+
+/* One text line of the skeleton, as tall as the real line. */
+.skeletonLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.timing .skeletonLine {
+  justify-content: flex-end;
+}

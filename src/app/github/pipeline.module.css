@@ -195,3 +195,14 @@
   font-size: 12px;
   color: var(--fg-muted);
 }
+
+/* Log box while the excerpt loads; each line as tall as a real log line. */
+.logSkeleton {
+  overflow: hidden;
+}
+
+.logSkeletonLine {
+  display: flex;
+  align-items: center;
+  height: calc(11.5px * 1.5);
+}

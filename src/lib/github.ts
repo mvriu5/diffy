@@ -960,6 +960,7 @@ export interface LiveStatus {
   reviewDecision?: Item["reviewDecision"];
   mergeStateStatus?: MergeStateStatus | null;
   changesRequestedBy?: string[];
+  isDraft?: boolean;
 }
 
 const LIVE_QUERY = /* GraphQL */ `
@@ -973,6 +974,7 @@ const LIVE_QUERY = /* GraphQL */ `
       ... on PullRequest {
         id
         comments(last: 1) { totalCount nodes { url bodyText author { login } } }
+        isDraft
         mergeable
         mergeStateStatus
         reviewDecision
@@ -1033,6 +1035,7 @@ export async function getLiveStatus(ids: string[]): Promise<Record<string, LiveS
       reviewDecision: node.reviewDecision ?? null,
       mergeStateStatus: node.mergeStateStatus ?? null,
       changesRequestedBy: openChangeRequesters(node),
+      isDraft: node.isDraft ?? false,
     };
   }
   return result;
@@ -1164,6 +1167,25 @@ export async function mergePullRequest(input: {
       },
     },
   );
+}
+
+/**
+ * Switches an open PR between draft and ready for review
+ * (convertPullRequestToDraft / markPullRequestReadyForReview). Returns the new state.
+ */
+export async function setPullRequestDraft(id: string, draft: boolean): Promise<boolean> {
+  if (draft) {
+    const data = await gql<{ convertPullRequestToDraft: { pullRequest: { isDraft: boolean } } }>(
+      `mutation ToDraft($input: ConvertPullRequestToDraftInput!) { convertPullRequestToDraft(input: $input) { pullRequest { isDraft } } }`,
+      { input: { pullRequestId: id } },
+    );
+    return data.convertPullRequestToDraft.pullRequest.isDraft;
+  }
+  const data = await gql<{ markPullRequestReadyForReview: { pullRequest: { isDraft: boolean } } }>(
+    `mutation ReadyForReview($input: MarkPullRequestReadyForReviewInput!) { markPullRequestReadyForReview(input: $input) { pullRequest { isDraft } } }`,
+    { input: { pullRequestId: id } },
+  );
+  return data.markPullRequestReadyForReview.pullRequest.isDraft;
 }
 
 /** Files a merge conflict most likely involves, plus what an agent needs to resolve it. */

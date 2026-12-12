@@ -1,9 +1,14 @@
 import { isScrolling } from "@/lib/scroll-idle";
 import { useViewport, VIRTUALIZE_AT } from "@/components/use-viewport";
-import { Chip } from "@/components/ui";
+import { Chip, chipClass } from "@/components/ui";
+import { useRouter } from "@/lib/navigation";
+import { Toast } from "@base-ui/react/toast";
+import type { ToastData } from "@/components/toaster";
 import {
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -30,6 +35,7 @@ import { useLiveStatus } from "./live";
 import { CiProgress } from "./ci-progress";
 import { BlockedByMenu } from "./blocked-by-editor";
 import { prefetchItem } from "./prefetch";
+import { setPrDraft } from "./actions";
 import { StatusMenu } from "./project-status";
 import styles from "./github.module.css";
 
@@ -157,7 +163,7 @@ export function ExpandProvider({ children, rowCount }: { children: ReactNode; ro
     <ListContext.Provider
       value={{ virtualize: rowCount >= VIRTUALIZE_AT, filter, setFilter, open, setOpen, selected, setSelected, hidden, leaving, hide, show }}
     >
-      {children}
+      <DraftNotifyProvider>{children}</DraftNotifyProvider>
     </ListContext.Provider>
   );
 }
@@ -404,7 +410,11 @@ const ItemContent = memo(function ItemContent({
   parent?: Item | null;
 }) {
   const { open, setOpen, selected, setSelected, hidden, leaving, virtualize } = useList();
-  const item = live ? { ...baseItem, ...live } : baseItem;
+  const merged = live ? { ...baseItem, ...live } : baseItem;
+  const draftToggle = useDraftToggle(merged);
+  const item = draftToggle.isDraft === merged.isDraft ? merged : { ...merged, isDraft: draftToggle.isDraft };
+  // Own open PRs switch between draft and ready for review right in the row.
+  const canToggleDraft = item.kind === "pr" && item.state === "OPEN" && allowMerge;
   const [isNew] = useState(() => claimIsNew(baseItem.id));
   const signature = liveSignature(item);
   const [firstSignature] = useState(signature);
@@ -471,7 +481,22 @@ const ItemContent = memo(function ItemContent({
       >
         {signature !== firstSignature && <span key={signature} className={styles.rowFlash} aria-hidden />}
         {nested && <span className={styles.connector} aria-hidden />}
-        <StateIcon item={item} />
+        {canToggleDraft ? (
+          <Hint label={item.isDraft ? "Entwurf · klicken für „Bereit für Review“" : "Bereit für Review · klicken für „Entwurf“"}>
+            <button
+              type="button"
+              className={styles.draftToggle}
+              onClick={draftToggle.toggle}
+              disabled={draftToggle.busy}
+              aria-pressed={item.isDraft}
+              aria-label={item.isDraft ? "Als bereit für Review markieren" : "In Entwurf umwandeln"}
+            >
+              <StateIcon item={item} />
+            </button>
+          </Hint>
+        ) : (
+          <StateIcon item={item} />
+        )}
         {item.isDependency && (
           <Hint label="Dependency-Update">
             <PackageIcon />
@@ -492,7 +517,20 @@ const ItemContent = memo(function ItemContent({
         {/* Fixed columns (tags · status · hints · CI · chevron) so icons line up across rows. */}
         <span className={styles.itemMeta}>
           <span className={styles.colTags}>
-            {item.isDraft && <Chip>Entwurf</Chip>}
+            {item.isDraft &&
+              (canToggleDraft ? (
+                <button
+                  type="button"
+                  className={`${chipClass()} ${styles.draftChip}`}
+                  onClick={draftToggle.toggle}
+                  disabled={draftToggle.busy}
+                  title="Als bereit für Review markieren"
+                >
+                  Entwurf
+                </button>
+              ) : (
+                <Chip>Entwurf</Chip>
+              ))}
             {item.reviewDecision === "APPROVED" && (
               <Chip dot="var(--open)">Freigegeben</Chip>
             )}
@@ -583,6 +621,66 @@ const ItemContent = memo(function ItemContent({
     </Collapsible.Root>
   );
 });
+
+type DraftNotify = (item: Item, result: { isDraft: boolean } | { error: string }) => void;
+
+/**
+ * Toasts and the reload after a draft switch. Kept out of the rows: the toast manager
+ * re-renders on every toast, its value here stays the same.
+ */
+const DraftNotifyContext = createContext<DraftNotify>(() => {});
+
+function DraftNotifyProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
+  const toasts = Toast.useToastManager();
+  const latest = useRef({ router, toasts });
+  useEffect(() => {
+    latest.current = { router, toasts };
+  });
+  const notify = useCallback<DraftNotify>((item, result) => {
+    const { router, toasts } = latest.current;
+    if ("error" in result) {
+      toasts.add({
+        title: `Pull Request #${item.number} nicht geändert`,
+        description: result.error,
+        data: { tone: "failure", url: item.url } satisfies ToastData,
+      });
+      return;
+    }
+    toasts.add({
+      timeout: 4000,
+      title: result.isDraft ? `#${item.number} ist jetzt ein Entwurf` : `#${item.number} ist bereit für Review`,
+      description: item.title,
+      data: { tone: "success", url: item.url } satisfies ToastData,
+    });
+    void router.refresh();
+  }, []);
+  return <DraftNotifyContext.Provider value={notify}>{children}</DraftNotifyContext.Provider>;
+}
+
+/**
+ * Draft ⇄ ready for review for one PR. The new state shows at once and holds until
+ * the overview or the live poll reports a different value than before the click.
+ */
+function useDraftToggle(item: Item) {
+  const notify = useContext(DraftNotifyContext);
+  const [override, setOverride] = useState<{ value: boolean; from: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const isDraft = override && override.from === item.isDraft ? override.value : item.isDraft;
+
+  async function toggle() {
+    if (busy) return;
+    const next = !isDraft;
+    setBusy(true);
+    setOverride({ value: next, from: item.isDraft });
+    const result = await setPrDraft(item.id, next);
+    setBusy(false);
+    setOverride("error" in result ? null : { value: result.isDraft, from: item.isDraft });
+    notify(item, result);
+  }
+
+  return { isDraft, busy, toggle };
+}
 
 /** Change requests of reviewers who still request changes (not re-requested since). */
 function openRequests(item: Item) {

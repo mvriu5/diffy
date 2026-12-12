@@ -11,9 +11,8 @@ import { AppTabs } from "./components/app-tabs";
 import { HeaderSlot } from "./components/header-slot";
 import { ProfileBadge } from "./app/github/profile-badge";
 import { Toaster } from "./components/toaster";
-import { Skeleton } from "./components/ui";
-import { GithubOverview } from "./app/github/overview";
-import { RunList } from "./app/actions/run-list";
+import { GithubOverview, OverviewSkeleton } from "./app/github/overview";
+import { RunList, RunListSkeleton } from "./app/actions/run-list";
 
 function Gitboard() {
   const [tab, setTab] = useState("github");
@@ -66,7 +65,7 @@ function Gitboard() {
           {tab === "github"
             ? overview && <GithubOverview overview={overview} />
             : runs && <RunList initial={runs} />}
-          {!error && !(tab === "github" ? overview : runs) && <Skeleton lines={8} label="GitHub wird geladen" />}
+          {!error && !(tab === "github" ? overview : runs) && (tab === "github" ? <OverviewSkeleton /> : <RunListSkeleton />)}
         </main>
       </Toaster>
     </Navigation.Provider>

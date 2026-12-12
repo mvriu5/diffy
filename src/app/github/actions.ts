@@ -40,6 +40,7 @@ import {
   getConflictInfo,
   getMergeInfo,
   mergePullRequest,
+  setPullRequestDraft,
   type Comment,
   type ConflictInfo,
   type MergeInfo,
@@ -75,6 +76,16 @@ export async function loadMergeInfo(id: string): Promise<Result<{ info: MergeInf
   if (typeof id !== "string" || !id) return { error: "Ungültige ID" };
   try {
     return { info: await getMergeInfo(id) };
+  } catch (error) {
+    return { error: errorMessage(error) };
+  }
+}
+
+/** Draft ⇄ ready for review. */
+export async function setPrDraft(id: string, draft: boolean): Promise<Result<{ isDraft: boolean }>> {
+  if (typeof id !== "string" || !id || typeof draft !== "boolean") return { error: "Ungültige Eingabe" };
+  try {
+    return { isDraft: await setPullRequestDraft(id, draft) };
   } catch (error) {
     return { error: errorMessage(error) };
   }

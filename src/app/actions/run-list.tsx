@@ -1,6 +1,6 @@
 import { waitForScrollEnd } from "@/lib/scroll-idle";
 import { useViewport, VIRTUALIZE_AT } from "@/components/use-viewport";
-import { buttonClass, EmptyState, Skeleton } from "@/components/ui";
+import { Bone, buttonClass, EmptyState } from "@/components/ui";
 import { memo, useCallback, useEffect, useState } from "react";
 import { Avatar } from "@base-ui/react/avatar";
 import { Collapsible } from "@base-ui/react/collapsible";
@@ -413,12 +413,7 @@ function RunDetails({ run, now }: { run: WorkflowRun; now: number }) {
     };
   }, [run.repo, run.id, run.workflowId, running, run.updatedAt]);
 
-  if (!jobs)
-    return (
-      <div className={styles.detailNote}>
-        <Skeleton lines={3} label="Jobs laden" />
-      </div>
-    );
+  if (!jobs) return <JobsSkeleton />;
   if (jobs.error) return <p className={styles.detailNote}>{jobs.error}</p>;
   const list = jobs.list!;
   if (list.length === 0)
@@ -565,5 +560,84 @@ function JobRow({
         </span>
       )}
     </li>
+  );
+}
+
+const RUN_TITLES = ["58%", "44%", "66%", "50%", "38%", "61%"];
+
+/** The run list while it loads: day sections with run rows, from the same classes as RunRow. */
+export function RunListSkeleton() {
+  let n = 0;
+  return (
+    <div className={styles.page} aria-busy="true" aria-label="Runs laden">
+      {[3, 4].map((rows, s) => (
+        <section key={s} className={styles.section}>
+          <h2 className={styles.sectionTitle}>
+            <Bone width={s === 0 ? 44 : 120} height={12} />
+          </h2>
+          <ul className={styles.list}>
+            {Array.from({ length: rows }, (_, i) => (
+              <li key={i} className={styles.item}>
+                <RunRowSkeleton title={RUN_TITLES[n++ % RUN_TITLES.length]} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function RunRowSkeleton({ title }: { title: string }) {
+  return (
+    <div className={`${styles.run} ${styles.skeletonStatic}`}>
+      <Bone width={8} circle />
+      <div className={styles.main}>
+        <span className={styles.skeletonLine} style={{ height: 21 }}>
+          <Bone width={72} height={12} />
+          <Bone width={title} height={12} />
+        </span>
+        <span className={styles.skeletonLine} style={{ height: 18 }}>
+          <Bone width={110} height={10} />
+          <Bone width={84} height={14} radius={4} />
+          <Bone width={36} height={10} />
+        </span>
+      </div>
+      <div className={styles.timing}>
+        <span className={styles.skeletonLine} style={{ height: 18 }}>
+          <Bone width={40} height={10} />
+        </span>
+        <span className={styles.skeletonLine} style={{ height: 18 }}>
+          <Bone width={64} height={10} />
+        </span>
+      </div>
+      <div className={styles.actions} />
+      <span className={styles.expand}>
+        <Bone width={12} height={12} radius={3} />
+      </span>
+    </div>
+  );
+}
+
+/** Jobs of a run while they load: the bordered step list with name and duration. */
+function JobsSkeleton() {
+  return (
+    <div className={styles.details} aria-busy="true" aria-label="Jobs laden">
+      <ul className={pipe.steps}>
+        {["46%", "34%", "52%"].map((width, i) => (
+          <li key={i} className={pipe.step}>
+            <div className={`${pipe.stepHead} ${pipe.stepStatic}`}>
+              <Bone width={12} height={12} radius={3} />
+              <Bone width={8} circle />
+              <Bone width={width} height={12} />
+              <span className={pipe.stepTime}>
+                <Bone width={42} height={10} />
+              </span>
+              <Bone width={22} height={10} />
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

@@ -6,7 +6,7 @@ import type { Item } from "@/lib/github";
 import type { Token } from "@/lib/highlight";
 import type { PrFile } from "@/lib/pr-files";
 import type { DiffSide } from "@/lib/reviews";
-import { Skeleton } from "@/components/ui";
+import { Bone } from "@/components/ui";
 import { cachedFiles, filesFor } from "./prefetch";
 import { CommentLineButton, LineExtras, OutdatedThreads, ReviewLoadError, ReviewProvider, ReviewSubmit, useFileCommentCount, useSelectedLines } from "./review";
 import styles from "./diff.module.css";
@@ -56,7 +56,7 @@ function DiffView({ item, onCount }: { item: Item; onCount?: (files: number) => 
     };
   }, [item.id, item.repo, item.number, onCount]);
 
-  if (state.status === "loading") return <Skeleton lines={6} label="Änderungen laden" />;
+  if (state.status === "loading") return <DiffSkeleton />;
   if (state.status === "error") return <p className={styles.muted}>Änderungen konnten nicht geladen werden: {state.message}</p>;
   if (state.files.length === 0) return <p className={styles.muted}>Keine Änderungen.</p>;
 
@@ -77,6 +77,52 @@ function DiffView({ item, onCount }: { item: Item; onCount?: (files: number) => 
       <ReviewSubmit floating />
       {state.files.map((file) => (
         <FileDiff key={file.filename} file={file} defaultOpen={!collapseAll && file.additions + file.deletions <= LARGE_DIFF_LINES} />
+      ))}
+    </div>
+  );
+}
+
+const SKELETON_FILES = [
+  { name: "42%", lines: ["38%", "62%", "54%", "70%", "30%", "58%"] },
+  { name: "30%", lines: ["46%", "66%", "40%"] },
+];
+
+/** Changes while they load: summary line and file cards (header + diff lines), like FileDiff. */
+function DiffSkeleton() {
+  return (
+    <div className={styles.diff} aria-busy="true" aria-label="Änderungen laden">
+      <p className={`${styles.summary} ${styles.skeletonRow}`}>
+        <Bone width={120} height={11} />
+        <Bone width={28} height={11} />
+        <Bone width={28} height={11} />
+      </p>
+      {SKELETON_FILES.map((file, i) => (
+        <div key={i} className={styles.file}>
+          <div className={styles.fileHead}>
+            <span className={`${styles.fileToggle} ${styles.skeletonRow}`}>
+              <Bone width={12} height={12} radius={3} />
+              <Bone width={file.name} height={11} />
+            </span>
+            <span className={styles.fileStats}>
+              <Bone width={24} height={10} />
+              <Bone width={24} height={10} />
+            </span>
+            <Bone width={46} height={10} />
+          </div>
+          <div className={styles.skeletonPatch}>
+            {file.lines.map((width, j) => (
+              <div key={j} className={styles.skeletonPatchLine}>
+                <span className={styles.skeletonNum}>
+                  <Bone width={14} height={8} />
+                </span>
+                <span className={styles.skeletonNum}>
+                  <Bone width={14} height={8} />
+                </span>
+                <Bone width={width} height={8} />
+              </div>
+            ))}
+          </div>
+        </div>
       ))}
     </div>
   );

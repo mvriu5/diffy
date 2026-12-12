@@ -296,27 +296,79 @@
   border-radius: var(--radius);
 }
 
-.skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+/* Layout-true skeletons reuse the real classes; these switch off their interactivity. */
+.skeletonStatic,
+.skeletonStatic:hover {
+  cursor: default;
+  background: inherit;
 }
 
-.skeletonBlock {
-  height: 120px;
-  border-radius: var(--radius);
+.repoTrigger.skeletonStatic,
+.repoTrigger.skeletonStatic:hover {
   background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  animation: pulse 1.4s ease-in-out infinite;
 }
 
-@keyframes pulse {
-  50% {
-    opacity: 0.5;
-  }
+.skeletonStatic .expand:hover {
+  background: none;
+}
+
+/* Same height as the filter buttons of the real summary line. */
+.skeletonSummary {
+  min-height: 22px;
+}
+
+/* "#123" and the title, one line high like the real text. */
+.skeletonTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 21px;
 }
 
 /* Tooltips */
+
+/* PR state icon that switches draft / ready for review. */
+.draftToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px;
+  margin: -3px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.draftToggle:hover {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.draftToggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+
+.draftToggle:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.draftChip {
+  cursor: pointer;
+}
+
+.draftChip:hover {
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+
+.draftChip:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
 
 .hintTrigger {
   display: inline-flex;
@@ -1727,4 +1779,23 @@ a.checksDot {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* Comment skeleton: header one line high, text lines spaced like paragraphs. */
+.skeletonCommentHead {
+  align-items: center;
+}
+
+.skeletonText {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 4px 0;
+}
+
+/* One file name in the conflict list (line-height 1.7 at 11px). */
+.skeletonFile {
+  display: flex;
+  align-items: center;
+  height: calc(11px * 1.7);
 }

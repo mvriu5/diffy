@@ -1,0 +1,38 @@
+name: Desktop
+on:
+  pull_request:
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable fmt --check
+      - run: cargo +stable test --release --locked
+      - run: cargo +stable build --release --locked
+      - name: Package macOS application
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p Gitboard.app/Contents/MacOS
+          cp Info.plist Gitboard.app/Contents/
+          cp target/release/gitboard Gitboard.app/Contents/MacOS/
+          codesign --force --sign - Gitboard.app
+          ditto -c -k --keepParent Gitboard.app Gitboard-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gitboard-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: error
+          path: ${{ runner.os == 'macOS' && 'desktop/Gitboard-macOS.zip' || 'desktop/target/release/gitboard.exe' }}

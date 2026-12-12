@@ -1,4 +1,4 @@
-import { buttonClass, EmptyState, Skeleton, Tip } from "@/components/ui";
+import { Bone, buttonClass, EmptyState, Tip } from "@/components/ui";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Avatar } from "@base-ui/react/avatar";
@@ -138,7 +138,7 @@ export function ItemDetails({ item, allowMerge = true }: { item: Item; allowMerg
       )}
 
       <Tabs.Panel value="comments" className={styles.detailPanel}>
-        {comments.status === "loading" && <Skeleton lines={4} label="Kommentare laden" />}
+        {comments.status === "loading" && <CommentsSkeleton />}
         {comments.status === "error" && (
           <p className={styles.noBody}>
             Kommentare konnten nicht geladen werden: {comments.message}{" "}
@@ -237,6 +237,33 @@ function CommentEntry({ comment: c, onReply }: { comment: Comment; onReply: (com
         ))}
       </div>
     </li>
+  );
+}
+
+const COMMENT_BODIES = [["92%", "74%"], ["86%", "90%", "48%"], ["64%"]];
+
+/** Comments while they load: avatar, "author · action · date" and the text, like CommentEntry. */
+function CommentsSkeleton() {
+  return (
+    <ol className={styles.comments} aria-busy="true" aria-label="Kommentare laden">
+      {COMMENT_BODIES.map((lines, i) => (
+        <li key={i} className={styles.comment}>
+          <Bone width={28} circle />
+          <div className={styles.commentMain}>
+            <div className={`${styles.commentHead} ${styles.skeletonCommentHead}`}>
+              <Bone width={84} height={11} />
+              <Bone width={92} height={11} />
+              <Bone width={64} height={11} />
+            </div>
+            <div className={styles.skeletonText}>
+              {lines.map((width, j) => (
+                <Bone key={j} width={width} height={10} />
+              ))}
+            </div>
+          </div>
+        </li>
+      ))}
+    </ol>
   );
 }
 

@@ -162,15 +162,20 @@
 
 /* ---------- skeletons ---------- */
 
-.skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 4px 0;
-}
-
 .skeletonLine {
   height: 10px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--hover) 0%, var(--border) 50%, var(--hover) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+/* A single shape inside a layout-true skeleton (see Bone). */
+.bone {
+  display: inline-block;
+  flex-shrink: 0;
+  max-width: 100%;
+  vertical-align: middle;
   border-radius: 4px;
   background: linear-gradient(90deg, var(--hover) 0%, var(--border) 50%, var(--hover) 100%);
   background-size: 200% 100%;
@@ -187,6 +192,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .bone,
   .skeletonLine {
     animation: none;
   }

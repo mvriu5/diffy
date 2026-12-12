@@ -1,5 +1,5 @@
 import { isScrolling } from "@/lib/scroll-idle";
-import { buttonClass, Skeleton } from "@/components/ui";
+import { Bone, buttonClass } from "@/components/ui";
 import { useEffect, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Toast } from "@base-ui/react/toast";
@@ -286,12 +286,7 @@ export function LogExcerpt({ repo, jobId }: { repo: string; jobId: number }) {
     };
   }, [repo, jobId]);
 
-  if (!state)
-    return (
-      <div className={styles.logNote}>
-        <Skeleton lines={5} label="Log laden" />
-      </div>
-    );
+  if (!state) return <LogSkeleton />;
   if (state.error) return <p className={styles.logNote}>{state.error}</p>;
   const log = state.log!;
   if (log.unavailable) return <p className={styles.logNote}>{log.unavailable}</p>;
@@ -311,6 +306,28 @@ export function LogExcerpt({ repo, jobId }: { repo: string; jobId: number }) {
           </pre>
         </div>
       ))}
+    </div>
+  );
+}
+
+const LOG_LINES = ["72%", "54%", "88%", "46%", "64%", "80%", "38%"];
+
+/** A log excerpt while it loads: section title and the monospace log box with its lines. */
+function LogSkeleton() {
+  return (
+    <div className={styles.logSections} aria-busy="true" aria-label="Log laden">
+      <div>
+        <div className={styles.logTitle}>
+          <Bone width={96} height={10} />
+        </div>
+        <div className={`${styles.log} ${styles.logSkeleton}`}>
+          {LOG_LINES.map((width, i) => (
+            <span key={i} className={styles.logSkeletonLine}>
+              <Bone width={width} height={8} />
+            </span>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

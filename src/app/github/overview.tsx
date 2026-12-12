@@ -9,7 +9,7 @@ import { RateBadge } from "./rate-badge";
 import { RefreshButton } from "./refresh-button";
 import { ShortcutsHelp } from "./shortcuts-help";
 import { FilterButton, FilterEmpty } from "./summary-filter";
-import { EmptyState } from "@/components/ui";
+import { Bone, EmptyState } from "@/components/ui";
 import { ExpandProvider, RepoSection, ReviewSection } from "./repo-section";
 import styles from "./github.module.css";
 
@@ -107,4 +107,78 @@ export function GithubOverview({overview}: {overview: Overview}) {
 
 function plural(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`;
+}
+
+/** Title widths of the placeholder rows; fixed so the skeleton does not jump between renders. */
+const ROW_TITLES = ["62%", "48%", "71%", "55%", "40%", "66%", "52%"];
+const SKELETON_REPOS = [
+  { name: 150, rows: 4, counts: [56, 44] },
+  { name: 118, rows: 3, counts: [56, 44] },
+  { name: 170, rows: 2, counts: [44] },
+];
+
+/**
+ * The overview while it loads: summary line, then repository cards with item rows,
+ * built from the same classes as the real list so the page does not shift on arrival.
+ */
+export function OverviewSkeleton() {
+  let row = 0;
+  return (
+    <div aria-busy="true" aria-label="GitHub wird geladen">
+      <div className={`${styles.summary} ${styles.skeletonSummary}`}>
+        <Bone width={58} height={12} />
+        <span className={styles.dot}>·</span>
+        <Bone width={104} height={12} />
+        <span className={styles.dot}>·</span>
+        <Bone width={66} height={12} />
+      </div>
+      <div className={styles.repos}>
+        {SKELETON_REPOS.map((repo, r) => (
+          <div key={r} className={styles.repo}>
+            <div className={`${styles.repoTrigger} ${styles.skeletonStatic}`} data-panel-open="">
+              <Bone width={12} height={12} radius={3} />
+              <span className={styles.skeletonTitle}>
+                <Bone width={repo.name} height={13} />
+              </span>
+              <span className={styles.repoCounts}>
+                {repo.counts.map((w, i) => (
+                  <Bone key={i} width={w} height={11} />
+                ))}
+              </span>
+            </div>
+            <ul className={styles.groups}>
+              {Array.from({ length: repo.rows }, (_, i) => (
+                <li key={i} className={styles.group}>
+                  <ItemRowSkeleton title={ROW_TITLES[row++ % ROW_TITLES.length]} status={(r + i) % 3 !== 2} checks={(r + i) % 2 === 0} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** One list row: state icon, "#123 Title", then the fixed meta columns (status · hints · CI · chevron). */
+function ItemRowSkeleton({ title, status, checks }: { title: string; status: boolean; checks: boolean }) {
+  return (
+    <div className={`${styles.item} ${styles.skeletonStatic}`}>
+      <Bone width={16} circle />
+      <span className={styles.itemTitleWrap}>
+        <span className={styles.skeletonTitle}>
+          <Bone width={30} height={12} />
+          <Bone width={title} height={12} />
+        </span>
+      </span>
+      <span className={styles.itemMeta}>
+        <span className={styles.colStatus}>{status && <Bone width={86} height={20} radius={999} />}</span>
+        <span className={styles.colHints} />
+        <span className={styles.checks}>{checks && <Bone width={8} circle />}</span>
+        <span className={styles.expand}>
+          <Bone width={12} height={12} radius={3} />
+        </span>
+      </span>
+    </div>
+  );
 }

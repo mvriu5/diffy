@@ -261,3 +261,30 @@
 .selectedRow .num {
   color: var(--focus);
 }
+
+/* Diff skeleton: rows 20px high like the real table, with both line-number columns. */
+.skeletonRow {
+  align-items: center;
+}
+
+.skeletonPatch {
+  padding: 0;
+}
+
+.skeletonPatchLine {
+  display: flex;
+  align-items: center;
+  height: 20px;
+}
+
+.skeletonNum {
+  display: flex;
+  justify-content: flex-end;
+  width: 40px;
+  padding: 0 8px;
+  flex-shrink: 0;
+}
+
+.skeletonPatchLine > :last-child {
+  margin-left: 18px;
+}

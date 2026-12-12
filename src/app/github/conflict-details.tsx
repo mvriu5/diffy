@@ -1,4 +1,4 @@
-import { buttonClass, Skeleton } from "@/components/ui";
+import { Bone, buttonClass } from "@/components/ui";
 import { useEffect, useState } from "react";
 import type { ConflictInfo, Item } from "@/lib/github";
 import { loadConflicts } from "./actions";
@@ -59,7 +59,15 @@ export function ConflictDetails({ item }: { item: Item }) {
           {copied ? "Kopiert" : "Agent-Prompt kopieren"}
         </button>
       </div>
-      {state.status === "loading" && <Skeleton lines={2} label="Betroffene Dateien laden" />}
+      {state.status === "loading" && (
+        <ul className={styles.conflictFiles} aria-busy="true" aria-label="Betroffene Dateien laden">
+          {["70%", "52%", "61%"].map((width, i) => (
+            <li key={i} className={styles.skeletonFile}>
+              <Bone width={width} height={8} />
+            </li>
+          ))}
+        </ul>
+      )}
       {state.status === "error" && <p className={styles.conflictMuted}>{state.message}</p>}
       {info &&
         (info.files.length > 0 ? (

@@ -2,7 +2,8 @@ import { buttonClass, FieldSkeleton, SkeletonField } from "@/components/ui";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "@/lib/navigation";
 import { Avatar } from "@base-ui/react/avatar";
-import { Checkbox } from "@base-ui/react/checkbox";
+import { Toggle } from "@base-ui/react/toggle";
+import { ToggleGroup } from "@base-ui/react/toggle-group";
 import { Combobox } from "@base-ui/react/combobox";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
@@ -253,14 +254,33 @@ export function CreatePrDialog({
               </Combobox.Root>
             </div>
 
-            <label className={styles.checkboxLabel}>
-              <Checkbox.Root className={styles.checkbox} checked={draftPr} onCheckedChange={setDraftPr} disabled={creating || loading}>
-                <Checkbox.Indicator className={styles.checkboxIndicator}>
-                  <Check />
-                </Checkbox.Indicator>
-              </Checkbox.Root>
-              Als Entwurf erstellen
-            </label>
+            <div className={merge.field}>
+              <span id="pr-kind-label">Art</span>
+              <ToggleGroup
+                className={styles.segmented}
+                value={[draftPr ? "draft" : "ready"]}
+                onValueChange={(value) => {
+                  // A segmented control: clicking the pressed option keeps it.
+                  if (value.length > 0) setDraftPr(value[0] === "draft");
+                }}
+                disabled={creating || loading}
+                aria-labelledby="pr-kind-label"
+              >
+                <Toggle value="ready" className={styles.segment}>
+                  <PrIcon color="var(--open)" />
+                  Bereit für Review
+                </Toggle>
+                <Toggle value="draft" className={styles.segment}>
+                  <PrIcon color="var(--draft)" />
+                  Entwurf
+                </Toggle>
+              </ToggleGroup>
+              <span className={styles.fieldHint}>
+                {draftPr
+                  ? "Reviewer werden erst benachrichtigt, wenn der Entwurf bereit für Review ist; mergen ist bis dahin gesperrt."
+                  : "Angefragte Reviewer werden sofort benachrichtigt."}
+              </span>
+            </div>
 
             {(error ?? loadError) && <p className={merge.error}>{error ?? loadError}</p>}
 
@@ -273,7 +293,7 @@ export function CreatePrDialog({
                 className={buttonClass({ variant: "primary", size: "md" })}
                 disabled={!draft || !title.trim() || creating}
               >
-                {creating ? "Wird erstellt…" : "Pull Request erstellen"}
+                {creating ? "Wird erstellt…" : draftPr ? "Entwurf erstellen" : "Pull Request erstellen"}
               </button>
             </div>
           </form>
@@ -292,6 +312,16 @@ function ReviewerAvatar({ reviewer }: { reviewer: ReviewerOption }) {
   );
 }
 
+function PrIcon({ color }: { color: string }) {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke={color} strokeWidth="1.5" aria-hidden>
+      <circle cx="4" cy="3.5" r="1.75" />
+      <circle cx="4" cy="12.5" r="1.75" />
+      <circle cx="12" cy="12.5" r="1.75" />
+      <path d="M4 5.25v5.5M12 10.75V6.5a2 2 0 0 0-2-2H7.5M9 3l-1.5 1.5L9 6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 
 function Close() {
   return (

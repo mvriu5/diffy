@@ -63,14 +63,30 @@ export function Banner({
 
 const WIDTHS = ["92%", "78%", "85%", "64%", "88%", "70%"];
 
-/** Placeholder lines while content loads, roughly the shape of text. */
-export function Skeleton({ lines = 3, label = "Lädt" }: { lines?: number; label?: string }) {
+/**
+ * One shimmering placeholder shape. Skeletons build the real component's layout from its
+ * own class names and put Bones where text, icons, avatars and chips will appear, so
+ * nothing moves when the content arrives. Height defaults to a line of small text.
+ */
+export function Bone({
+  width = "100%",
+  height = 10,
+  radius,
+  circle = false,
+  className,
+}: {
+  width?: number | string;
+  height?: number | string;
+  radius?: number | string;
+  circle?: boolean;
+  className?: string;
+}) {
   return (
-    <div className={styles.skeleton} aria-busy="true" aria-label={label}>
-      {Array.from({ length: lines }, (_, i) => (
-        <span key={i} className={styles.skeletonLine} style={{ width: WIDTHS[i % WIDTHS.length] }} />
-      ))}
-    </div>
+    <span
+      className={`${styles.bone} ${className ?? ""}`}
+      style={{ width, height: circle ? width : height, borderRadius: circle ? "50%" : radius }}
+      aria-hidden
+    />
   );
 }
 

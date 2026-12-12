@@ -234,45 +234,50 @@
 
 /* Checkbox */
 
-.checkboxLabel {
+/* Ready for review | Draft */
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  gap: 2px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.segment {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  font: inherit;
   font-size: 13px;
-  cursor: pointer;
-  align-self: flex-start;
-}
-
-.checkbox {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  color: var(--fg-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
   cursor: pointer;
 }
 
-.checkbox[data-checked] {
-  color: #fff;
-  background: var(--open);
-  border-color: var(--open);
+.segment:hover:not([data-disabled]) {
+  color: var(--fg);
 }
 
-.checkbox:focus-visible {
+.segment[data-pressed] {
+  color: var(--fg);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / 0.06);
+}
+
+.segment:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
-.checkboxIndicator {
-  display: flex;
-}
-
-.checkboxIndicator[data-unchecked] {
-  display: none;
+.segment[data-disabled] {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .hintLink {

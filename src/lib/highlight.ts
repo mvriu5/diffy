@@ -1,10 +1,8 @@
-// Shiki is imported lazily: as an async (top-level-await) module it would otherwise make
-// every importer async, which breaks server-action exports in the Turbopack dev server.
 import type { BundledLanguage, HighlighterGeneric } from "shiki";
 
 /**
  * A highlighted run of text: [text] in the default color, or [text, lightColor, darkColor]
- * for GitHub's light and dark themes. Compact because whole diffs are sent to the browser.
+ * for GitHub's light and dark themes.
  */
 export type Token = [string] | [string, string, string];
 
@@ -17,7 +15,7 @@ const store = globalThis as unknown as {
 };
 
 function highlighter() {
-  // The JavaScript regex engine avoids loading WebAssembly in the server bundle.
+  // The JavaScript regex engine avoids loading WebAssembly in the webview.
   store.__shiki ??= Promise.all([import("shiki"), import("shiki/engine/javascript")]).then(([shiki, engine]) =>
     shiki.createHighlighter({
       themes: [THEMES.light, THEMES.dark],

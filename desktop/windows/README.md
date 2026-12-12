@@ -2,7 +2,7 @@
 
 The Desktop workflow builds a Windows x64 MSIX with the GPUI executable,
 Start menu icons and GitHub CLI 2.107.0 with its MIT license. The package
-uses the CLI for device authorization and GitHub API calls. Existing CLI
+uses the CLI for device authorization. Existing CLI
 credentials for github.com can be reused. Signing in may change the active
 CLI account. Do not enter a device code from anyone else.
 
@@ -18,8 +18,8 @@ SDK installed, run from the repository root:
 
 ```powershell
 npm ci
-node desktop/build-ui.mjs
-node desktop/test-ui.mjs
+npm run build
+npm test
 cd desktop
 cargo build --release --locked
 ./windows/package.ps1

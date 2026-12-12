@@ -1,3 +1,4 @@
+import { useViewport } from "@/components/use-viewport";
 import { Chip } from "@/components/ui";
 import {
   useCallback,
@@ -413,7 +414,15 @@ function ItemRow({
     return () => clearTimeout(timer);
   }, [isSelected, baseItem]);
   useEffect(() => () => clearTimeout(hoverTimer.current), []);
+  const row = useViewport<HTMLDivElement>(40);
   if (hidden.has(item.id)) return null;
+  if (!row.visible && !isSelected && open !== expandKey && !leaving.has(item.id)) {
+    return (
+      <div className={rootClass}>
+        <div ref={row.ref} data-row-key={expandKey} data-url={item.url} style={{ height: row.height }} />
+      </div>
+    );
+  }
   const firstFailure = item.checkRuns.find(
     (r) => r.state === "failure" && r.url,
   );
@@ -429,6 +438,7 @@ function ItemRow({
     >
       <div
         className={`${styles.item} ${nested ? styles.itemNested : ""}`}
+        ref={row.ref}
         data-row-key={expandKey}
         data-url={item.url}
         data-selected={isSelected || undefined}

@@ -2,8 +2,7 @@
 export const LOAD_TIMEOUT_MS = 30_000;
 
 /**
- * Rejects when `promise` takes too long. A server action that was aborted (dev reload,
- * dropped connection) can otherwise stay pending forever and pin a cached "Lade…".
+ * Rejects when `promise` takes too long. A dropped connection can otherwise stay pending forever and pin a cached "Lade…".
  */
 export function withTimeout<T>(promise: Promise<T>, ms = LOAD_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {

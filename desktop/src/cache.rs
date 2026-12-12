@@ -94,7 +94,7 @@ impl Cache {
         )?;
         tx.execute(
             "DELETE FROM responses WHERE rowid IN (
-            SELECT id FROM (SELECT rowid AS id, SUM(length(CAST(body AS BLOB))) OVER
+            SELECT id FROM (SELECT rowid AS id, SUM(octet_length(body)) OVER
             (ORDER BY touched DESC,rowid DESC) AS bytes FROM responses) WHERE bytes>67108864
             )",
             [],
@@ -106,6 +106,22 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_large_bodies_and_evicts_oldest_first() {
+        let cache = Cache::init(Connection::open_in_memory().unwrap(), "test").unwrap();
+        let body = "ü".repeat(1024 * 1024);
+        cache
+            .put("/large", "v1", &format!("{body}!"), None)
+            .unwrap();
+        assert!(cache.get("/large").is_none());
+        for i in 0..33 {
+            cache.put(&format!("/{i}"), "v1", &body, None).unwrap();
+        }
+        assert!(cache.get("/0").is_none());
+        assert_eq!(cache.get("/1").unwrap().body, body);
+        assert!(cache.get("/32").is_some());
+    }
+
     #[test]
     fn reopens_with_scope_isolation() {
         let path =

@@ -1,3 +1,4 @@
+import { useViewport } from "@/components/use-viewport";
 import { buttonClass, EmptyState, Skeleton } from "@/components/ui";
 import { useEffect, useState } from "react";
 import { Avatar } from "@base-ui/react/avatar";
@@ -194,6 +195,10 @@ function RunRow({
 }) {
   const toasts = Toast.useToastManager();
   const [busy, setBusy] = useState(false);
+  const row = useViewport<HTMLLIElement>(56);
+  if (!row.visible && !open && !busy) {
+    return <li ref={row.ref} className={styles.item} style={{ height: row.height }} aria-hidden />;
+  }
   const s = state(run);
   const started = run.startedAt ? Date.parse(run.startedAt) : null;
   const elapsed =
@@ -230,7 +235,7 @@ function RunRow({
   }
 
   return (
-    <li className={styles.item}>
+    <li ref={row.ref} className={styles.item}>
       <Collapsible.Root open={open} onOpenChange={onOpenChange}>
         <div
           className={styles.run}

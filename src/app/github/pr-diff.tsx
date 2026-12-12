@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useState } from "react";
+import { useViewport } from "@/components/use-viewport";
+import { Fragment, useMemo, useEffect, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import type { Item } from "@/lib/github";
 import type { Token } from "@/lib/highlight";
@@ -125,7 +126,7 @@ function FileDiff({ file, defaultOpen }: { file: PrFile; defaultOpen: boolean })
       <Collapsible.Panel className={styles.filePanel}>
         <OutdatedThreads path={file.filename} />
         {file.patch ? (
-          <Patch path={file.filename} patch={file.patch} highlight={file.highlight} />
+          <Patch path={file.filename} patch={file.patch} />
         ) : (
           <p className={styles.noPatch}>
             {file.status === "renamed" && file.additions + file.deletions === 0
@@ -193,8 +194,50 @@ function Code({ text, tokens }: { text: string; tokens: Token[] | undefined }) {
   );
 }
 
-function Patch({ path, patch, highlight }: { path: string; patch: string; highlight: Token[][] | null }) {
-  const lines = parsePatch(patch);
+const BLOCK_SIZE = 64;
+
+function Patch({ path, patch }: { path: string; patch: string }) {
+  const lines = useMemo(() => parsePatch(patch), [patch]);
+  const raw = useMemo(() => patch.split("\n"), [patch]);
+  return (
+    <div className={styles.patch}>
+      <table className={styles.table}>
+        {Array.from({ length: Math.ceil(lines.length / BLOCK_SIZE) }, (_, index) => (
+          <PatchBlock key={index} path={path} lines={lines} raw={raw} start={index * BLOCK_SIZE} />
+        ))}
+      </table>
+    </div>
+  );
+}
+
+type BlockProps = { path: string; lines: Line[]; raw: string[]; start: number };
+
+function PatchBlock(props: BlockProps) {
+  const block = useViewport<HTMLTableSectionElement>(20 * Math.min(BLOCK_SIZE, props.lines.length - props.start));
+  return (
+    <tbody ref={block.ref}>
+      {block.visible ? <VisibleLines {...props} /> : (
+        <tr aria-hidden><td colSpan={3} style={{ height: block.height, padding: 0 }} /></tr>
+      )}
+    </tbody>
+  );
+}
+
+function VisibleLines({ path, lines, raw, start }: BlockProps) {
+  const [highlight, setHighlight] = useState<Token[][] | null>(null);
+  useEffect(() => {
+    let active = true;
+    // Include preceding context for multiline strings and comments.
+    const from = Math.max(0, start - 32);
+    const source = raw.slice(from, start + BLOCK_SIZE).join("\n");
+    if (source.length > 64 * 1024) return;
+    import("@/lib/highlight").then(async ({ highlightPatch }) => {
+      if (!active) return;
+      const tokens = await highlightPatch(source, path);
+      if (active) setHighlight(tokens?.slice(start - from) ?? null);
+    }).catch(() => { /* Keep plain text for unsupported grammars. */ });
+    return () => { active = false; };
+  }, [path, raw, start]);
   const selected = useSelectedLines(path);
   const isSelected = (line: CodeLine) => {
     if (!selected) return false;
@@ -207,35 +250,27 @@ function Patch({ path, patch, highlight }: { path: string; patch: string; highli
       .filter((l): l is CodeLine => (l.kind === "add" || l.kind === "ctx") && l.newNo! >= from && l.newNo! <= to)
       .map((l) => l.text)
       .join("\n");
-  return (
-    <div className={styles.patch}>
-      <table className={styles.table}>
-        <tbody>
-          {lines.map((line, i) =>
-            line.kind === "hunk" || line.kind === "meta" ? (
-              <tr key={i} className={line.kind === "hunk" ? styles.hunkRow : styles.metaRow}>
-                <td colSpan={2} className={styles.num} />
-                <td className={styles.code}>{line.text}</td>
-              </tr>
-            ) : (
-              <Fragment key={i}>
-                <tr className={`${styles[`${line.kind}Row`]} ${isSelected(line) ? styles.selectedRow : ""}`}>
-                  <td className={styles.num}>{line.oldNo ?? ""}</td>
-                  <td className={styles.num}>{line.newNo ?? ""}</td>
-                  <td className={styles.code}>
-                    <CommentLineButton path={path} {...sideOf(line)} />
-                    <span className={styles.sign} aria-hidden>
-                      {line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}
-                    </span>
-                    <Code text={line.text} tokens={highlight?.[i]} />
-                  </td>
-                </tr>
-                <LineExtras path={path} {...sideOf(line)} colSpan={3} codeFor={codeFor} />
-              </Fragment>
-            ),
-          )}
-        </tbody>
-      </table>
-    </div>
+  return lines.slice(start, start + BLOCK_SIZE).map((line, i) =>
+    line.kind === "hunk" || line.kind === "meta" ? (
+      <tr key={i} className={line.kind === "hunk" ? styles.hunkRow : styles.metaRow}>
+        <td colSpan={2} className={styles.num} />
+        <td className={styles.code}>{line.text}</td>
+      </tr>
+    ) : (
+      <Fragment key={i}>
+        <tr className={`${styles[`${line.kind}Row`]} ${isSelected(line) ? styles.selectedRow : ""}`}>
+          <td className={styles.num}>{line.oldNo ?? ""}</td>
+          <td className={styles.num}>{line.newNo ?? ""}</td>
+          <td className={styles.code}>
+            <CommentLineButton path={path} {...sideOf(line)} />
+            <span className={styles.sign} aria-hidden>
+              {line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}
+            </span>
+            <Code text={line.text} tokens={highlight?.[i]} />
+          </td>
+        </tr>
+        <LineExtras path={path} {...sideOf(line)} colSpan={3} codeFor={codeFor} />
+      </Fragment>
+    ),
   );
 }

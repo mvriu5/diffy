@@ -1,5 +1,4 @@
 import { restGet } from "./github-rest";
-import { highlightPatch, type Token } from "./highlight";
 
 export interface PrFile {
   filename: string;
@@ -9,8 +8,6 @@ export interface PrFile {
   deletions: number;
   /** Unified diff hunks; null for binary files or diffs GitHub considers too large. */
   patch: string | null;
-  /** Syntax colors per patch line (GitHub light/dark); null if not highlighted. */
-  highlight: Token[][] | null;
   url: string;
 }
 
@@ -41,35 +38,11 @@ export async function getPrFiles(repo: string, number: number): Promise<{ files:
         additions: f.additions,
         deletions: f.deletions,
         patch: f.patch ?? null,
-        highlight: null,
         url: f.blob_url,
       });
     }
     if (data.length < PER_PAGE) break;
     if (page === MAX_PAGES) truncated = true;
   }
-  await highlightFiles(files);
   return { files, truncated };
-}
-
-/** Larger diffs stay plain: they start collapsed anyway and would bloat the response. */
-const MAX_HIGHLIGHT_LINES_PER_FILE = 1500;
-const MAX_HIGHLIGHT_LINES_TOTAL = 10_000;
-
-async function highlightFiles(files: PrFile[]) {
-  let budget = MAX_HIGHLIGHT_LINES_TOTAL;
-  const jobs: Promise<void>[] = [];
-  for (const file of files) {
-    if (!file.patch) continue;
-    const lines = file.patch.split("\n").length;
-    if (lines > MAX_HIGHLIGHT_LINES_PER_FILE || lines > budget) continue;
-    budget -= lines;
-    jobs.push(
-      highlightPatch(file.patch, file.filename).then(
-        (tokens) => void (file.highlight = tokens),
-        () => undefined, // unknown grammar edge cases: show the diff uncolored
-      ),
-    );
-  }
-  await Promise.all(jobs);
 }

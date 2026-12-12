@@ -2,6 +2,7 @@
   "name": "dashboard",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "start": "cargo run --manifest-path desktop/Cargo.toml --release --locked",

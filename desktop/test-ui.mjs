@@ -10,7 +10,7 @@ for (const [, path] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
 }
 const files = readdirSync(root, { recursive: true });
 assert.ok(files.every((path) => !/(^|[\\/])(?:\.env|node_modules|node\.exe|server\.js)/.test(path)));
-assert.ok(files.includes("gitboard.png"));
+assert.ok(!files.includes("gitboard.png"), "keep the window icon out of the webview");
 console.log("Verified local Vite assets");
 
 assert.ok(files.some(path => /highlight-.*\.js$/.test(path)), "load syntax colors separately");

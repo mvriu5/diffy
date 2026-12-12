@@ -54,7 +54,6 @@ function Gitboard() {
       <Toaster>
         <header className={layout.header}>
           <div className={layout.inner}>
-            <img className={layout.logo} src="./gitboard.png" width="26" height="26" alt="Gitboard" />
             <AppTabs active={tab} onChange={select} />
             <div className={layout.end}>
               <HeaderSlot className={layout.actions} />

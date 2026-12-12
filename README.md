@@ -20,6 +20,35 @@ A lean dashboard for your work on GitHub: assigned issues and pull requests, rev
 
 The interface is in German.
 
+## Desktop for macOS and Windows
+
+The native [GPUI](https://github.com/zed-industries/gpui) client in
+[`desktop/`](desktop/) works independently of Next.js. It groups assigned
+issues and pull requests and review requests by repository, with CI, review
+and conflict indicators. Each list shows up to 100 recently updated entries.
+Actions shows up to ten of your runs per repository across the twelve most
+recently pushed repositories, skipping archived ones. The app refreshes every
+two minutes and loads runs only while Actions is selected. Click a row to
+open GitHub for details and edits. The web app retains the full editing workflow.
+
+1. Install [GitHub CLI](https://cli.github.com/) and run `gh auth login --hostname github.com`.
+   Check access with `gh auth status`. Desktop uses the CLI's active github.com
+   account and does not read the web app's .env files.
+2. Download the matching artifact from a **Desktop** GitHub Actions run and
+   extract it. Run `gitboard.exe` on Windows or unzip `Gitboard-macOS.zip`
+   and launch `Gitboard.app` on macOS. These are development builds without
+   publisher signing or notarization.
+
+To build locally, install stable Rust and the native build tools (Xcode on
+macOS or Visual Studio's Desktop development with C++ workload and Windows SDK
+on Windows), then run:
+
+```sh
+cd desktop
+cargo test --locked
+cargo run --release --locked
+```
+
 ## Stack
 
 [Next.js 16](https://nextjs.org) (App Router, Cache Components) · React 19 · [Base UI](https://base-ui.com) · CSS Modules · [Shiki](https://shiki.style). GitHub is accessed via GraphQL and REST. REST requests for unchanged data are answered via ETag and cost no rate limit.

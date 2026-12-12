@@ -1,3 +1,4 @@
+import { waitForScrollEnd } from "./scroll-idle";
 import { userState } from "./auth/state";
 import { restGet } from "./github-rest";
 import { updateNotifications, type RawNotification } from "./notifications";
@@ -74,6 +75,7 @@ export async function checkFeeds(): Promise<FeedChanges> {
       const notes = await restGet<RawNotification[]>("/notifications?per_page=30");
       pollSeconds = Math.max(pollSeconds, notes.pollInterval ?? 0);
       // Same (free when unchanged) read feeds the notification list in the header.
+      await waitForScrollEnd();
       await updateNotifications(notes.data);
       const latest = notes.data.reduce<string | null>((max, n) => (!max || n.updated_at > max ? n.updated_at : max), null);
       if (!first && latest && latest !== feed.notificationsAt) {

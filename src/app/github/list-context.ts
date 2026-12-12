@@ -4,6 +4,7 @@ import { createContext, useContext } from "react";
 export type ListFilter = "all" | "issues" | "prs" | "reviews";
 
 export interface ListState {
+  virtualize: boolean;
   filter: ListFilter;
   setFilter: (filter: ListFilter) => void;
   /** The one expanded row across all sections. */
@@ -22,6 +23,7 @@ export interface ListState {
 }
 
 export const ListContext = createContext<ListState>({
+  virtualize: false,
   filter: "all",
   setFilter: () => {},
   open: null,

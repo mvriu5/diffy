@@ -1,3 +1,4 @@
+import { isScrolling } from "@/lib/scroll-idle";
 import { buttonClass, Skeleton } from "@/components/ui";
 import { useEffect, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
@@ -87,7 +88,7 @@ export function useNow(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => { if (!isScrolling()) setNow(Date.now()); }, 1000);
     return () => clearInterval(timer);
   }, [active]);
   return now;

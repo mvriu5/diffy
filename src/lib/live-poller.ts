@@ -1,3 +1,4 @@
+import { waitForScrollEnd } from "./scroll-idle";
 import { getAuth, NotSignedInError, runAs, type Auth } from "./auth/context";
 import { onDrop } from "./auth/user-state";
 import { checkFeeds } from "./change-feed";
@@ -127,6 +128,7 @@ function schedule(p: UserPoller, delay: number) {
 }
 
 async function tick(p: UserPoller) {
+  await waitForScrollEnd();
   const s = p.status;
   if (p.generation !== GENERATION) return;
   if (s.running || s.subscribers.size === 0) return;
@@ -142,13 +144,23 @@ async function tick(p: UserPoller) {
       const chunks: string[][] = [];
       for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100));
       const results = await Promise.all(chunks.map(getLiveStatus));
+      await waitForScrollEnd();
       const fresh: Record<string, LiveStatus> = Object.assign({}, ...results);
       const next: Record<string, LiveStatus> = {};
+      let changed = false;
       for (const id of all) {
         const status = fresh[id] ?? s.latest[id];
-        if (status) next[id] = status;
+        if (!status) continue;
+        const old = s.latest[id];
+        // Preserve unchanged object identities across polls for memoized rows.
+        if (old === status || (old && JSON.stringify(old) === JSON.stringify(status))) {
+          next[id] = old;
+        } else {
+          next[id] = status;
+          changed = true;
+        }
       }
-      if (Object.keys(s.latest).length > 0 && JSON.stringify(next) !== JSON.stringify(s.latest)) {
+      if (Object.keys(s.latest).length > 0 && changed) {
         s.hotUntil = Date.now() + HOT_MS;
       }
       s.latest = next;
@@ -213,6 +225,7 @@ export function subscribeReauth(auth: Auth, listener: SignalListener): () => voi
 // Recent pushes (for the "create pull request" banner): REST events feed, ETag-cached.
 
 async function pushTick(p: UserPoller) {
+  await waitForScrollEnd();
   const ps = p.pushes;
   if (p.generation !== GENERATION) return;
   if (ps.running || ps.listeners.size === 0) return;
@@ -226,6 +239,7 @@ async function pushTick(p: UserPoller) {
         console.error("[live] change feed failed:", error instanceof Error ? error.message : error);
         return null;
       });
+      await waitForScrollEnd();
       if (feeds?.activity || feeds?.ownActivity) nudgeStatus(p);
       if (feeds?.newWork) {
         await invalidateOverview();
@@ -244,6 +258,7 @@ async function pushTick(p: UserPoller) {
       ps.forceScan = false;
       if (scan) ps.lastScan = Date.now();
       const pushes = await getRecentPushes({ scan });
+      await waitForScrollEnd();
       ps.latest = pushes;
       for (const listener of ps.listeners) listener(pushes);
     });

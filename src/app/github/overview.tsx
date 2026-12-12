@@ -60,7 +60,9 @@ export function GithubOverview({overview}: {overview: Overview}) {
         </div>
       )}
       <Notices />
-      <ExpandProvider>
+      <ExpandProvider rowCount={overview.reviewRequests.length + overview.repos.reduce(
+        (count, repo) => count + repo.groups.reduce((n, group) => n + 1 + group.linked.length, 0), 0,
+      )}>
         <div className={styles.summary}>
           <FilterButton value="issues">
             {plural(overview.totalIssues, "Issue", "Issues")}

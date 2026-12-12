@@ -1,5 +1,6 @@
+import { requestHighlight } from "@/lib/highlight-client";
 import { useViewport } from "@/components/use-viewport";
-import { Fragment, useMemo, useEffect, useState } from "react";
+import { Fragment, memo, startTransition, useMemo, useEffect, useState } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import type { Item } from "@/lib/github";
 import type { Token } from "@/lib/highlight";
@@ -212,7 +213,7 @@ function Patch({ path, patch }: { path: string; patch: string }) {
 
 type BlockProps = { path: string; lines: Line[]; raw: string[]; start: number };
 
-function PatchBlock(props: BlockProps) {
+const PatchBlock = memo(function PatchBlock(props: BlockProps) {
   const block = useViewport<HTMLTableSectionElement>(20 * Math.min(BLOCK_SIZE, props.lines.length - props.start));
   return (
     <tbody ref={block.ref}>
@@ -221,22 +222,18 @@ function PatchBlock(props: BlockProps) {
       )}
     </tbody>
   );
-}
+});
 
 function VisibleLines({ path, lines, raw, start }: BlockProps) {
   const [highlight, setHighlight] = useState<Token[][] | null>(null);
   useEffect(() => {
-    let active = true;
     // Include preceding context for multiline strings and comments.
     const from = Math.max(0, start - 32);
     const source = raw.slice(from, start + BLOCK_SIZE).join("\n");
     if (source.length > 64 * 1024) return;
-    import("@/lib/highlight").then(async ({ highlightPatch }) => {
-      if (!active) return;
-      const tokens = await highlightPatch(source, path);
-      if (active) setHighlight(tokens?.slice(start - from) ?? null);
-    }).catch(() => { /* Keep plain text for unsupported grammars. */ });
-    return () => { active = false; };
+    return requestHighlight(source, path, (tokens) => {
+      startTransition(() => setHighlight(tokens.slice(start - from)));
+    });
   }, [path, raw, start]);
   const selected = useSelectedLines(path);
   const isSelected = (line: CodeLine) => {

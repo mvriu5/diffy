@@ -1,6 +1,7 @@
-import { useViewport } from "@/components/use-viewport";
+import { waitForScrollEnd } from "@/lib/scroll-idle";
+import { useViewport, VIRTUALIZE_AT } from "@/components/use-viewport";
 import { buttonClass, EmptyState, Skeleton } from "@/components/ui";
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { Avatar } from "@base-ui/react/avatar";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Toast } from "@base-ui/react/toast";
@@ -32,8 +33,11 @@ export function RunList({ initial }: { initial: RecentRuns }) {
     let timer: ReturnType<typeof setTimeout>;
     const delay = running ? FAST_MS : SLOW_MS;
     const tick = async () => {
+      await waitForScrollEnd();
+      if (!active) return;
       if (document.visibilityState === "visible") {
         const result = await loadRecentRuns();
+        await waitForScrollEnd();
         if (!active) return;
         if (!("error" in result)) setData(result);
       }
@@ -49,15 +53,17 @@ export function RunList({ initial }: { initial: RecentRuns }) {
 
   const active = data.runs.filter((r) => r.status !== "completed");
   const done = data.runs.filter((r) => r.status === "completed");
+  const onChanged = useCallback(() => setRefreshKey((k) => k + 1), []);
   const row = (run: WorkflowRun) => (
     <RunRow
       key={run.id}
       run={run}
       viewer={data.viewer}
-      now={now}
+      virtualize={data.runs.length >= VIRTUALIZE_AT}
+      now={run.status === "completed" ? Math.floor(now / 60000) * 60000 : now}
       open={openId === run.id}
-      onOpenChange={(open) => setOpenId(open ? run.id : null)}
-      onChanged={() => setRefreshKey((k) => k + 1)}
+      setOpenId={setOpenId}
+      onChanged={onChanged}
     />
   );
 
@@ -178,24 +184,27 @@ function ago(iso: string, now: number) {
   return relative.format(-Math.round(s / 86_400), "day");
 }
 
-function RunRow({
+const RunRow = memo(function RunRow({
+  virtualize,
   run,
   viewer,
   now,
   open,
-  onOpenChange,
+  setOpenId,
   onChanged,
 }: {
   run: WorkflowRun;
   viewer: string;
   now: number;
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  virtualize: boolean;
+  setOpenId: (id: number | null) => void;
   onChanged: () => void;
 }) {
   const toasts = Toast.useToastManager();
   const [busy, setBusy] = useState(false);
-  const row = useViewport<HTMLLIElement>(56);
+  const onOpenChange = (value: boolean) => setOpenId(value ? run.id : null);
+  const row = useViewport<HTMLLIElement>(56, virtualize);
   if (!row.visible && !open && !busy) {
     return <li ref={row.ref} className={styles.item} style={{ height: row.height }} aria-hidden />;
   }
@@ -372,7 +381,7 @@ function RunRow({
       </Collapsible.Root>
     </li>
   );
-}
+});
 
 const POLL_JOBS_MS = 5000;
 
@@ -387,7 +396,10 @@ function RunDetails({ run, now }: { run: WorkflowRun; now: number }) {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
+      await waitForScrollEnd();
+      if (!active) return;
       const result = await loadRunJobs(run.repo, run.id, run.workflowId);
+      await waitForScrollEnd();
       if (!active) return;
       setJobs(
         "error" in result ? { error: result.error } : { list: result.jobs },

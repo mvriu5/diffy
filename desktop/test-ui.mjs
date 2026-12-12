@@ -13,13 +13,35 @@ assert.ok(files.every((path) => !/(^|[\\/])(?:\.env|node_modules|node\.exe|serve
 assert.ok(!files.includes("gitboard.png"), "keep the window icon out of the webview");
 console.log("Verified local Vite assets");
 
-assert.ok(files.some(path => /highlight-.*\.js$/.test(path)), "load syntax colors separately");
-const { highlightPatch } = await import("../src/lib/highlight.ts");
+const worker = files.find(path => /highlight\.worker-.*\.js$/.test(path));
+assert.ok(worker, "load syntax colors separately");
+// Run the emitted worker entry and its dynamically imported grammars.
+let reply;
+globalThis.self = { postMessage: (data) => { reply = data; } };
+await import(new URL(worker, root).href);
 const patch = "@@ -1 +1 @@\n-const n = 1;\n+const n = 2;";
-const tokens = await highlightPatch(patch, "index.ts");
+await self.onmessage({ data: { id: 1, source: patch, path: "index.ts" } });
+assert.equal(reply.id, 1);
+const { tokens } = reply;
 assert.deepEqual(tokens[0], []);
 assert.equal(tokens[1].map(t => t[0]).join(""), "const n = 1;");
 assert.equal(tokens[2].map(t => t[0]).join(""), "const n = 2;");
 assert.ok(tokens[2].some(t => t.length === 3));
-assert.equal(await highlightPatch(patch, "unknown.xyz123"), null);
+await self.onmessage({ data: { id: 2, source: patch, path: "unknown.xyz123" } });
+assert.deepEqual(reply, { id: 2, tokens: null });
+delete globalThis.self;
 console.log("Verified lazy syntax highlighting");
+
+globalThis.window = new EventTarget();
+const { isScrolling, waitForScrollEnd } = await import("../src/lib/scroll-idle.ts");
+assert.equal(isScrolling(), false);
+window.dispatchEvent(new Event("scroll"));
+const pending = waitForScrollEnd();
+assert.ok(pending instanceof Promise);
+window.dispatchEvent(new Event("scroll"));
+assert.equal(waitForScrollEnd(), pending);
+assert.equal(isScrolling(), true);
+await pending;
+assert.equal(isScrolling(), false);
+delete globalThis.window;
+console.log("Verified background work resumes after scrolling");

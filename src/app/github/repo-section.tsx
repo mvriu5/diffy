@@ -1,6 +1,8 @@
-import { useViewport } from "@/components/use-viewport";
+import { isScrolling } from "@/lib/scroll-idle";
+import { useViewport, VIRTUALIZE_AT } from "@/components/use-viewport";
 import { Chip } from "@/components/ui";
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -54,7 +56,7 @@ const PREFETCH_DELAY_MS = 250;
  * Shared list state plus keyboard control:
  * W / S move the selection, Enter expands or collapses it, O opens it on GitHub.
  */
-export function ExpandProvider({ children }: { children: ReactNode }) {
+export function ExpandProvider({ children, rowCount }: { children: ReactNode; rowCount: number }) {
   const [open, setOpen] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
@@ -153,7 +155,7 @@ export function ExpandProvider({ children }: { children: ReactNode }) {
 
   return (
     <ListContext.Provider
-      value={{ filter, setFilter, open, setOpen, selected, setSelected, hidden, leaving, hide, show }}
+      value={{ virtualize: rowCount >= VIRTUALIZE_AT, filter, setFilter, open, setOpen, selected, setSelected, hidden, leaving, hide, show }}
     >
       {children}
     </ListContext.Provider>
@@ -367,7 +369,13 @@ function GroupRow({ group }: { group: Group }) {
   );
 }
 
-function ItemRow({
+function ItemRow(props: Omit<Parameters<typeof ItemContent>[0], "live">) {
+  const live = useLiveStatus(props.item.id);
+  return <ItemContent {...props} live={live} />;
+}
+
+const ItemContent = memo(function ItemContent({
+  live,
   item: baseItem,
   expandKey,
   nested = false,
@@ -378,6 +386,7 @@ function ItemRow({
   fallbackProjectId = null,
   parent = null,
 }: {
+  live: ReturnType<typeof useLiveStatus>;
   item: Item;
   /** Unique per row: the same PR can appear under several issues. */
   expandKey: string;
@@ -394,8 +403,7 @@ function ItemRow({
   /** Row this one is nested under (for the shared status chip). */
   parent?: Item | null;
 }) {
-  const { open, setOpen, selected, setSelected, hidden, leaving } = useList();
-  const live = useLiveStatus(baseItem.id);
+  const { open, setOpen, selected, setSelected, hidden, leaving, virtualize } = useList();
   const item = live ? { ...baseItem, ...live } : baseItem;
   const [isNew] = useState(() => claimIsNew(baseItem.id));
   const signature = liveSignature(item);
@@ -414,7 +422,7 @@ function ItemRow({
     return () => clearTimeout(timer);
   }, [isSelected, baseItem]);
   useEffect(() => () => clearTimeout(hoverTimer.current), []);
-  const row = useViewport<HTMLDivElement>(40);
+  const row = useViewport<HTMLDivElement>(40, virtualize);
   if (hidden.has(item.id)) return null;
   if (!row.visible && !isSelected && open !== expandKey && !leaving.has(item.id)) {
     return (
@@ -445,7 +453,9 @@ function ItemRow({
         onMouseDown={() => setSelected(expandKey)}
         onMouseEnter={() => {
           clearTimeout(hoverTimer.current);
-          hoverTimer.current = setTimeout(() => prefetchItem(baseItem), PREFETCH_DELAY_MS);
+          hoverTimer.current = setTimeout(() => {
+            if (!isScrolling()) prefetchItem(baseItem);
+          }, PREFETCH_DELAY_MS);
         }}
         onMouseLeave={() => clearTimeout(hoverTimer.current)}
         onClick={(event) => {
@@ -572,7 +582,7 @@ function ItemRow({
       </Collapsible.Panel>
     </Collapsible.Root>
   );
-}
+});
 
 /** Change requests of reviewers who still request changes (not re-requested since). */
 function openRequests(item: Item) {

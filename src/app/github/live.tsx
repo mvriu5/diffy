@@ -1,3 +1,4 @@
+import { waitForScrollEnd } from "@/lib/scroll-idle";
 import { account } from "@/lib/auth/context";
 import { getRateBudget } from "@/lib/github";
 import { subscribe, subscribePushes, subscribeReauth, subscribeRefresh } from "@/lib/live-poller";
@@ -199,8 +200,10 @@ export function LiveProvider({ items, login, children }: { items: TrackedItem[];
       }
     }
 
-    const fullRefresh = setInterval(() => {
-      if (document.hidden) return;
+    let disposed = false;
+    const fullRefresh = setInterval(async () => {
+      await waitForScrollEnd();
+      if (disposed || document.hidden) return;
       lastFullRefresh = Date.now();
       router.refresh();
     }, FULL_REFRESH_MS);
@@ -209,6 +212,7 @@ export function LiveProvider({ items, login, children }: { items: TrackedItem[];
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       disconnect();
+      disposed = true;
       clearInterval(fullRefresh);
       document.removeEventListener("visibilitychange", onVisibility);
     };

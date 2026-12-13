@@ -16,7 +16,7 @@ export function AppTabs({active,onChange}: {active:string; onChange:(tab:string)
             value={tab.value}
             className={styles.tab}
           >
-            {tab.label}
+            <span className={styles.label}>{tab.label}</span>
           </Tabs.Tab>
         ))}
         <Tabs.Indicator className={styles.indicator} />

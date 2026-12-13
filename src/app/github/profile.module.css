@@ -2,13 +2,13 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 6px 2px 2px;
-  margin: -2px 0 -2px -2px;
+  padding: 4px 8px 4px 4px;
+  margin: -4px -2px -4px -4px;
   font: inherit;
   color: var(--fg-muted);
   background: none;
   border: 0;
-  border-radius: 999px;
+  border-radius: 6px;
   cursor: pointer;
   transition: background 100ms, color 100ms;
 }
@@ -16,7 +16,7 @@
 .trigger:hover,
 .trigger[data-popup-open] {
   color: var(--fg);
-  background: var(--hover);
+  background: var(--selected);
 }
 
 .trigger:focus-visible {

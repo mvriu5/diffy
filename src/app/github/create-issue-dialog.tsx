@@ -2,7 +2,6 @@ import { buttonClass, SkeletonField } from "@/components/ui";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "@/lib/navigation";
 import { Button } from "@base-ui/react/button";
-import { Combobox } from "@base-ui/react/combobox";
 import { Switch } from "@base-ui/react/switch";
 import { Dialog } from "@base-ui/react/dialog";
 import { Input } from "@base-ui/react/input";
@@ -22,7 +21,11 @@ import {
   loadIssueRepoDetails,
   loadIssueRepos,
 } from "./actions";
-import { Check, ProjectPicker, type ProjectChoice } from "./project-picker";
+import {
+  ProjectPicker,
+  SelectField,
+  type ProjectChoice,
+} from "./project-picker";
 import merge from "./merge.module.css";
 import styles from "./create-pr.module.css";
 
@@ -203,7 +206,6 @@ function CreateIssueDialog({
   const titleRef = useRef<HTMLInputElement>(null);
   const [project, setProject] = useState<ProjectChoice>(EMPTY_CHOICE);
   const [creating, setCreating] = useState(false);
-  const [repoListOpen, setRepoListOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -324,64 +326,29 @@ function CreateIssueDialog({
             >
               <div className={merge.field}>
                 <span id="issue-repo-label">Repository</span>
-                <Combobox.Root
-                  items={ready?.repos.map((r) => r.name) ?? []}
-                  value={repo}
-                  onOpenChange={setRepoListOpen}
-                  onValueChange={(value) => {
-                    if (typeof value !== "string") return;
+                {/* A select: its list opens above the dialog instead of pushing the fields down. */}
+                <SelectField
+                  labelledBy="issue-repo-label"
+                  items={
+                    ready?.repos.map((r) => ({
+                      value: r.name,
+                      label: r.name,
+                    })) ?? []
+                  }
+                  value={repo ?? ""}
+                  onChange={(value) => {
+                    if (!value || value === repo) return;
                     setRepo(value);
                     setProject(EMPTY_CHOICE);
                     // Title next, once the repository is chosen.
                     if (!title)
                       requestAnimationFrame(() => titleRef.current?.focus());
                   }}
-                  disabled={creating}
-                >
-                  <SkeletonField loading={reposLoading} width="45%">
-                    <Combobox.Input
-                      className={merge.input}
-                      placeholder={reposLoading ? "" : "Repository wählen…"}
-                      aria-labelledby="issue-repo-label"
-                      autoFocus
-                      onKeyDown={(event) => {
-                        // Escape with the list closed would clear the repository; close the dialog instead.
-                        if (event.key === "Escape" && !repoListOpen) {
-                          event.preventBaseUIHandler();
-                          if (!creating) onClose();
-                        }
-                      }}
-                    />
-                  </SkeletonField>
-                  <Combobox.Portal>
-                    <Combobox.Positioner
-                      className={styles.positioner}
-                      sideOffset={4}
-                    >
-                      <Combobox.Popup className={styles.listPopup}>
-                        <Combobox.Empty className={styles.empty}>
-                          Kein Repository gefunden.
-                        </Combobox.Empty>
-                        <Combobox.List>
-                          {(name: string) => (
-                            <Combobox.Item
-                              key={name}
-                              value={name}
-                              className={styles.option}
-                            >
-                              <span className={styles.optionText}>{name}</span>
-                              <Combobox.ItemIndicator
-                                className={styles.optionCheck}
-                              >
-                                <Check />
-                              </Combobox.ItemIndicator>
-                            </Combobox.Item>
-                          )}
-                        </Combobox.List>
-                      </Combobox.Popup>
-                    </Combobox.Positioner>
-                  </Combobox.Portal>
-                </Combobox.Root>
+                  placeholder="Repository wählen…"
+                  disabled={creating || !ready || ready.repos.length === 0}
+                  loading={reposLoading}
+                  autoFocus
+                />
               </div>
 
               <label className={merge.field}>
@@ -410,7 +377,7 @@ function CreateIssueDialog({
                   lines={3}
                 >
                   <textarea
-                    className={`${merge.textarea} ${styles.body}`}
+                    className={`${merge.textarea} ${styles.issueBody}`}
                     value={body}
                     onChange={(event) => {
                       setBody(event.target.value);
@@ -426,7 +393,7 @@ function CreateIssueDialog({
                         submit();
                       }
                     }}
-                    rows={8}
+                    rows={5}
                     disabled={creating || (detailsLoading && !bodyTouched)}
                     placeholder={
                       detailsLoading && !bodyTouched
@@ -452,6 +419,7 @@ function CreateIssueDialog({
                 preferStatus={["Backlog", "Todo"]}
                 disabled={creating || !fieldsReady}
                 loading={reposLoading || detailsLoading}
+                compact
               />
 
               <div className={styles.twoColumns}>
@@ -503,7 +471,7 @@ function CreateIssueDialog({
 
               {error && <p className={merge.error}>{error}</p>}
 
-              <div className={merge.actions}>
+              <div className={`${merge.actions} ${styles.stickyActions}`}>
                 <label className={styles.createMore}>
                   <Switch.Root
                     className={styles.switch}

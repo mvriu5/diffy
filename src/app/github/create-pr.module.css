@@ -378,3 +378,35 @@
   align-items: center;
   min-width: 64px;
 }
+
+/* Project, Status and Sprint in one row (new-issue dialog). */
+.row3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .row3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Shorter than the PR body, so every field fits without scrolling. */
+.issueBody {
+  min-height: 96px;
+}
+
+/* Buttons stay in view when a small window makes the dialog scroll. */
+.stickyActions {
+  position: sticky;
+  bottom: -20px;
+  margin-bottom: -20px;
+  margin-top: 8px;
+  padding: 12px 0 20px;
+  background: var(--bg);
+}
+
+.selectValue[data-placeholder] {
+  color: var(--fg-faint);
+}

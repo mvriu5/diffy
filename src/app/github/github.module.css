@@ -1220,10 +1220,11 @@ a.checksDot {
 }
 
 /* Items on no board: only a hint, revealed on the row. */
+/* Always there, faint, so the status can be set with one click on any row. */
 .statusChip.statusEmpty {
   color: var(--fg-faint);
   border-style: dashed;
-  opacity: 0;
+  opacity: 0.55;
 }
 
 .statusEmpty .statusDot {
@@ -1681,17 +1682,18 @@ a.checksDot {
   outline-offset: 2px;
 }
 
+/* Grey blocker icon on every open issue: one click adds a "blocked by". */
 .blockedAdd {
-  opacity: 0;
+  opacity: 0.3;
   filter: grayscale(1);
-  transition: opacity 100ms;
+  transition: opacity 100ms, filter 100ms;
 }
 
 .item:hover .blockedAdd,
 .item[data-selected] .blockedAdd,
 .blockedAdd:focus-visible,
 .blockedAdd[data-popup-open] {
-  opacity: 0.45;
+  opacity: 0.55;
 }
 
 .blockedAdd:hover,

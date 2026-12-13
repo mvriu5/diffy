@@ -218,9 +218,7 @@ impl Board {
         }
         panel = panel.child(content);
         if name == "profile" {
-            let unsaved = !self.review_state.drafts.is_empty()
-                || !self.review_state.note.is_empty()
-                || !self.review_state.summary.is_empty();
+            let unsaved = self.tabs.reviews().any(|r| r.unsaved());
             panel = panel.child(
                 row()
                     .border_t_1()
@@ -247,7 +245,10 @@ impl Board {
                         .id("logout")
                         .text_color(rgb(RED))
                         .on_click(cx.listener(|b, _, window, cx| {
-                            if b.review_state.sending || b.item_action.busy || b.form.busy {
+                            if b.tabs.reviews().any(|r| r.sending)
+                                || b.item_action.busy
+                                || b.form.busy
+                            {
                                 return;
                             }
                             if let Err(e) = github::set_signed_out(true) {

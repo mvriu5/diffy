@@ -10,6 +10,12 @@ pub(super) struct Line {
 
 #[derive(Default)]
 pub(super) struct ReviewState {
+    pub files: Vec<V>,
+    pub file: usize,
+    pub diff_scroll: gpui::ScrollHandle,
+    pub jump: Option<String>,
+    pub warning: Option<&'static str>,
+    pub close_blocked: bool,
     pub folded: HashSet<String>,
     pub nav: gpui::ScrollHandle,
     pub comments: Vec<V>,
@@ -176,23 +182,33 @@ pub(super) fn preview(f: &V) -> Div {
     }
     view
 }
-impl Board {
+impl ReviewState {
+    pub fn unsaved(&self) -> bool {
+        !self.drafts.is_empty() || !self.note.is_empty() || !self.summary.is_empty()
+    }
+    pub fn focus_file(&mut self, path: &str) {
+        if let Some(idx) = self.files.iter().position(|f| text(f, "filename") == path) {
+            self.change_file(idx);
+        }
+    }
     pub(super) fn change_file(&mut self, idx: usize) {
-        if idx != self.file && self.review_state.note.trim().is_empty() {
+        if idx != self.file && self.note.trim().is_empty() {
             self.file = idx;
             self.reveal_file();
-            self.review_state.selected = None;
-            self.review_state.dragging = false;
+            self.selected = None;
+            self.dragging = false;
             self.diff_scroll.set_offset(Default::default());
         }
     }
+}
+impl Board {
     pub(super) fn diff(&self, f: &V, cx: &mut Context<Self>) -> Div {
         let mut lines = col()
-            .id(("diff", self.file))
+            .id(("diff", self.tabs.review().file))
             .overflow_scroll()
-            .track_scroll(&self.diff_scroll)
+            .track_scroll(&self.tabs.review().diff_scroll)
             .min_h_0();
-        let range = self.review_state.selected;
+        let range = self.tabs.review().selected;
         let picked = move |p: Line| {
             range.is_some_and(|(a, b)| {
                 a.hunk == p.hunk
@@ -221,24 +237,24 @@ impl Board {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |b, _, _, cx| {
-                            if !b.review_state.note.trim().is_empty() || b.review_state.sending {
+                            if !b.tabs.review().note.trim().is_empty() || b.tabs.review().sending {
                                 return;
                             }
-                            b.review_state.selected = Some((pos, pos));
-                            b.review_state.dragging = true;
+                            b.tabs.review_mut().selected = Some((pos, pos));
+                            b.tabs.review_mut().dragging = true;
                             b.autofocus = Some(Field::Note);
                             cx.notify()
                         }),
                     )
                     .on_mouse_move(cx.listener(move |b, e: &gpui::MouseMoveEvent, _, cx| {
-                        if b.review_state.dragging
+                        if b.tabs.review().dragging
                             && e.pressed_button == Some(MouseButton::Left)
-                            && let Some((a, last)) = b.review_state.selected
+                            && let Some((a, last)) = b.tabs.review().selected
                             && a.left == pos.left
                             && a.hunk == pos.hunk
                             && pos != last
                         {
-                            b.review_state.selected = Some((a, pos));
+                            b.tabs.review_mut().selected = Some((a, pos));
                             cx.notify()
                         }
                     }));
@@ -284,14 +300,14 @@ impl Board {
                         .min_h_0()
                         .child(lines.font_family("Geist Mono").text_size(px(12.)))
                         .child(workspace::scroll_track(
-                            &self.diff_scroll,
+                            &self.tabs.review().diff_scroll,
                             false,
                             "diff-y",
                             cx,
                         )),
                 )
                 .child(workspace::scroll_track(
-                    &self.diff_scroll,
+                    &self.tabs.review().diff_scroll,
                     true,
                     "diff-x",
                     cx,
@@ -304,10 +320,10 @@ impl Board {
         width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let state = &self.review_state;
-        let path = self
+        let state = self.tabs.review();
+        let path = state
             .files
-            .get(self.file)
+            .get(self.tabs.review().file)
             .map(|f| text(f, "filename"))
             .unwrap_or("");
         let mut panel = col()
@@ -336,15 +352,15 @@ impl Board {
                         .justify_end()
                         .child(ghost().child("Cancel").id("discard").on_click(cx.listener(
                             |b, _, _, cx| {
-                                b.review_state.note.clear();
-                                b.review_state.selected = None;
+                                b.tabs.review_mut().note.clear();
+                                b.tabs.review_mut().selected = None;
                                 cx.notify()
                             },
                         )))
                         .child(primary(self.accent, button("Add")).id("add").on_click(
                             cx.listener(move |board, _, _, cx| {
-                                let state = &mut board.review_state;
-                                if let Some(f) = board.files.get(board.file)
+                                let state = board.tabs.review_mut();
+                                if let Some(f) = state.files.get(state.file)
                                     && !state.note.trim().is_empty()
                                 {
                                     state.drafts.push(comment(
@@ -377,7 +393,7 @@ impl Board {
                     .when(!state.sending, |el| {
                         el.child(button("Remove").self_end().id(("remove", idx)).on_click(
                             cx.listener(move |b, _, _, cx| {
-                                b.review_state.drafts.remove(idx);
+                                b.tabs.review_mut().drafts.remove(idx);
                                 cx.notify()
                             }),
                         ))
@@ -410,7 +426,7 @@ impl Board {
                         self,
                         &format!("review-{}", c["id"]),
                         text(c, "body"),
-                        self.review.as_ref(),
+                        self.tabs.review_item(),
                         cx,
                     )),
             )
@@ -435,8 +451,8 @@ impl Board {
         viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let state = &self.review_state;
-        let own = self.review.as_ref().is_some_and(|pr| {
+        let state = self.tabs.review();
+        let own = self.tabs.review_item().is_some_and(|pr| {
             text(&pr["author"], "login") == text(&self.data.viewer, "login")
                 && !text(&self.data.viewer, "login").is_empty()
         });
@@ -482,7 +498,7 @@ impl Board {
                         el.cursor_pointer()
                             .hover(|s| s.bg(rgb(HOVER)))
                             .on_click(cx.listener(move |b, _, _, cx| {
-                                b.review_state.decision = i;
+                                b.tabs.review_mut().decision = i;
                                 cx.notify()
                             }))
                     }),
@@ -535,9 +551,16 @@ impl Board {
                     }),
                 ),
         );
-        let top = (231. + f32::from(self.scroll[1].offset().y))
-            .min(f32::from(viewport.height) - 390.)
-            .max(12.);
+        let top = (231.
+            + self.tabs.height()
+            + f32::from(
+                self.tabs
+                    .current()
+                    .map(|p| p.scroll.offset().y)
+                    .unwrap_or_default(),
+            ))
+        .min(f32::from(viewport.height) - 390.)
+        .max(12.);
         let right = ((f32::from(viewport.width) - 1810.).max(0.) / 2.) + 34.;
         let popup = col()
             .id("finish-popup")
@@ -558,15 +581,19 @@ impl Board {
             .child(motion::dialog(popup, true))
     }
     fn send_comments(&mut self, cx: &mut Context<Self>) {
-        let (Some(api), Some(item)) = (self.api.clone(), self.review.clone()) else {
+        let (Some(api), Some(item)) = (self.api.clone(), self.tabs.review_item().cloned()) else {
             return;
         };
-        if self.review_state.sending {
+        if self.tabs.review().sending {
             return;
         }
-        let event = ["COMMENT", "APPROVE", "REQUEST_CHANGES"][self.review_state.decision];
-        let payload = json!({"event":event,"body":self.review_state.summary.trim(),"commit_id":item["headRefOid"],"comments":self.review_state.drafts});
-        self.review_state.sending = true;
+        let Some(id) = self.tabs.current().map(|p| p.id) else {
+            return;
+        };
+        let owner = api.clone();
+        let event = ["COMMENT", "APPROVE", "REQUEST_CHANGES"][self.tabs.review().decision];
+        let payload = json!({"event":event,"body":self.tabs.review().summary.trim(),"commit_id":item["headRefOid"],"comments":self.tabs.review().drafts});
+        self.tabs.review_mut().sending = true;
         self.error = None;
         cx.notify();
         let task = cx.background_spawn(async move {
@@ -586,19 +613,28 @@ impl Board {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
-                b.review_state.sending = false;
+                if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
+                    return;
+                }
+                let active = b.tabs.current().is_some_and(|p| p.id == id);
+                let Some(state) = b.tabs.review_by_id(id) else {
+                    return;
+                };
+                state.sending = false;
                 match result {
                     Ok(comments) => {
-                        b.panel.clear();
-                        b.review_state.summary.clear();
-                        b.review_state.decision = 0;
-                        b.review_state.drafts.clear();
-                        b.review_state.submitted = true;
+                        if active {
+                            b.panel.clear();
+                        }
+                        state.summary.clear();
+                        state.decision = 0;
+                        state.drafts.clear();
+                        state.submitted = true;
                         if let Ok(c) = comments {
-                            b.review_state.comments = c
+                            state.comments = c
                         }
                     }
-                    Err(err) => b.error = Some(err),
+                    Err(err) => state.warning = Some(err),
                 }
                 cx.notify()
             });

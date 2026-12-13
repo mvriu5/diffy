@@ -5,7 +5,7 @@ A lean dashboard for your work on GitHub: assigned issues and pull requests, rev
 ## Features
 
 **Todos**
-- Assigned issues and PRs, grouped by repository; PRs appear under the issue they close
+- Assigned issues and PRs, grouped by repository. Open PRs linked to your assigned issues appear beneath them even in the Issues filter, including PRs assigned to teammates.
 - A separate "review requested" section and optional grouping for Dependabot and Renovate
 - Live status via GitHub polling: CI, merge conflicts, reviews and comments
 - Details right in the row: description, comments, changes (diff with syntax highlighting), pipeline with job logs
@@ -15,10 +15,42 @@ A lean dashboard for your work on GitHub: assigned issues and pull requests, rev
 - After a push: a prompt with a dialog to open the pull request
 - Notifications, rate-limit display, keyboard shortcuts
 
+Hover over a red reviewer to read the review and inline feedback. Long
+tooltips scroll. Hover over the conflict warning to load affected paths.
+This optional lookup requires Git 2.40 or newer on PATH. It fetches the
+base, head and common ancestor with a partial fetch into a temporary bare
+repository and runs `git merge-tree`. Git may fetch additional file contents
+as needed. No working tree is checked out. The temporary repository is
+removed after the check. Results are cached in memory for one minute.
+
+**Tabs**
+
+Click an issue or pull request title or a repository name to open a full-page
+tab. Click elsewhere on a dashboard row to expand it in place. Drag a tab
+onto another to reorder them. Opening the same item again selects its tab
+and keeps its scroll position and selected section. Use the sidebar to return
+to the dashboard with tabs still open.
+
+Gitboard restores open tabs in order and selects the last active view at
+startup. The Gitboard configuration directory stores a local, unencrypted
+`tabs-<login>.json` file per GitHub account. It contains URLs, titles, review
+flags and navigation state. Signing out leaves this file in place. Page
+contents load on demand. Unsent drafts are held in memory only.
+
+Starting a review opens a separate tab for that pull request. Each review
+keeps its selected file, comments and drafts while you switch tabs. Finish
+or clear unsent drafts before closing a review tab.
+Repository pages show the 30 most recently updated open items of each kind.
+
+Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through tabs, Ctrl+W to close the
+active tab and Alt+Left or Alt+Right for history. Press R to refresh. The
+external link in the page header opens the item on GitHub.
+
 **Actions**
 - Your latest workflow runs across all repositories
 
 **Review**
+- With an empty search, see up to five recent review requests, with ready PRs ahead of drafts. Use the arrow keys and Enter to start a review.
 - Find pull requests assigned to you for review, inspect files and comment on selected lines
 - Review progress is stored per account and pull request. Changed files become unchecked when reopened.
 

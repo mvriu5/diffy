@@ -22,6 +22,64 @@ pub fn number(v: &V) -> u64 {
     v["number"].as_u64().unwrap_or_default()
 }
 
+pub(super) fn page_data(api: &Backend, path: &str, number: Option<u64>) -> Result<V> {
+    let (owner, name) = path.split_once('/').ok_or("Invalid repository.")?;
+    let query = if number.is_some() {
+        r#"query($owner:String!,$name:String!,$number:Int!){
+        repository(owner:$owner,name:$name){
+          item:issueOrPullRequest(number:$number){
+            __typename
+            ... on Issue {
+              id updatedAt createdAt state ISSUE_FIELDS assignees(first:100){nodes{login}}
+              repository{nameWithOwner defaultBranchRef{name}}
+              related:closedByPullRequestsReferences(first:20){nodes{number title state repository{nameWithOwner}}}
+              PROJECT
+            }
+            ... on PullRequest {
+              pullState:state headRefName additions deletions PULL_DETAILS
+            }
+          }
+        }}"#.replace("PULL_DETAILS",PULL_DETAILS)
+           .replace("closingIssuesReferences(first:10){nodes{id number}}","linkedIssues:closingIssuesReferences(first:20){nodes{id number title state repository{nameWithOwner}}}")
+           .replace("ISSUE_FIELDS",ISSUE_FIELDS).replace("PR_FIELDS",PR_FIELDS)
+    } else {
+        r#"query($owner:String!,$name:String!){
+        repository(owner:$owner,name:$name){
+          nameWithOwner description visibility primaryLanguage{name} defaultBranchRef{name} stargazerCount forkCount
+          issues(first:30,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){
+            totalCount nodes{number title updatedAt author{login}}
+          }
+          pullRequests(first:30,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){
+            totalCount nodes{number title updatedAt author{login} isDraft}
+          }
+        }}"#.to_owned()
+    };
+    let mut vars = json!({"owner":owner,"name":name});
+    if let Some(n) = number {
+        vars["number"] = n.into();
+    }
+    for projects in [true, false] {
+        let mut result=api.json("/graphql",Some(json!({"query":query.replace("PROJECT",if projects {PROJECT}else{""}),"variables":vars})))?;
+        let root = &mut result["data"]["repository"];
+        let value = if number.is_some() {
+            &mut root["item"]
+        } else {
+            root
+        };
+        if value.is_object() && (number.is_none() || value["id"].is_string()) {
+            if pr(value) {
+                value["state"] = value["pullState"].take();
+                value["related"] = value["linkedIssues"].take();
+            }
+            return Ok(value.take());
+        }
+        if number.is_none() || result["errors"].is_null() {
+            break;
+        }
+    }
+    Err("Could not load this page. Check your access and try again.")
+}
+
 const QUERY: &str = r#"
 query($q:String!, $cursor:String){
  viewer {login avatarUrl(size:40)}
@@ -32,20 +90,22 @@ query($q:String!, $cursor:String){
  ... on Issue {
  id updatedAt createdAt ISSUE_FIELDS assignees(first:100){nodes{login}} repository{nameWithOwner defaultBranchRef{name}}
  PROJECT
+ LINKED_PULLS
  blockedBy(first:10){nodes{id number title state repository{nameWithOwner}}}
  }
  ... on PullRequest {
- id updatedAt createdAt PR_FIELDS repository{nameWithOwner viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
- isDraft mergeable mergeStateStatus reviewDecision headRefOid
- closingIssuesReferences(first:10){nodes{id number}}
- commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){totalCount}}}}}
- reviewRequests(first:30){nodes{requestedReviewer{... on User {login avatarUrl(size:40)}}}}
- latestOpinionatedReviews(first:10){nodes{state body comments(first:3){nodes{path body}} author{login avatarUrl(size:40)}}}
- PROJECT
+ PULL_DETAILS
  }
  }
  }
 }"#;
+const PULL_DETAILS: &str = r#" id updatedAt createdAt PR_FIELDS repository{nameWithOwner viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
+ isDraft mergeable mergeStateStatus reviewDecision headRefOid baseRefName baseRefOid
+ closingIssuesReferences(first:10){nodes{id number}}
+ commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){totalCount}}}}}
+ reviewRequests(first:30){nodes{requestedReviewer{... on User {login avatarUrl(size:40)}}}}
+ latestOpinionatedReviews(first:10){nodes{id state body comments(first:3){totalCount pageInfo{hasNextPage endCursor} nodes{path body}} author{login avatarUrl(size:40)}}}
+ PROJECT"#;
 const PROJECT: &str = r#"projectItems(first:1,includeArchived:false){nodes{id project{id title} priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name}} status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name color}}}}"#;
 
 // Only reuse fields versioned by the item. CI, permissions, project status,
@@ -130,6 +190,15 @@ fn search(
 ) -> Result<(V, Vec<Arc<V>>)> {
     let warm = !index.is_empty();
     let template = QUERY
+        .replace("PULL_DETAILS", PULL_DETAILS)
+        .replace(
+            "LINKED_PULLS",
+            if query.contains("assignee:@me") {
+                "closedByPullRequestsReferences(first:100){nodes{id} pageInfo{hasNextPage endCursor}}"
+            } else {
+                ""
+            },
+        )
         .replace("ISSUE_FIELDS", if warm { "" } else { ISSUE_FIELDS })
         .replace("PR_FIELDS", if warm { "" } else { PR_FIELDS });
     let mut projects = true;
@@ -245,6 +314,79 @@ pub fn overview(api: &Backend, previous: Option<&Overview>) -> Result<Overview> 
     overview_with(&|body| api.json("/graphql", Some(body)), previous)
 }
 
+// The assignee search misses PRs assigned to a teammate. Load only missing
+// nodes, in batches, retaining the same live fields as the normal PR search.
+fn add_linked_pulls(
+    request: &impl Fn(V) -> Result<V>,
+    assigned: &mut Vec<Arc<V>>,
+    reviews: &[Arc<V>],
+    index: &Index,
+) -> Result<()> {
+    for issue in assigned.iter_mut().filter(|v| !pr(v)) {
+        let field = "closedByPullRequestsReferences";
+        while issue[field]["pageInfo"]["hasNextPage"] == true {
+            let cursor = issue[field]["pageInfo"]["endCursor"]
+                .as_str()
+                .ok_or("Missing linked PR cursor.")?;
+            let reply = request(
+                json!({"query":"query($id:ID!,$cursor:String!){node(id:$id){... on Issue{closedByPullRequestsReferences(first:100,after:$cursor){nodes{id} pageInfo{hasNextPage endCursor}}}}}","variables":{"id":issue["id"],"cursor":cursor}}),
+            )?;
+            let more = &reply["data"]["node"][field];
+            if more["pageInfo"]["endCursor"] == cursor || !more["nodes"].is_array() {
+                return Err("Incomplete list of linked pull requests.");
+            }
+            let connection = &mut Arc::make_mut(issue)[field];
+            connection["nodes"]
+                .as_array_mut()
+                .ok_or("Missing linked PRs.")?
+                .extend(nodes(&more["nodes"]).iter().cloned());
+            connection["pageInfo"] = more["pageInfo"].clone();
+        }
+    }
+    let mut known: HashSet<_> = assigned.iter().map(|v| text(v, "id")).collect();
+    let mut ids = Vec::new();
+    let mut extra = Vec::new();
+    for issue in assigned.iter().filter(|v| !pr(v)) {
+        for reference in nodes(&issue["closedByPullRequestsReferences"]["nodes"]) {
+            let id = text(reference, "id");
+            if id.is_empty() || !known.insert(id) {
+                continue;
+            }
+            if let Some(review) = reviews.iter().find(|r| text(r, "id") == id) {
+                extra.push(review.clone());
+            } else {
+                ids.push(id);
+            }
+        }
+    }
+    let template =
+        "query($ids:[ID!]!){nodes(ids:$ids){__typename ... on PullRequest{state PULL_DETAILS}}}"
+            .replace("PULL_DETAILS", PULL_DETAILS)
+            .replace("PR_FIELDS", PR_FIELDS);
+    for chunk in ids.chunks(40) {
+        let query = template.replace("PROJECT", PROJECT);
+        let mut response = request(json!({"query":query,"variables":{"ids":chunk}}))?;
+        if !response["errors"].is_null() {
+            response =
+                request(json!({"query":template.replace("PROJECT",""),"variables":{"ids":chunk}}))?;
+        }
+        for item in nodes(&response["data"]["nodes"])
+            .iter()
+            .filter(|p| pr(p) && p["state"] == "OPEN")
+        {
+            extra.push(
+                index
+                    .get(text(item, "id"))
+                    .filter(|v| v.as_ref() == item)
+                    .map(|v| Arc::clone(v))
+                    .unwrap_or_else(|| Arc::new(item.clone())),
+            );
+        }
+    }
+    assigned.extend(extra);
+    Ok(())
+}
+
 fn overview_with(
     request: &(impl Fn(V) -> Result<V> + Sync),
     previous: Option<&Overview>,
@@ -278,6 +420,7 @@ fn overview_with(
         let (_, reviews) = reviews.join().map_err(|_| "GitHub search failed.")??;
         let (viewer, mut assigned) = assigned?;
         let (_, authored) = authored.join().map_err(|_| "GitHub search failed.")??;
+        add_linked_pulls(request, &mut assigned, &reviews, &index)?;
         for item in authored {
             if !assigned.iter().any(|a| a["id"] == item["id"]) {
                 assigned.push(item)
@@ -364,6 +507,80 @@ pub fn groups(data: &Overview) -> BTreeMap<(bool, &str), Vec<&Arc<V>>> {
     }
     map
 }
+#[test]
+fn assigned_issues_include_linked_pulls_in_the_issue_filter() {
+    let issue = Arc::new(
+        json!({"__typename":"Issue","id":"I","number":1,"repository":{"nameWithOwner":"org/a"},"assignees":{"nodes":[{"login":"me"}]},"closedByPullRequestsReferences":{"nodes":[{"id":"P"},{"id":"Q"}]}}),
+    );
+    let p = Arc::new(
+        json!({"__typename":"PullRequest","id":"P","repository":{"nameWithOwner":"org/a"},"closingIssuesReferences":{"nodes":[{"id":"I"}]}}),
+    );
+    let unrelated = Arc::new(
+        json!({"__typename":"PullRequest","id":"U","repository":{"nameWithOwner":"org/a"}}),
+    );
+    let mut data = Overview {
+        viewer: json!({"login":"me"}),
+        assigned: vec![issue, p, unrelated],
+        reviews: vec![],
+    };
+    add_linked_pulls(&|req|{
+ assert_eq!(req["variables"]["ids"],json!(["Q"]));
+ Ok(json!({"data":{"nodes":[{"__typename":"PullRequest","id":"Q","state":"OPEN","repository":{"nameWithOwner":"org/b"},"assignees":{"nodes":[{"login":"someone"}]}}]}}))
+ },&mut data.assigned,&[],&Index::new()).unwrap();
+    let grouped = filtered_groups(&data, 1, true);
+    let rows = &grouped[&(false, "org/a")];
+    assert_eq!(rows.len(), 3);
+    let (children, _) = links(rows);
+    assert_eq!(
+        children["I"]
+            .iter()
+            .map(|p| text(p, "id"))
+            .collect::<Vec<_>>(),
+        ["P", "Q"]
+    );
+    assert!(grouped[&(false, "org/b")].is_empty());
+    assert_eq!(
+        filtered_groups(&data, 2, true)
+            .values()
+            .map(Vec::len)
+            .sum::<usize>(),
+        3
+    );
+}
+pub fn filtered_groups(
+    data: &Overview,
+    filter: usize,
+    group_bots: bool,
+) -> BTreeMap<(bool, &str), Vec<&Arc<V>>> {
+    let mut grouped = groups(data);
+    if filter == 2 {
+        for rows in grouped.values_mut() {
+            rows.retain(|v| pr(v));
+        }
+        return grouped;
+    }
+    let all: Vec<_> = data
+        .assigned
+        .iter()
+        .filter(|v| !group_bots || !dependency(v))
+        .collect();
+    let (children, nested) = links(&all);
+    for rows in grouped.values_mut() {
+        rows.retain(|v| !pr(v) || (filter == 0 && !nested.contains(text(v, "id"))));
+        let mut seen = HashSet::new();
+        let pulls: Vec<_> = rows
+            .iter()
+            .filter(|i| !pr(i))
+            .filter_map(|i| children.get(text(i, "id")))
+            .flatten()
+            .copied()
+            .filter(|v| seen.insert(text(v, "id")))
+            .collect();
+        rows.extend(pulls);
+    }
+    grouped
+}
+
 pub fn links<'a>(items: &[&'a Arc<V>]) -> (HashMap<&'a str, Vec<&'a Arc<V>>>, HashSet<&'a str>) {
     let mut children = HashMap::<&str, Vec<&Arc<V>>>::new();
     let mut nested = HashSet::new();
@@ -374,6 +591,15 @@ pub fn links<'a>(items: &[&'a Arc<V>]) -> (HashMap<&'a str, Vec<&'a Arc<V>>>, Ha
         .map(|v| ((repo(v), number(v)), text(v, "id")))
         .collect();
     let ids: HashSet<_> = issues.values().copied().collect();
+    let mut reverse = HashMap::<&str, Vec<&str>>::new();
+    for issue in items.iter().filter(|v| !pr(v)) {
+        for r in nodes(&issue["closedByPullRequestsReferences"]["nodes"]) {
+            reverse
+                .entry(text(r, "id"))
+                .or_default()
+                .push(text(issue, "id"));
+        }
+    }
     for &pull in items.iter().filter(|v| pr(v)) {
         let refs = nodes(&pull["closingIssuesReferences"]["nodes"]);
         let mut parents: HashSet<_> = refs
@@ -381,6 +607,7 @@ pub fn links<'a>(items: &[&'a Arc<V>]) -> (HashMap<&'a str, Vec<&'a Arc<V>>>, Ha
             .map(|r| text(r, "id"))
             .filter(|id| ids.contains(id))
             .collect();
+        parents.extend(reverse.get(text(pull, "id")).into_iter().flatten().copied());
         if refs.is_empty() {
             for line in text(pull, "body").lines() {
                 if let Some(n) = line

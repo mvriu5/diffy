@@ -36,7 +36,6 @@ pub(super) struct State {
     results: HashMap<String, Result<Report>>,
     pending: HashSet<String>,
     drawer: Option<(String, Request, bool)>,
-    pub jump: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct Report {
@@ -351,11 +350,6 @@ fn analyze(api: &api::Backend, request: Failure) -> Result<Report> {
     })
 }
 impl Board {
-    pub(super) fn focus_review_file(&mut self, path: &str) {
-        if let Some(idx) = self.files.iter().position(|f| text(f, "filename") == path) {
-            self.change_file(idx);
-        }
-    }
     fn start_insight(&mut self, id: String, request: Request, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         if !self.insights.pending.insert(id.clone()) {
@@ -591,22 +585,16 @@ impl Board {
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |b, _, _, cx| {
                                     b.panel.clear();
-                                    if workspace {
-                                        if !b.review_state.note.trim().is_empty() {
-                                            b.error = Some("Finish your inline comment first.");
-                                        } else {
-                                            b.focus_review_file(&target);
-                                        }
-                                    } else if b.review_state.drafts.is_empty()
-                                        && b.review_state.note.is_empty()
-                                        && !b.review_state.sending
-                                    {
-                                        if let Request::Summary(item) = pull.as_ref() {
-                                            b.open_review(item.clone(), cx);
-                                        }
-                                        b.insights.jump = Some(target.clone());
+                                    if !workspace && let Request::Summary(item) = pull.as_ref() {
+                                        b.open_review(item.clone(), cx);
+                                    }
+                                    let state = b.tabs.review_mut();
+                                    if !state.note.trim().is_empty() {
+                                        state.warning = Some("Finish your inline comment first.");
+                                    } else if state.loaded {
+                                        state.focus_file(&target);
                                     } else {
-                                        b.error = Some("Finish your open review first.");
+                                        state.jump = Some(target.clone());
                                     }
                                     cx.notify()
                                 })),

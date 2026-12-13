@@ -157,7 +157,7 @@ fn visible_tab(tab: usize, runs: bool, description: &str) -> usize {
         tab
     }
 }
-fn initial_tab(item: &V) -> usize {
+pub(super) fn initial_tab(item: &V) -> usize {
     if has_runs(item) && matches!(text(checks(item), "state"), "FAILURE" | "ERROR") {
         3
     } else {
@@ -319,6 +319,7 @@ impl Board {
                     .assigned
                     .iter()
                     .chain(&b.data.reviews)
+                    .chain(b.tabs.items())
                     .find(|v| text(v, "id") == key && text(v, "headRefOid") == sha)
                     .cloned();
                 let Some(item) = item else { return false };
@@ -465,6 +466,7 @@ impl Board {
                         .assigned
                         .iter()
                         .chain(&b.data.reviews)
+                        .chain(b.tabs.items())
                         .any(|v| Arc::ptr_eq(v, &item))
                 {
                     b.refresh_detail(&item, cx);
@@ -479,7 +481,7 @@ impl Board {
         detail.tab = initial_tab(item);
         self.refresh_detail(item, cx)
     }
-    fn refresh_detail(&mut self, item: &V, cx: &mut Context<Self>) {
+    pub(super) fn refresh_detail(&mut self, item: &V, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let key = text(item, "id").to_owned();
         let detail = self.details.entry(key.clone()).or_default();
@@ -572,6 +574,7 @@ impl Board {
                 .assigned
                 .iter()
                 .chain(&data.reviews)
+                .chain(self.tabs.items())
                 .find(|v| text(v, "id") == id)
             else {
                 return false;
@@ -610,23 +613,35 @@ impl Board {
             self.refresh_detail(&item, cx);
         }
         for id in reload {
-            self.select_detail(&id, 2, cx)
+            self.load_changed_files(&id, cx)
         }
     }
     fn select_detail(&mut self, key: &str, tab: usize, cx: &mut Context<Self>) {
         let Some(detail) = self.details.get_mut(key) else {
             return;
         };
-        detail.tab = tab;
+        if let Some(page) = self.tabs.current_mut() {
+            page.section = Some(tab);
+        } else {
+            detail.tab = tab;
+        }
         cx.notify();
-        if tab != 2 || detail.loading_files || matches!(detail.files, Some(Ok(_))) {
+        if tab == 2 {
+            self.load_changed_files(key, cx);
+        }
+    }
+    pub(super) fn load_changed_files(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(detail) = self.details.get_mut(key) else {
+            return;
+        };
+        if detail.loading_files || matches!(detail.files, Some(Ok(_))) {
             return;
         }
         let Some(api) = self.api.clone() else { return };
         let Some(item) = self
-            .data
-            .assigned
-            .iter()
+            .tabs
+            .items()
+            .chain(&self.data.assigned)
             .chain(&self.data.reviews)
             .find(|v| text(v, "id") == key)
             .cloned()
@@ -665,7 +680,12 @@ impl Board {
             return waiting();
         };
         let description = text(d.extra.as_ref().unwrap_or(item), "body");
-        let active = visible_tab(d.tab, has_runs(item), description);
+        let page = self.tabs.current();
+        let active = visible_tab(
+            page.map_or(d.tab, |p| p.section.unwrap_or_else(|| initial_tab(item))),
+            has_runs(item),
+            description,
+        );
         let mut head = row().flex_wrap().gap(px(2.)).min_h(px(32.));
         if !item["author"].is_null() {
             let url = format!("https://github.com/{}", text(&item["author"], "login"));
@@ -744,10 +764,12 @@ impl Board {
                 }),
             ));
         }
-        if !review {
+        if !review && (item["state"].is_null() || item["state"] == "OPEN") {
             actions = self.item_buttons(actions, item, cx)
         }
-        head = head.child(actions);
+        if item["state"].is_null() || item["state"] == "OPEN" {
+            head = head.child(actions);
+        }
         let content = match active {
             1 => match &d.comments {
                 None => waiting(),
@@ -768,8 +790,9 @@ impl Board {
         };
         col()
             .flex_none()
-            .pl(px(if sub { 66. } else { 40. }))
-            .pr(px(14.))
+            .when(page.is_none(), |el| {
+                el.pl(px(if sub { 66. } else { 40. })).pr(px(14.))
+            })
             .pt(px(4.))
             .pb(px(16.))
             .gap(px(GROUP_GAP))

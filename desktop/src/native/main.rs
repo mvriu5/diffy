@@ -25,7 +25,9 @@ mod preferences;
 mod profile;
 mod pushes;
 mod settings;
+mod tabs;
 mod textfield;
+mod tips;
 mod ui;
 use ui::*;
 mod workflows;
@@ -154,7 +156,7 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
             "M2 10.1 10.7 2.8a2 2 0 0 1 2.6 0L22 10.1a1.2 1.2 0 0 1-.8 2.1H20v7.3a2 2 0 0 1-2 2h-4V15a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v6.5H6a2 2 0 0 1-2-2v-7.3H2.8a1.2 1.2 0 0 1-.8-2.1Z"
         }
         "review" => {
-            "M6 2h12a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3Z M7 6v2h10V6Z M7 12.5l4 4 6.5-6.5-1.5-1.5-5 5L8.5 11Z"
+            "M5 3h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z M9 7l-4 4 4 4 1.4-1.4L7.8 11l2.6-2.6Z M15 7l4 4-4 4-1.4-1.4 2.6-2.6-2.6-2.6Z"
         }
         "notifications" => {
             "M12 1a2 2 0 0 1 2 2v.35A7 7 0 0 1 19 10v3.2l2.1 3.2A1.35 1.35 0 0 1 20 18.5H4a1.35 1.35 0 0 1-1.1-2.1L5 13.2V10a7 7 0 0 1 5-6.65V3a2 2 0 0 1 2-2ZM9 20a3 3 0 0 0 6 0Z"
@@ -177,6 +179,12 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "workflow" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M6.5 5.5l4 2.5-4 2.5Z"/>"#,
         "release" => r#"<path d="M2.5 8.5l6-6h5v5l-6 6Z"/><circle cx="10.75" cy="5.25" r=".75"/>"#,
         "discussion" => r#"<path d="M2.5 3.5h8v6h-5l-3 2.5Z M10.5 6h3v6l-2-1.5h-4.5"/>"#,
+        "review-tab" => {
+            r#"<path d="M3 2h10q1.5 0 1.5 1.5v7Q14.5 12 13 12H7l-3.5 2.5V12H3q-1.5 0-1.5-1.5v-7Q1.5 2 3 2Z M6 5 4 7l2 2 M10 5l2 2-2 2"/>"#
+        }
+        "repo" => {
+            r#"<rect x="2.5" y="1.5" width="11" height="13" rx="1.5"/><path d="M5.5 2v12M8 5h3"/>"#
+        }
         "issue" => r#"<circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="8" r="1" fill="black"/>"#,
         "pr" => {
             r#"<circle cx="4" cy="3" r="1.7"/><circle cx="4" cy="13" r="1.7"/><circle cx="12" cy="13" r="1.7"/><path d="M4 5v6M12 11V6q0-3-3-3H8m2-2L8 3l2 2"/>"#
@@ -243,6 +251,7 @@ const FIELDS: [(Field, &str, bool); 8] = [
 
 #[derive(Default)]
 struct Board {
+    tabs: tabs::Tabs,
     lookups: lookups::Lookups,
     meta_generation: usize,
     insights: insights::State,
@@ -315,11 +324,6 @@ struct Board {
     query: String,
     result_index: usize,
     search_active: bool,
-    review: Option<V>,
-    files: Vec<V>,
-    file: usize,
-    review_state: review::ReviewState,
-    diff_scroll: gpui::ScrollHandle,
     panel: String,
     profile: profile::State,
     panel_data: V,
@@ -363,21 +367,44 @@ fn linked_rows_share_one_editable_status_across_filters() {
 
 struct ReviewTip(String, String, u32);
 impl Render for ReviewTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        card()
-            .p(px(10.))
-            .gap(px(5.))
-            .max_w(px(360.))
-            .shadow_md()
-            .child(label(self.0.clone(), self.2, 13.))
-            .when(!self.1.is_empty(), |el| {
-                el.child(
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let width = (f32::from(size.width) - 36.).min(420.);
+        let height = (f32::from(size.height) * 0.45).min(380.);
+        let panel = card()
+            .p(px(12.))
+            .gap(px(7.))
+            .shadow_lg()
+            .bg(rgb(SURFACE))
+            .border_color(rgb(CONTROL_LINE))
+            .font_family("Geist")
+            .when(!self.1.is_empty(), |el| el.w(px(width)))
+            .child(
+                label(self.0.clone(), self.2, 13.)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_normal()
+                    .line_height(px(19.)),
+            );
+        if self.1.is_empty() {
+            return panel;
+        }
+        panel.child(
+            col()
+                .w_full()
+                .id("tip-content")
+                .max_h(px(height))
+                .overflow_y_scroll()
+                .child(
                     div()
+                        .w_full()
+                        .flex_none()
+                        .whitespace_normal()
+                        .line_height(px(19.))
                         .text_size(px(13.))
                         .text_color(rgb(FG))
                         .child(self.1.clone()),
-                )
-            })
+                ),
+        )
     }
 }
 fn review_problem(review: &V) -> String {
@@ -391,14 +418,12 @@ fn review_problem(review: &V) -> String {
     if message.is_empty() {
         return "No comment left.".into();
     }
-    if message.chars().count() > 450 {
-        format!("{}…", message.chars().take(450).collect::<String>())
-    } else {
-        message
-    }
+    message
 }
 #[test]
 fn review_tip_includes_inline_feedback() {
+    let long = "ü".repeat(900);
+    assert_eq!(review_problem(&json!({"body":long})), long);
     let review = json!({"body":"Please change","comments":{"nodes":[{"path":"lib.rs","body":"Handle errors"}]}});
     assert_eq!(
         review_problem(&review),
@@ -516,14 +541,14 @@ impl Board {
                         if b.panel.is_empty()
                             && b.api.is_some()
                             && !b.busy
-                            && !b.review_state.sending
+                            && !b.tabs.review().sending
                         {
-                            if b.tab == 2 || b.review.is_some() {
+                            if b.tab == 2 || b.tabs.review_item().is_some() {
                                 b.refresh_notifications(cx)
                             }
                             if b.tab == 2 {
                                 b.load_runs(cx)
-                            } else if b.review.is_none() {
+                            } else if b.tabs.review_item().is_none() {
                                 b.refresh(cx)
                             }
                         }
@@ -613,6 +638,7 @@ impl Board {
                         b.api = Some(api);
                         b.avatars.extend(avatar);
                         b.data = data;
+                        b.restore_tabs();
                         cx.notify();
                     }
                 });
@@ -662,6 +688,7 @@ impl Board {
                     Ok(None) => {
                         // Missing credentials are a normal first launch, not an error.
                         b.api = None;
+                        b.tabs = Default::default();
                         b.reset_notifications();
                         b.insights = Default::default();
                         b.reset_media(cx);
@@ -675,6 +702,7 @@ impl Board {
                     }
                     Ok(Some((api, mut data, avatar))) => {
                         if b.api.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &api)) {
+                            b.tabs = Default::default();
                             b.reset_notifications();
                             b.insights = Default::default();
                             b.reset_media(cx);
@@ -705,8 +733,10 @@ impl Board {
                         b.load_pushes(cx);
                         let data = Arc::new(data);
                         b.data = data.clone();
+                        b.restore_tabs();
                         b.edits.settle(seq);
                         b.sync_details(cx);
+                        b.reload_page(cx);
                         let viewer_url = avatar_url(&data.viewer).to_owned();
                         let known = b.avatars.keys().cloned().collect();
                         cx.spawn(async move |this, cx| {
@@ -781,56 +811,6 @@ impl Board {
         })
         .detach();
     }
-    fn open_review(&mut self, item: V, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
-        if self.review_state.sending
-            || !self.review_state.drafts.is_empty()
-            || !self.review_state.note.is_empty()
-        {
-            self.tab = 1;
-            self.error = Some("Please finish the open review first.");
-            cx.notify();
-            return;
-        }
-        self.review_state = Default::default();
-        self.error = None;
-        self.file = 0;
-        self.tab = 1;
-        self.files.clear();
-        self.scroll[1].set_offset(Default::default());
-        self.diff_scroll.set_offset(Default::default());
-        self.insights.jump = None;
-        self.review = Some(item.clone());
-        let task = cx.background_spawn(async move {
-            let files = pull_files(&api, &item);
-            let comments = review::comments(&api, &item);
-            (item, files, comments)
-        });
-        cx.spawn(async move |this, cx| {
-            let (item, result, comments) = task.await;
-            let _ = this.update(cx, |b, cx| {
-                if b.review.as_ref() == Some(&item) {
-                    b.review_state.loaded = true;
-                    match comments {
-                        Ok(c) => b.review_state.comments = c,
-                        Err(e) => b.error = Some(e),
-                    }
-                    match result {
-                        Ok(v) => {
-                            b.set_files(v);
-                            if let Some(path) = b.insights.jump.take() {
-                                b.focus_review_file(&path);
-                            }
-                        }
-                        Err(e) => b.error = Some(e),
-                    }
-                    cx.notify()
-                }
-            });
-        })
-        .detach();
-        cx.notify()
-    }
     fn avatar(&self, user: &V) -> Div {
         let mut view = row()
             .size(px(20.))
@@ -900,7 +880,7 @@ impl Board {
             if name == "settings" {
                 rail = rail.child(div().flex_1()).child(self.usage_circle(cx));
             }
-            let active = self.tab == index;
+            let active = self.tabs.current().is_none() && self.tab == index;
             let control = row()
                 .id(("sidebar", index))
                 .group(name)
@@ -980,6 +960,7 @@ impl Board {
                 .on_click(cx.listener(move |b, _, _, cx| {
                     b.sidebar_hover(index, false, cx);
                     if index < 4 {
+                        b.tabs.visit(None);
                         b.tab = index;
                         b.panel.clear();
                         if index == 3 {
@@ -1043,13 +1024,20 @@ impl Board {
         &self,
         item: &Arc<V>,
         review: bool,
-        sub: bool,
+        parent_issue: Option<&V>,
         parent: bool,
         statuses: &HashMap<&str, Option<&Arc<V>>>,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = text(item, "id").to_owned();
-        let row_id = format!("{review}-{sub}-{id}");
+        let sub = parent_issue.is_some();
+        let row_id = match parent_issue {
+            Some(issue) => format!(
+                "{review}-child:{}-{id}",
+                text(issue, "id").replace('-', "%2D")
+            ),
+            None => format!("{review}-false-{id}"),
+        };
         let open = self.open_row.as_ref() == Some(&row_id);
         let unfolded = open || self.folding.contains_key(&row_id);
         let chosen = self.cursor.as_ref() == Some(&row_id);
@@ -1159,14 +1147,17 @@ impl Board {
                 MUTED
             },
         )));
-        if review || (!pr(item) && !assigned_to(item, text(&self.data.viewer, "login"))) {
+        if review
+            || parent_issue.is_some_and(|issue| repo(issue) != repo(item))
+            || (!pr(item) && !assigned_to(item, text(&self.data.viewer, "login")))
+        {
             line = line.child(
-                label(repo(item).to_owned(), DIM, META)
+                self.repo_link(repo(item), DIM, META, cx)
                     .max_w(px(if self.compact { 62. } else { 150. }))
                     .truncate(),
             )
         }
-        let url = text(item, "url").to_owned();
+        let target = item.clone();
         line = line
             .child(label(format!("#{}", number(item)), DIM, META).flex_none())
             .child(
@@ -1180,10 +1171,11 @@ impl Board {
                 .font_weight(FontWeight::MEDIUM)
                 .id(gpui::SharedString::from(format!("title-{row_id}")))
                 .hover(|s| s.underline())
-                .on_click(move |_, _, cx| {
+                .cursor_pointer()
+                .on_click(cx.listener(move |b, _, _, cx| {
                     cx.stop_propagation();
-                    cx.open_url(&url)
-                }),
+                    b.open_item(&target, cx)
+                })),
             );
         line = line.child(div().flex_1());
         let badges = self.reviewer_badges(item, &row_id, cx);
@@ -1214,7 +1206,7 @@ impl Board {
                     .justify_end()
                     .gap(px(10.))
                     .when(item["mergeable"] == "CONFLICTING", |el| {
-                        el.child(label("⚠", GOLD, 12.))
+                        el.child(self.conflict_badge(item, cx))
                     })
                     .when(!state.is_empty(), |el| {
                         el.child(self.pipeline_dot(item, "row-pipeline", cx))
@@ -1227,7 +1219,6 @@ impl Board {
                     .group_hover(format!("row-{row_id}"), |s| s.opacity(1.))
                     .child(motion::chevron(open, DIM)),
             );
-        let key = id.clone();
         let data = item.clone();
         let hovered = item.clone();
         let fold_key = row_id.clone();
@@ -1235,7 +1226,7 @@ impl Board {
             .flex_none()
             .when(!sub, |el| el.border_t_1().border_color(rgb(LINE)))
             .child(
-                line.id(gpui::SharedString::from(format!("{review}{sub}{key}")))
+                line.id(gpui::SharedString::from(row_id.clone()))
                     .cursor_pointer()
                     .on_mouse_move(|_, window, _| window.refresh())
                     .on_hover(cx.listener(move |b, inside: &bool, window, cx| {
@@ -1298,7 +1289,10 @@ impl Board {
                 .gap(px(7.))
                 .h(px(ROW_HEIGHT))
                 .child(motion::chevron(!closed, DIM))
-                .child(label(key.clone(), FG, 14.).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    self.repo_link(&key, FG, 14., cx)
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
                 .child(div().flex_1())
                 .when(issues > 0, |el| {
                     el.child(label(format!("{issues} Issues"), MUTED, 12.))
@@ -1346,10 +1340,10 @@ impl Board {
                 continue;
             }
             let pulls = children.get(id);
-            group = group.child(self.item(item, review, false, pulls.is_some(), statuses, cx));
+            group = group.child(self.item(item, review, None, pulls.is_some(), statuses, cx));
             if let Some(pulls) = pulls {
                 for child in pulls {
-                    group = group.child(self.item(child, false, true, false, statuses, cx))
+                    group = group.child(self.item(child, false, Some(item), false, statuses, cx))
                 }
                 group = group.child(div().h(px(1.)))
             }
@@ -1391,7 +1385,7 @@ impl Board {
             group = group.children(self.foldable(&format!("deps{name}"), shown, || {
                 let mut list = col().w_full();
                 for item in &deps {
-                    list = list.child(self.item(item, review, false, false, statuses, cx))
+                    list = list.child(self.item(item, review, None, false, statuses, cx))
                 }
                 list
             }));
@@ -1472,7 +1466,7 @@ impl Board {
                 .child(actions),
         );
         let statuses = self.status_sources();
-        let grouped = groups(data);
+        let grouped = filtered_groups(data, self.filter, self.preferences.group_bots());
         for section in self.preferences.order {
             use preferences::Section::*;
             match section {
@@ -1490,11 +1484,7 @@ impl Board {
                         if *other != (section == Other) {
                             continue;
                         }
-                        let items: Vec<_> = rows
-                            .iter()
-                            .copied()
-                            .filter(|i| self.filter == 0 || pr(i) == (self.filter == 2))
-                            .collect();
+                        let items = rows.clone();
                         if !items.is_empty() {
                             body = body.child(self.group(name, items, false, &statuses, cx));
                         }
@@ -1506,11 +1496,11 @@ impl Board {
         body
     }
     fn review_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        if let Some(item) = &self.review {
+        if let Some(item) = self.tabs.review_item() {
             return self.workspace(item, width, cx);
         }
         let mut area = col()
-            .mt(px(93.))
+            .mt(px(48.))
             .w_full()
             .max_w(px(500.))
             .mx_auto()
@@ -1520,14 +1510,7 @@ impl Board {
                     .font_weight(FontWeight::BOLD)
                     .line_height(px(36.)),
             )
-            .child(
-                label(
-                    "Search the pull requests that request your review.",
-                    MUTED,
-                    14.,
-                )
-                .mt(px(12.)),
-            )
+            .child(label("Search pull requests awaiting your review.", MUTED, 14.).mt(px(12.)))
             .child(
                 row()
                     .w_full()
@@ -1566,13 +1549,26 @@ impl Board {
                             .child(self.input(Field::Query)),
                     ),
             );
-        if !self.query.is_empty() {
+        let suggested = self.query.trim().is_empty();
+        let matches = self.matches();
+        if suggested && matches.len() > 0 {
+            area = area.child(
+                row()
+                    .w_full()
+                    .mt(px(18.))
+                    .gap(px(7.))
+                    .child(icon("review-tab", MUTED))
+                    .child(label("Suggested reviews", MUTED, 13.).font_weight(FontWeight::MEDIUM)),
+            );
+        }
+        {
+            let empty = matches.len() == 0;
             let mut results = card()
                 .mt(px(6.))
                 .w_full()
                 .p(px(4.))
                 .border_color(rgb(CONTROL_LINE));
-            for (idx, item) in self.matches().enumerate() {
+            for (idx, item) in matches.enumerate() {
                 let v = item.clone();
                 results = results.child(
                     row()
@@ -1584,7 +1580,7 @@ impl Board {
                         .gap(px(10.))
                         .when(idx == self.result_index, |el| el.bg(rgb(self.accent.dark)))
                         .hover(|s| s.bg(rgb(self.accent.dark)))
-                        .child(self.avatar(&item["assignees"]["nodes"][0]).size(px(30.)))
+                        .child(self.avatar(&item["author"]).size(px(30.)))
                         .child(
                             col()
                                 .flex_1()
@@ -1611,11 +1607,13 @@ impl Board {
                         .on_click(cx.listener(move |b, _, _, cx| b.open_review(v.clone(), cx))),
                 )
             }
-            if self.matches().next().is_none() {
+            if empty {
                 results = results.child(
                     label(
                         if self.busy {
                             "Loading pull requests …"
+                        } else if suggested {
+                            "No pending review requests"
                         } else {
                             "No results"
                         },
@@ -1629,18 +1627,36 @@ impl Board {
         }
         area
     }
-    fn matches(&self) -> impl Iterator<Item = &V> {
-        self.data.reviews.iter().map(Arc::as_ref).filter(|i| {
-            format!(
-                "{}#{} {} {}",
-                repo(i),
-                number(i),
-                text(i, "title"),
-                text(i, "url")
-            )
-            .to_lowercase()
-            .contains(&self.query.to_lowercase())
-        })
+    fn matches(&self) -> impl ExactSizeIterator<Item = &V> {
+        let query = self.query.trim().to_lowercase();
+        let mut results: Vec<_> = self
+            .data
+            .reviews
+            .iter()
+            .map(Arc::as_ref)
+            .filter(|i| {
+                query.is_empty()
+                    || format!(
+                        "{}#{} {} {} {}",
+                        repo(i),
+                        number(i),
+                        text(i, "title"),
+                        text(i, "url"),
+                        text(&i["author"], "login")
+                    )
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .collect();
+        if query.is_empty() {
+            results.sort_by(|a, b| {
+                (a["isDraft"] == true)
+                    .cmp(&(b["isDraft"] == true))
+                    .then_with(|| text(b, "updatedAt").cmp(text(a, "updatedAt")))
+            });
+            results.truncate(5);
+        }
+        results.into_iter()
     }
     fn link(&self, title: &str, url: &str, id: usize) -> impl IntoElement + use<> {
         let url = url.to_owned();
@@ -1653,25 +1669,19 @@ impl Board {
     fn action(&mut self, name: &str, cx: &mut Context<Self>) {
         match name {
             "refresh" => self.manual_refresh(cx),
-            "left" => self.change_file(self.file.saturating_sub(1)),
-            "right" => self.change_file((self.file + 1).min(self.files.len().saturating_sub(1))),
+            "left" => {
+                let idx = self.tabs.review().file.saturating_sub(1);
+                self.tabs.review_mut().change_file(idx)
+            }
+            "right" => {
+                let r = self.tabs.review_mut();
+                r.change_file((r.file + 1).min(r.files.len().saturating_sub(1)))
+            }
             "close" => {
-                if self.form.busy || self.review_state.sending || self.item_action.busy {
+                if self.form.busy || self.tabs.review().sending || self.item_action.busy {
                     return;
                 }
                 if self.panel.is_empty() {
-                    if self.review_state.sending
-                        || !self.review_state.drafts.is_empty()
-                        || !self.review_state.note.is_empty()
-                    {
-                        self.error = Some("Please finish or remove the comments first.");
-                        cx.notify();
-                        return;
-                    }
-                    self.review_state = Default::default();
-                    self.error = None;
-                    self.review = None;
-                    self.scroll[1].set_offset(Default::default());
                     self.result_index = 0;
                     self.search_active = false;
                     self.query.clear()
@@ -1803,8 +1813,8 @@ impl Board {
             Field::Title => &mut self.form.title,
             Field::Body => &mut self.form.body,
             Field::Comment => &mut self.comment.body,
-            Field::Summary => &mut self.review_state.summary,
-            Field::Note => &mut self.review_state.note,
+            Field::Summary => &mut self.tabs.review_mut().summary,
+            Field::Note => &mut self.tabs.review_mut().note,
             Field::Query => &mut self.query,
             Field::Blocker => match self.edits.open.as_mut() {
                 Some(e) => &mut e.query,
@@ -1942,7 +1952,9 @@ impl Board {
             }
             "o" => {
                 let Some(i) = at else { return false };
-                cx.open_url(text(&rows[i].1, "url"))
+                let item = rows[i].1.clone();
+                drop(guard);
+                self.open_item(&item, cx)
             }
             _ => return false,
         }
@@ -1986,7 +1998,7 @@ impl Board {
             let disabled = match field {
                 Field::Title | Field::Body => self.form.busy,
                 Field::Comment => self.comment.posting,
-                Field::Summary => self.review_state.sending,
+                Field::Summary => self.tabs.review().sending,
                 _ => false,
             };
             let entity = self.fields[&field].clone();
@@ -2001,8 +2013,9 @@ impl Board {
                 })
             }
         }
-        if self.tab == 1
-            && self.review.is_none()
+        if self.tabs.current().is_none()
+            && self.tab == 1
+            && self.tabs.review_item().is_none()
             && self.panel.is_empty()
             && self.autofocus.is_none()
             && self.focus.as_ref().is_some_and(|f| f.is_focused(window))
@@ -2039,6 +2052,10 @@ impl Board {
             }
         }
         if typing.is_none() && self.panel.is_empty() && self.edits.open.is_none() {
+            if self.tab_key(k, cx) {
+                cx.stop_propagation();
+                return;
+            }
             if e.keystroke.key == "tab" {
                 if e.keystroke.modifiers.shift {
                     window.focus_prev(cx)
@@ -2096,14 +2113,14 @@ impl Board {
         let before = (
             self.panel.clone(),
             self.edits.open.is_some(),
-            self.review_state.selected.is_some(),
+            self.tabs.review().selected.is_some(),
             self.form.menu,
         );
         self.key_inner(e, cx);
         let after = (
             self.panel.clone(),
             self.edits.open.is_some(),
-            self.review_state.selected.is_some(),
+            self.tabs.review().selected.is_some(),
             self.form.menu,
         );
         if typing.is_some()
@@ -2125,10 +2142,10 @@ impl Board {
             return;
         }
         if self.panel == "finish" && k.key != "escape" {
-            if self.review_state.sending {
+            if self.tabs.review().sending {
                 return;
             }
-            let summary = &mut self.review_state.summary;
+            let summary = &mut self.tabs.review_mut().summary;
             match k.key.as_str() {
                 "backspace" => {
                     summary.pop();
@@ -2165,14 +2182,20 @@ impl Board {
             cx.notify();
             return;
         }
+        if self.tabs.current().is_some()
+            && self.panel.is_empty()
+            && self.tabs.review_item().is_none()
+        {
+            return;
+        }
         if k.key == "escape"
             && self.panel.is_empty()
-            && self.tab == 1
-            && self.review_state.selected.is_some()
+            && self.tabs.review_item().is_some()
+            && self.tabs.review().selected.is_some()
         {
-            self.review_state.selected = None;
-            self.review_state.note.clear();
-            self.review_state.dragging = false;
+            self.tabs.review_mut().selected = None;
+            self.tabs.review_mut().note.clear();
+            self.tabs.review_mut().dragging = false;
             cx.notify();
             return;
         }
@@ -2189,8 +2212,8 @@ impl Board {
         if !self.panel.is_empty() {
             return;
         }
-        if self.tab == 1 && self.review_state.selected.is_some() {
-            let note = &mut self.review_state.note;
+        if self.tabs.review_item().is_some() && self.tabs.review().selected.is_some() {
+            let note = &mut self.tabs.review_mut().note;
             match k.key.as_str() {
                 "backspace" => {
                     note.pop();
@@ -2213,7 +2236,13 @@ impl Board {
             cx.notify();
             return;
         }
-        if self.tab == 1 && self.review.is_none() {
+        if self.tabs.review_item().is_some() {
+            if matches!(k.key.as_str(), "left" | "right") {
+                self.action(&k.key, cx);
+            }
+            return;
+        }
+        if self.tab == 1 && self.tabs.review_item().is_none() {
             self.search_active = true;
             if !matches!(k.key.as_str(), "up" | "down" | "enter") {
                 self.result_index = 0;
@@ -2229,9 +2258,7 @@ impl Board {
                 }
                 "enter" => {
                     let item = self.matches().nth(self.result_index).cloned();
-                    if !self.query.is_empty()
-                        && let Some(item) = item
-                    {
+                    if let Some(item) = item {
                         self.open_review(item, cx)
                     }
                 }
@@ -2320,6 +2347,7 @@ impl Render for Board {
                 .child(ambient::scene(false, self.accent))
                 .child(self.login_screen(window, cx));
         }
+        self.sync_tabs(cx);
         self.media.next_frame();
         self.sync_fields(window, cx);
         {
@@ -2336,22 +2364,51 @@ impl Render for Board {
             let rows = self.rows.get_mut();
             rows.1 = std::mem::take(&mut rows.0);
         }
-        self.follow_cursor(window);
+        if self.tabs.current().is_none() {
+            self.follow_cursor(window);
+        }
         let closing = self.closing_layer(window, cx);
-        let wide = self.tab == 1 && self.review.is_some();
+        let detail = self.tabs.current();
+        let page_id = detail.map_or(self.tab, |t| t.id + 4);
+        let (scroll, fade) = detail.map_or(
+            (&self.scroll[self.tab], self.page_scroll[self.tab].clone()),
+            |t| (&t.scroll, t.fade.clone()),
+        );
+        let wide = self.tabs.review_item().is_some();
         let mut main = col()
             .w_full()
             .when(wide, |el| {
-                el.h(window.viewport_size().height + px(132. - frame))
+                el.h(window.viewport_size().height + px(132. - frame - self.tabs.height()))
             })
-            .max_w(px(if wide { 1752. } else { 912. }))
+            .max_w(px(if wide {
+                1752.
+            } else if detail.is_some() {
+                1192.
+            } else {
+                912.
+            }))
             .mx_auto()
             .py(px(32.))
             .gap(px(GROUP_GAP));
         if let Some(e) = self.error {
             main = main.child(label(e, RED, 13.))
         }
-        if self.tab == 2 && self.loading_runs && self.runs.is_empty() {
+        if wide {
+            let state = self.tabs.review();
+            if state.close_blocked && (state.unsaved() || state.sending) {
+                main = main.child(label(
+                    "Finish or clear your review drafts before closing this tab.",
+                    GOLD,
+                    13.,
+                ));
+            }
+            if let Some(msg) = state.warning {
+                main = main.child(label(msg, RED, 13.));
+            }
+            main = main.child(self.review_page(content_width, cx));
+        } else if let Some(t) = detail {
+            main = main.child(self.tab_page(t, cx));
+        } else if self.tab == 2 && self.loading_runs && self.runs.is_empty() {
             main = main.child(motion::loading(skeleton(true)));
         } else {
             main = main.child(motion::reveal(match self.tab {
@@ -2371,8 +2428,11 @@ impl Render for Board {
             .border(px(CONTENT_BORDER))
             .border_color(rgb(LINE))
             .rounded(px(DIALOG_RADIUS))
-            .child(ambient::scene(self.tab == 1, self.accent))
-            .when(self.tab == 0, |el| {
+            .child(ambient::scene(
+                wide || (detail.is_none() && self.tab == 1),
+                self.accent,
+            ))
+            .when(detail.is_none() && self.tab == 0, |el| {
                 el.children(self.push_banners(cx).map(|banners| {
                     col()
                         .flex_none()
@@ -2384,37 +2444,36 @@ impl Render for Board {
             })
             .child(
                 div()
-                    .id(("page", self.tab))
-                    .track_scroll(&self.scroll[self.tab])
+                    .id(("page", page_id))
+                    .track_scroll(scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .pl(px(24.))
                     .pr(px(if wide { 34. } else { 38. }))
-                    .child(motion::page(main, self.tab)),
+                    .child(motion::page(main, page_id)),
             )
-            .when(self.tab != 1 || wide, |el| {
-                el.child(workspace::page_scroll_track(
-                    &self.scroll[self.tab],
-                    self.page_scroll[self.tab].clone(),
-                    cx,
-                ))
+            .when(detail.is_some() || self.tab != 1 || wide, |el| {
+                el.child(workspace::page_scroll_track(scroll, fade, cx))
             });
-        root.child(
-            row()
-                .relative()
-                .size_full()
-                .bg(rgb(SURFACE))
-                .p(px(CONTENT_INSET))
-                .pl(px(SIDEBAR_WIDTH))
-                .child(content)
-                .child(self.sidebar(cx)),
-        )
-        .when(!self.panel.is_empty(), |el| {
-            el.child(self.overlay_layer(window, cx))
-        })
-        .children(closing)
-        .children(self.lightbox(window.viewport_size(), cx))
+        root.children(self.tab_strip(cx))
+            .child(
+                row()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .bg(rgb(SURFACE))
+                    .p(px(CONTENT_INSET))
+                    .pl(px(SIDEBAR_WIDTH))
+                    .child(content)
+                    .child(self.sidebar(cx)),
+            )
+            .when(!self.panel.is_empty(), |el| {
+                el.child(self.overlay_layer(window, cx))
+            })
+            .children(closing)
+            .children(self.lightbox(window.viewport_size(), cx))
     }
 }
 impl Board {

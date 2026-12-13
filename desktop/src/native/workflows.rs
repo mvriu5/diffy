@@ -666,7 +666,7 @@ impl Board {
                                 row()
                                     .max_w_full()
                                     .gap(px(10.))
-                                    .child(label(repo.to_owned(), DIM, 12.))
+                                    .child(self.repo_link(repo, DIM, 12., cx))
                                     .when(!branch.is_empty(), |el| {
                                         el.child(
                                             label(branch.to_owned(), MUTED, 11.)

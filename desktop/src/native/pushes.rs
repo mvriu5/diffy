@@ -210,7 +210,7 @@ impl Board {
                     )
                     .child(label("in", MUTED, 13.))
                     .child(
-                        label(push.repo.clone(), FG, 13.)
+                        self.repo_link(&push.repo, FG, 13., cx)
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate()
                             .min_w_0(),

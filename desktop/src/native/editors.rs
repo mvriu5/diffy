@@ -699,9 +699,17 @@ impl Board {
                 .when(!open, |el| {
                     let title = title.clone();
                     let problem = problem.clone();
-                    el.tooltip(move |_, cx| {
-                        cx.new(|_| ReviewTip(title.clone(), problem.clone(), color))
-                            .into()
+                    let board = cx.weak_entity();
+                    let review = review.filter(|_| color == RED).cloned();
+                    el.hoverable_tooltip(move |_, cx| {
+                        tips::reviewer_tooltip(
+                            &board,
+                            title.clone(),
+                            color,
+                            problem.clone(),
+                            review.as_ref(),
+                            cx,
+                        )
                     })
                 })
                 .on_click(cx.listener(move |b, _, _, cx| {

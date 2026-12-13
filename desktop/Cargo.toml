@@ -10,6 +10,8 @@ name = "gitboard"
 path = "src/native/main.rs"
 
 [dependencies]
+base64 = "0.22"
+tempfile = "3"
 jiff = "0.2"
 image = { version = "0.25", default-features = false }
 time = { version = "0.3", features = ["parsing"] }

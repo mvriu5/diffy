@@ -59,6 +59,7 @@ impl<T: Clone> Cache<T> {
     }
 }
 pub(super) struct Lookups {
+    pub tips: Cache<String>,
     pub people: Cache<Vec<V>>,
     pub projects: Cache<Vec<editors::Project>>,
     pub fields: Cache<editors::Project>,
@@ -67,6 +68,7 @@ pub(super) struct Lookups {
 impl Default for Lookups {
     fn default() -> Self {
         Self {
+            tips: Cache::new(600),
             people: Cache::new(600),
             projects: Cache::new(600),
             fields: Cache::new(600),

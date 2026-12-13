@@ -213,7 +213,7 @@ fn tree(files: &[V], folded: &HashSet<String>) -> Vec<(usize, String, Option<usi
     }
     entries
 }
-impl Board {
+impl review::ReviewState {
     pub(super) fn set_files(&mut self, files: Vec<V>) {
         let mut root = Folder::default();
         for f in files {
@@ -226,23 +226,32 @@ impl Board {
         if let Some(f) = self.files.get(self.file) {
             let path = text(f, "filename");
             for (end, _) in path.match_indices('/') {
-                self.review_state.folded.remove(&path[..end]);
+                self.folded.remove(&path[..end]);
             }
-            if let Some(i) = tree(&self.files, &self.review_state.folded)
+            if let Some(i) = tree(&self.files, &self.folded)
                 .iter()
                 .position(|e| e.2 == Some(self.file))
             {
-                self.review_state.nav.scroll_to_item(i);
+                self.nav.scroll_to_item(i);
             }
         }
     }
+}
+impl Board {
     fn file_list(&self, cx: &mut Context<Self>) -> Div {
-        let n = self.files.len();
+        let n = self.tabs.review().files.len();
         let mut head = row().gap(px(ICON_GAP)).pr(px(10.)).flex_none().child(
-            label(format!("File {} / {n}", (self.file + 1).min(n)), FG, 13.)
-                .font_weight(FontWeight::SEMIBOLD),
+            label(
+                format!("File {} / {n}", (self.tabs.review().file + 1).min(n)),
+                FG,
+                13.,
+            )
+            .font_weight(FontWeight::SEMIBOLD),
         );
-        for (name, enabled) in [("left", self.file > 0), ("right", self.file + 1 < n)] {
+        for (name, enabled) in [
+            ("left", self.tabs.review().file > 0),
+            ("right", self.tabs.review().file + 1 < n),
+        ] {
             head = head.child(
                 button("")
                     .gap_0()
@@ -262,10 +271,11 @@ impl Board {
             .id("files")
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.review_state.nav);
-        for (index, (depth, path, file)) in tree(&self.files, &self.review_state.folded)
-            .into_iter()
-            .enumerate()
+            .track_scroll(&self.tabs.review().nav);
+        for (index, (depth, path, file)) in
+            tree(&self.tabs.review().files, &self.tabs.review().folded)
+                .into_iter()
+                .enumerate()
         {
             let name = path.rsplit('/').next().unwrap().to_string();
             let mut line = row().flex_none().h(px(30.)).pr(px(10.));
@@ -288,7 +298,7 @@ impl Board {
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(self.accent.dark)));
             list = list.child(if let Some(i) = file {
-                let active = i == self.file;
+                let active = i == self.tabs.review().file;
                 line.child(
                     entry
                         .id(("file", i))
@@ -296,26 +306,26 @@ impl Board {
                             el.bg(rgb(self.accent.dark))
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
-                        .child(file_mark(text(&self.files[i], "status")))
+                        .child(file_mark(text(&self.tabs.review().files[i], "status")))
                         .child(
                             label(name, if active { FG } else { MUTED }, 12.)
                                 .truncate()
                                 .min_w_0(),
                         )
                         .on_click(cx.listener(move |b, _, _, cx| {
-                            b.change_file(i);
+                            b.tabs.review_mut().change_file(i);
                             cx.notify()
                         })),
                 )
             } else {
-                let folded = self.review_state.folded.contains(&path);
+                let folded = self.tabs.review().folded.contains(&path);
                 line.child(
                     entry
                         .id(("folder", index))
                         .child(motion::chevron(!folded, MUTED))
                         .child(label(name, MUTED, 12.).truncate())
                         .on_click(cx.listener(move |b, _, _, cx| {
-                            let folders = &mut b.review_state.folded;
+                            let folders = &mut b.tabs.review_mut().folded;
                             if !folders.remove(&path) {
                                 folders.insert(path.clone());
                             }
@@ -331,7 +341,7 @@ impl Board {
                 .min_h_0()
                 .child(list)
                 .child(scroll_track(
-                    &self.review_state.nav,
+                    &self.tabs.review().nav,
                     false,
                     "tree-track",
                     cx,
@@ -340,10 +350,12 @@ impl Board {
     }
     pub(super) fn workspace(&self, item: &V, width: f32, cx: &mut Context<Self>) -> Div {
         let narrow = width < 980.;
-        let url = text(item, "url").to_owned();
-        let n = self.files.len();
+        let target = item.clone();
+        let n = self.tabs.review().files.len();
         let total = |key: &str| {
-            self.files
+            self.tabs
+                .review()
+                .files
                 .iter()
                 .filter_map(|f| f[key].as_u64())
                 .sum::<u64>()
@@ -351,30 +363,37 @@ impl Board {
         let mut page = col()
             .h_full()
             .child(
-                row().flex_none().child(
-                    ghost()
-                        .child("Back")
-                        .id("back")
-                        .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
-                ),
+                row()
+                    .flex_none()
+                    .child(ghost().child("Back").id("back").on_click(cx.listener(
+                        |b, _, _, cx| {
+                            b.tabs.navigate(false);
+                            cx.notify()
+                        },
+                    ))),
             )
             .child(
-                label(format!("{} #{} ↗", repo(item), number(item)), MUTED, 12.)
+                self.repo_link(repo(item), MUTED, 12., cx)
                     .mt(px(20.))
-                    .line_height(px(18.))
-                    .id("review-link")
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                    .line_height(px(18.)),
             )
             .child(
-                label(text(item, "title").to_owned(), FG, HEADING)
-                    .mt(px(3.))
-                    .line_height(px(27.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .flex_none(),
+                label(
+                    format!("{} #{}", text(item, "title"), number(item)),
+                    FG,
+                    HEADING,
+                )
+                .id("review-link")
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .on_click(cx.listener(move |b, _, _, cx| b.open_item(&target, cx)))
+                .mt(px(3.))
+                .line_height(px(27.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate()
+                .flex_none(),
             );
-        if !self.review_state.loaded {
+        if !self.tabs.review().loaded {
             return page.child(motion::loading(review_skeleton(width, narrow)));
         }
         page = page.child(self.summary_panel(item, true, cx)).child(
@@ -387,7 +406,7 @@ impl Board {
                 .child(label(format!("+{}", total("additions")), GREEN, 13.))
                 .child(label(format!("−{}", total("deletions")), RED, 13.))
                 .child(div().flex_1())
-                .when(self.review_state.selected.is_none(), |el| {
+                .when(self.tabs.review().selected.is_none(), |el| {
                     el.child(button("Submit review").id("finish").on_click(cx.listener(
                         |b, _, _, cx| {
                             b.panel = "finish".into();
@@ -398,7 +417,7 @@ impl Board {
                     )))
                 }),
         );
-        let Some(f) = self.files.get(self.file) else {
+        let Some(f) = self.tabs.review().files.get(self.tabs.review().file) else {
             return page.child("No files available.");
         };
         let files = self.file_list(cx);
@@ -407,13 +426,16 @@ impl Board {
             page.child(files.h(px(170.)).flex_none().mb(px(12.))).child(
                 body.flex_col()
                     .min_h(px(520.))
-                    .child(motion::file(self.diff(f, cx).min_h(px(310.)), self.file))
+                    .child(motion::file(
+                        self.diff(f, cx).min_h(px(310.)),
+                        self.tabs.review().file,
+                    ))
                     .child(self.comments_panel(width - 58., cx)),
             )
         } else {
             page.child(
                 body.child(files.w(px((width * 0.18).clamp(180., 320.))).flex_none())
-                    .child(motion::file(self.diff(f, cx), self.file))
+                    .child(motion::file(self.diff(f, cx), self.tabs.review().file))
                     .child(self.comments_panel((width * 0.23).clamp(270., 380.), cx)),
             )
         }

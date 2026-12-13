@@ -468,7 +468,7 @@ impl Board {
                         .child(info),
                 )
                 .on_click(cx.listener(move |b, _, _, cx| {
-                    cx.open_url(&target);
+                    b.open_target(&target,cx);
                     b.mark_notification(Some(thread.clone()), cx)
                 }));
             list = list.child(

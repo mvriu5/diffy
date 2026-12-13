@@ -266,11 +266,20 @@ tr:hover .lineButton,
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   resize: vertical;
+  /* The diff table around it turns text selection off; keep the caret visible. */
+  caret-color: var(--fg);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .textarea:focus {
   outline: 2px solid color-mix(in srgb, var(--focus) 60%, transparent);
   outline-offset: -1px;
+}
+
+.textarea::placeholder {
+  color: var(--fg-faint);
+  opacity: 1;
 }
 
 .boxActions {

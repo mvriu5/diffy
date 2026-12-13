@@ -25,7 +25,8 @@
 }
 
 .button:hover:not(:disabled) {
-  background: var(--hover);
+  background: color-mix(in srgb, var(--fg) 7%, var(--bg));
+  border-color: color-mix(in srgb, var(--fg) 25%, var(--bg));
 }
 
 .button:focus-visible {
@@ -60,6 +61,13 @@
 
 .primary:hover:not(:disabled) {
   background: #1a7f37;
+  border-color: rgb(0 0 0 / 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+  .primary:hover:not(:disabled) {
+    background: #2ea043;
+  }
 }
 
 /* A disabled call to action reads as unavailable, not as a faded green. */
@@ -79,6 +87,8 @@
 
 .ghost:hover:not(:disabled) {
   color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  border-color: transparent;
 }
 
 .icon {

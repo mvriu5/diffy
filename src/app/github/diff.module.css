@@ -284,13 +284,19 @@
   color: var(--fg-muted);
 }
 
-/* Lines picked for the open review comment. */
+/* Lines picked for the open review comment: blue over the page background,
+   so added and removed lines no longer show their green or red through. */
 .selectedRow .num,
 .selectedRow .code {
-  box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--focus) 14%, transparent);
+  background: color-mix(in srgb, var(--focus) 16%, var(--bg));
 }
 
 .selectedRow .num {
+  color: var(--focus);
+  background: color-mix(in srgb, var(--focus) 28%, var(--bg));
+}
+
+.selectedRow .sign {
   color: var(--focus);
 }
 

@@ -75,11 +75,13 @@ export function GithubOverview({overview}: {overview: Overview}) {
           <FilterButton value="reviews">
             {plural(overview.reviewRequests.length, "Review", "Reviews")}
           </FilterButton>
+          <span className={styles.pageActions}>
+            <NewIssueButton />
+            <RefreshButton />
+          </span>
           <HeaderActions>
             <RateBadge />
             <NotificationsButton />
-            <NewIssueButton />
-            <RefreshButton />
             <ShortcutsHelp />
           </HeaderActions>
         </div>
@@ -131,6 +133,10 @@ export function OverviewSkeleton() {
         <Bone width={104} height={12} />
         <span className={styles.dot}>·</span>
         <Bone width={66} height={12} />
+        <span className={styles.pageActions}>
+          <Bone width={28} height={28} radius={6} />
+          <Bone width={28} height={28} radius={6} />
+        </span>
       </div>
       <div className={styles.repos}>
         {SKELETON_REPOS.map((repo, r) => (

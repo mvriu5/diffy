@@ -73,13 +73,13 @@
   cursor: pointer;
 }
 
-.fileToggle svg {
+.fileToggle > svg {
   flex-shrink: 0;
   color: var(--fg-muted);
   transition: rotate 150ms;
 }
 
-.fileToggle[data-panel-open] svg {
+.fileToggle[data-panel-open] > svg {
   rotate: 90deg;
 }
 
@@ -100,12 +100,44 @@
   color: var(--fg-muted);
 }
 
-.fileStatus {
-  padding: 0 6px;
-  font-size: 11px;
+/* Leading per-file icon: added, modified, removed, renamed. */
+.fileIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.file_added {
+  color: var(--open);
+}
+
+.file_modified {
+  color: var(--pending);
+}
+
+.file_removed {
+  color: var(--danger);
+}
+
+.file_renamed {
   color: var(--fg-muted);
-  border: 1px solid var(--border);
-  border-radius: 999px;
+}
+
+/* Opening and closing a file slides its diff. */
+.filePanel {
+  overflow: hidden;
+  height: var(--collapsible-panel-height);
+  transition: height 200ms ease;
+}
+
+.filePanel[data-starting-style],
+.filePanel[data-ending-style] {
+  height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .filePanel {
+    transition: none;
+  }
 }
 
 .fileStats {

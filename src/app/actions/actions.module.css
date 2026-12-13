@@ -176,20 +176,68 @@
 
 
 
+/* Running run: yellow bar filling up over the estimated duration. */
 .progress {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 2px;
-  background: var(--border);
+  height: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--pending) 18%, transparent);
+  pointer-events: none;
 }
 
 .progress span {
   display: block;
   height: 100%;
   background: var(--pending);
-  transition: width 1s linear;
+  transform-origin: left;
+  transition: transform 1s linear;
+}
+
+/* Longer than estimated: stays full and shimmers so it still reads as running. */
+.progress[data-mode="overrun"] span {
+  background: linear-gradient(
+    90deg,
+    var(--pending) 0%,
+    color-mix(in srgb, var(--pending) 45%, transparent) 50%,
+    var(--pending) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+/* No earlier successful run to estimate from: a sliding segment. */
+.progress[data-mode="unknown"] span {
+  width: 30%;
+  animation: slide 1.4s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress span {
+    animation: none !important;
+    transition: none;
+  }
+}
+
+.overrun {
+  color: var(--pending);
 }
 
 .expand {

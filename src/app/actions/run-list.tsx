@@ -214,10 +214,7 @@ const RunRow = memo(function RunRow({
     started !== null
       ? ((s === "pending" ? now : Date.parse(run.updatedAt)) - started) / 1000
       : null;
-  const progress =
-    s === "pending" && run.estimate && elapsed !== null
-      ? Math.min(0.97, elapsed / run.estimate)
-      : null;
+  const runningNow = s === "pending" && run.status === "in_progress" && elapsed !== null;
 
   async function act(kind: "cancel" | "rerun") {
     setBusy(true);
@@ -316,10 +313,8 @@ const RunRow = memo(function RunRow({
                       ? `läuft seit ${formatDuration(elapsed)}`
                       : "läuft"}
                 </span>
-                {run.estimate && (
-                  <span className={styles.muted}>
-                    sonst ~{formatDuration(run.estimate)}
-                  </span>
+                {runningNow && run.estimate && (
+                  <Remaining elapsed={elapsed!} estimate={run.estimate} />
                 )}
               </>
             ) : (
@@ -369,11 +364,7 @@ const RunRow = memo(function RunRow({
               <path d="M6 4l4 4-4 4" />
             </svg>
           </Collapsible.Trigger>
-          {progress !== null && (
-            <span className={styles.progress} aria-hidden>
-              <span style={{ width: `${progress * 100}%` }} />
-            </span>
-          )}
+          {runningNow && <EstimateBar elapsed={elapsed!} estimate={run.estimate} />}
         </div>
         <Collapsible.Panel className={styles.panel}>
           <RunDetails run={run} now={now} />
@@ -382,6 +373,44 @@ const RunRow = memo(function RunRow({
     </li>
   );
 });
+
+/** "noch ~1:40 min" until the estimate is reached, then how far past it the run is. */
+function Remaining({ elapsed, estimate }: { elapsed: number; estimate: number }) {
+  const left = estimate - elapsed;
+  const hint = `Geschätzt ~${formatDuration(estimate)} insgesamt (Median der letzten erfolgreichen Runs)`;
+  if (left >= 1)
+    return (
+      <span className={styles.muted} title={hint}>
+        noch ~{formatDuration(left)}
+      </span>
+    );
+  return (
+    <span className={styles.overrun} title={hint}>
+      {formatDuration(-left)} über ~{formatDuration(estimate)}
+    </span>
+  );
+}
+
+/**
+ * Yellow bar along the bottom edge that fills up exactly over the estimated duration.
+ * Past the estimate it stays full and shimmers; without an estimate it slides indeterminately.
+ */
+function EstimateBar({ elapsed, estimate }: { elapsed: number; estimate: number | null }) {
+  const progress = estimate ? Math.min(1, Math.max(0, elapsed / estimate)) : null;
+  return (
+    <span
+      className={styles.progress}
+      data-mode={progress === null ? "unknown" : progress >= 1 ? "overrun" : "estimate"}
+      role="progressbar"
+      aria-label="Geschätzter Fortschritt"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={progress === null ? undefined : Math.round(progress * 100)}
+    >
+      <span style={progress === null ? undefined : { transform: `scaleX(${progress})` }} />
+    </span>
+  );
+}
 
 const POLL_JOBS_MS = 5000;
 
@@ -497,10 +526,6 @@ function JobRow({
   const elapsed = job.startedAt
     ? (now - Date.parse(job.startedAt)) / 1000
     : null;
-  const progress =
-    state === "pending" && job.estimate && elapsed !== null
-      ? Math.min(0.97, elapsed / job.estimate)
-      : null;
 
   return (
     <li className={pipe.step} data-state={state}>
@@ -554,10 +579,8 @@ function JobRow({
           {state === "failure" && <LogExcerpt repo={repo} jobId={job.id} />}
         </Collapsible.Panel>
       </Collapsible.Root>
-      {progress !== null && (
-        <span className={pipe.progress} aria-hidden>
-          <span style={{ width: `${progress * 100}%` }} />
-        </span>
+      {state === "pending" && elapsed !== null && job.estimate && (
+        <EstimateBar elapsed={elapsed} estimate={job.estimate} />
       )}
     </li>
   );

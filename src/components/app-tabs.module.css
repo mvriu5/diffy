@@ -4,6 +4,8 @@
   gap: 4px;
 }
 
+/* The button keeps the full bar height (so the underline sits on the header's rule),
+   but the hover background is a compact pill around the label only. */
 .tab {
   background: transparent;
   border: none;
@@ -12,13 +14,19 @@
   display: flex;
   align-items: center;
   height: 40px;
-  padding: 0 10px;
+  padding: 0 2px;
   color: var(--fg-muted);
   font-size: 13px;
-  border-radius: 6px 6px 0 0;
   outline: none;
   user-select: none;
   transition: color 120ms;
+}
+
+.label {
+  padding: 4px 8px;
+  border-radius: 6px;
+  line-height: 18px;
+  transition: background 120ms;
 }
 
 .tab:hover,
@@ -26,9 +34,13 @@
   color: var(--fg);
 }
 
-.tab:focus-visible {
+.tab:hover .label {
+  background: var(--selected);
+}
+
+.tab:focus-visible .label {
   outline: 2px solid var(--focus);
-  outline-offset: -2px;
+  outline-offset: 0;
 }
 
 .indicator {

@@ -92,6 +92,7 @@ export function BlockedByMenu({ item, icon, summary }: { item: Item; icon: React
                 disabled={saving}
                 labelledBy={labelId}
                 placeholder="Issue suchen oder owner/repo#123…"
+                openOnMount
               />
               {error && <p className={styles.blockedEditorError}>{error}</p>}
             </div>

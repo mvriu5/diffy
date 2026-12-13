@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Combobox } from "@base-ui/react/combobox";
 import type { IssueOption } from "@/lib/issue-links";
 import { searchIssuesAction } from "./actions";
@@ -36,6 +36,7 @@ export function IssuePicker({
   disabled,
   labelledBy,
   placeholder = "Issue suchen oder owner/repo#123…",
+  openOnMount = false,
 }: {
   /** Repository the issue belongs to: suggestions and short "#12" labels. */
   repo: string | null;
@@ -46,6 +47,8 @@ export function IssuePicker({
   disabled?: boolean;
   labelledBy: string;
   placeholder?: string;
+  /** Show the suggestions right away (e.g. inside a popover opened for this). */
+  openOnMount?: boolean;
 }) {
   const [results, setResults] = useState<IssueOption[]>([]);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -76,6 +79,13 @@ export function IssuePicker({
     else load();
   }
 
+  useEffect(() => {
+    if (openOnMount) run("");
+    return () => clearTimeout(timer.current);
+    // Once, when the picker appears.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Chosen issues stay known to the combobox even when the current results lack them.
   const items = useMemo(() => {
     const merged = results.filter((i) => i.id !== excludeId);
@@ -98,6 +108,7 @@ export function IssuePicker({
       filteredItems={results.filter((i) => i.id !== excludeId)}
       multiple
       filter={null}
+      defaultOpen={openOnMount}
       value={value}
       onValueChange={(next) => onChange(next as IssueOption[])}
       itemToStringLabel={(i: IssueOption) => `${issueLabel(i, repo)} ${i.title}`}

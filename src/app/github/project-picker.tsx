@@ -32,6 +32,7 @@ export function ProjectPicker({
   disabled,
   loading = false,
   aside,
+  compact = false,
 }: {
   repo: string;
   projects: ProjectOption[];
@@ -46,6 +47,8 @@ export function ProjectPicker({
   loading?: boolean;
   /** Shown next to the project select (e.g. the assignee). */
   aside?: ReactNode;
+  /** Project, Status and Sprint side by side in one row (less height). */
+  compact?: boolean;
 }) {
   const [fields, setFields] = useState<{
     projectId: string;
@@ -97,97 +100,117 @@ export function ProjectPicker({
   const statuses = loaded?.value?.statuses ?? [];
   const sprints = loaded?.value?.sprints ?? [];
 
+  const projectField = (
+    <div className={merge.field}>
+      <span id="project-label">Projekt</span>
+      <SelectField
+        labelledBy="project-label"
+        items={projectItems}
+        value={value.projectId ?? NONE}
+        onChange={(id) =>
+          onChange({
+            projectId: id || null,
+            statusOptionId: null,
+            sprintId: null,
+          })
+        }
+        disabled={disabled}
+        loading={loading}
+      />
+      {projectsError && (
+        <span className={styles.fieldHint}>
+          Projekte nicht ladbar: {projectsError}
+        </span>
+      )}
+      {loaded?.error && (
+        <span className={styles.fieldHint}>
+          Felder nicht ladbar: {loaded.error}
+        </span>
+      )}
+    </div>
+  );
+
+  const statusField = (
+    <div className={merge.field}>
+      <span id="status-label">Status</span>
+      <SelectField
+        labelledBy="status-label"
+        items={[
+          {
+            value: NONE,
+            label: "Kein Status",
+          },
+          ...statuses.map((s) => ({
+            value: s.id,
+            label: s.name,
+            icon: (
+              <span
+                className={`${gh.statusDot} ${statusClass(s.color)}`}
+                aria-hidden
+              />
+            ),
+          })),
+        ]}
+        value={value.statusOptionId ?? NONE}
+        onChange={(id) => onChange({ ...value, statusOptionId: id || null })}
+        disabled={
+          disabled || !value.projectId || !loaded || statuses.length === 0
+        }
+        loading={fieldsLoading}
+      />
+    </div>
+  );
+
+  const sprintField = (
+    <div className={merge.field}>
+      <span id="sprint-label">Sprint</span>
+      <SelectField
+        labelledBy="sprint-label"
+        items={[
+          {
+            value: NONE,
+            label:
+              !value.projectId || !loaded || loaded.value?.sprintFieldId
+                ? "Kein Sprint"
+                : "Kein Sprint-Feld",
+          },
+          ...sprints.map((s) => ({
+            value: s.id,
+            label: s.current ? `${s.title} (aktuell)` : s.title,
+            hint: sprintRange(s.startDate, s.duration),
+          })),
+        ]}
+        value={value.sprintId ?? NONE}
+        onChange={(id) => onChange({ ...value, sprintId: id || null })}
+        disabled={
+          disabled || !value.projectId || !loaded || sprints.length === 0
+        }
+        loading={fieldsLoading}
+      />
+    </div>
+  );
+
+  if (compact) {
+    return (
+      <div className={styles.row3}>
+        {projectField}
+        {statusField}
+        {sprintField}
+      </div>
+    );
+  }
+
   return (
     <>
       <div className={aside ? styles.row : undefined}>
-        <div className={merge.field}>
-          <span id="project-label">Projekt</span>
-          <SelectField
-            labelledBy="project-label"
-            items={projectItems}
-            value={value.projectId ?? NONE}
-            onChange={(id) =>
-              onChange({
-                projectId: id || null,
-                statusOptionId: null,
-                sprintId: null,
-              })
-            }
-            disabled={disabled}
-            loading={loading}
-          />
-          {projectsError && (
-            <span className={styles.fieldHint}>
-              Projekte nicht ladbar: {projectsError}
-            </span>
-          )}
-          {loaded?.error && (
-            <span className={styles.fieldHint}>
-              Felder nicht ladbar: {loaded.error}
-            </span>
-          )}
-        </div>
+        {projectField}
         {aside}
       </div>
 
       {/* Always shown (disabled without a project) so the dialog keeps its height. */}
       <div className={styles.row2}>
-        <div className={merge.field}>
-          <span id="status-label">Status</span>
-          <SelectField
-            labelledBy="status-label"
-            items={[
-              {
-                value: NONE,
-                label: "Kein Status",
-              },
-              ...statuses.map((s) => ({
-                value: s.id,
-                label: s.name,
-                icon: (
-                  <span
-                    className={`${gh.statusDot} ${statusClass(s.color)}`}
-                    aria-hidden
-                  />
-                ),
-              })),
-            ]}
-            value={value.statusOptionId ?? NONE}
-            onChange={(id) =>
-              onChange({ ...value, statusOptionId: id || null })
-            }
-            disabled={
-              disabled || !value.projectId || !loaded || statuses.length === 0
-            }
-            loading={fieldsLoading}
-          />
-        </div>
-        <div className={merge.field}>
-          <span id="sprint-label">Sprint</span>
-          <SelectField
-            labelledBy="sprint-label"
-            items={[
-              {
-                value: NONE,
-                label:
-                  !value.projectId || !loaded || loaded.value?.sprintFieldId
-                    ? "Kein Sprint"
-                    : "Kein Sprint-Feld",
-              },
-              ...sprints.map((s) => ({
-                value: s.id,
-                label: s.current ? `${s.title} (aktuell)` : s.title,
-                hint: sprintRange(s.startDate, s.duration),
-              })),
-            ]}
-            value={value.sprintId ?? NONE}
-            onChange={(id) => onChange({ ...value, sprintId: id || null })}
-            disabled={
-              disabled || !value.projectId || !loaded || sprints.length === 0
-            }
-            loading={fieldsLoading}
-          />
-        </div>
+        {statusField}
+        {sprintField}
       </div>
     </>
   );
@@ -214,6 +237,8 @@ export function SelectField({
   labelledBy,
   disabled,
   loading = false,
+  placeholder,
+  autoFocus,
 }: {
   items: SelectItem[];
   value: string;
@@ -222,12 +247,15 @@ export function SelectField({
   disabled?: boolean;
   /** Skeleton in place of the value, select disabled. */
   loading?: boolean;
+  /** Shown while `value` matches no item. */
+  placeholder?: string;
+  autoFocus?: boolean;
 }) {
   const current = items.find((i) => i.value === value);
   return (
     <Select.Root
       items={items}
-      value={value}
+      value={current ? value : null}
       onValueChange={(v) => onChange((v as string | null) ?? NONE)}
       disabled={disabled || loading}
     >
@@ -235,13 +263,17 @@ export function SelectField({
         className={styles.selectTrigger}
         aria-labelledby={labelledBy}
         aria-busy={loading || undefined}
+        autoFocus={autoFocus}
       >
         {loading ? (
           <FieldSkeleton width="55%" />
         ) : (
           <>
             {current?.icon}
-            <Select.Value className={styles.selectValue} />
+            <Select.Value
+              className={styles.selectValue}
+              placeholder={placeholder}
+            />
           </>
         )}
         <Select.Icon className={styles.selectIcon}>

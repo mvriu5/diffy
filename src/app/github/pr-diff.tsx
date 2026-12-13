@@ -128,12 +128,40 @@ function DiffSkeleton() {
   );
 }
 
-const STATUS_LABEL: Partial<Record<PrFile["status"], string>> = {
-  added: "neu",
-  removed: "gelöscht",
-  renamed: "umbenannt",
-  copied: "kopiert",
+type FileKind = "added" | "removed" | "modified" | "renamed";
+
+const FILE_KIND: Record<PrFile["status"], FileKind> = {
+  added: "added",
+  removed: "removed",
+  modified: "modified",
+  changed: "modified",
+  unchanged: "modified",
+  renamed: "renamed",
+  copied: "renamed",
 };
+
+const FILE_KIND_LABEL: Record<FileKind, string> = {
+  added: "Neue Datei",
+  removed: "Gelöschte Datei",
+  modified: "Geänderte Datei",
+  renamed: "Umbenannte Datei",
+};
+
+/** Leading file icon like GitHub's review file tree: green plus, yellow dot, red minus, gray arrow. */
+function FileStatusIcon({ status }: { status: PrFile["status"] }) {
+  const kind = FILE_KIND[status];
+  return (
+    <span className={`${styles.fileIcon} ${styles[`file_${kind}`]}`} title={FILE_KIND_LABEL[kind]} role="img" aria-label={FILE_KIND_LABEL[kind]}>
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5" />
+        {kind === "added" && <path d="M8 5.25v5.5M5.25 8h5.5" />}
+        {kind === "removed" && <path d="M5.25 8h5.5" />}
+        {kind === "modified" && <circle cx="8" cy="8" r="1.75" fill="currentColor" stroke="none" />}
+        {kind === "renamed" && <path d="M5.25 8h5.5M8.5 5.75 10.75 8 8.5 10.25" />}
+      </svg>
+    </span>
+  );
+}
 
 function FileDiff({ file, defaultOpen }: { file: PrFile; defaultOpen: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -146,6 +174,7 @@ function FileDiff({ file, defaultOpen }: { file: PrFile; defaultOpen: boolean })
           <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <path d="M6 4l4 4-4 4" />
           </svg>
+          <FileStatusIcon status={file.status} />
           <span className={styles.fileName}>
             {file.previousFilename && file.previousFilename !== file.filename && (
               <span className={styles.previousName}>{file.previousFilename} → </span>
@@ -153,7 +182,6 @@ function FileDiff({ file, defaultOpen }: { file: PrFile; defaultOpen: boolean })
             {file.filename}
           </span>
         </Collapsible.Trigger>
-        {STATUS_LABEL[file.status] && <span className={styles.fileStatus}>{STATUS_LABEL[file.status]}</span>}
         {comments > 0 && (
           <span className={styles.fileComments} title={`${comments} Kommentare`}>
             <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden>

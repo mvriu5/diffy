@@ -29,6 +29,14 @@
   color: var(--fg-faint);
 }
 
+/* Page actions (new issue, refresh): right end of the summary line, under the header. */
+.pageActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
 .repos {
   display: flex;
   flex-direction: column;

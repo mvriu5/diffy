@@ -1,4 +1,4 @@
-#[path="native/media_fetch.rs"]
+#[path = "native/media_fetch.rs"]
 pub mod media_fetch;
 use crate::cache::Cache;
 use reqwest::{Method, Url, blocking::Client};

@@ -2,9 +2,9 @@ name: Desktop
 on:
   push:
     branches: [main]
-    paths: ["desktop/**", "src/**", "public/**", "index.html", "vite.config.ts", "package*.json", "tsconfig.json", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["desktop/**", "src/**", "public/**", "index.html", "vite.config.ts", "package*.json", "tsconfig.json", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
     inputs:
       store:
@@ -27,16 +27,6 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-        working-directory: .
-      - run: npm run build
-        working-directory: .
-      - run: npm test
-        working-directory: .
       - run: rustup update stable --no-self-update
       - run: cargo +stable fmt --check
       - run: cargo +stable test --release --locked
@@ -47,7 +37,7 @@ jobs:
           mkdir -p Gitboard.app/Contents/{MacOS,Resources}
           cp Info.plist Gitboard.app/Contents/
           cp target/release/gitboard Gitboard.app/Contents/MacOS/
-          cp -R target/release/ui Gitboard.app/Contents/Resources/
+          cp src/native/Geist-LICENSE src/native/GeistMono-LICENSE Gitboard.app/Contents/Resources/
           mkdir Gitboard.iconset
           for n in 16 32 128 256 512; do
             sips -z "$n" "$n" icon-mac.png --out "Gitboard.iconset/icon_${n}x${n}.png"

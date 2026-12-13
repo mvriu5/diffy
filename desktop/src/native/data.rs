@@ -1,0 +1,580 @@
+use crate::api::Backend;
+use serde_json::{Value as V, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+
+pub type Result<T> = std::result::Result<T, &'static str>;
+pub fn nodes(v: &V) -> &[V] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+pub fn text<'a>(v: &'a V, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+pub fn repo(v: &V) -> &str {
+    text(&v["repository"], "nameWithOwner")
+}
+pub fn pr(v: &V) -> bool {
+    v["__typename"] == "PullRequest"
+}
+pub fn number(v: &V) -> u64 {
+    v["number"].as_u64().unwrap_or_default()
+}
+
+const QUERY: &str = r#"
+query($q:String!, $cursor:String){
+ viewer {login avatarUrl(size:40)}
+ search(type:ISSUE,query:$q,first:40,after:$cursor){
+ pageInfo{hasNextPage endCursor}
+ nodes{
+ __typename
+ ... on Issue {
+ id updatedAt createdAt ISSUE_FIELDS assignees(first:100){nodes{login}} repository{nameWithOwner defaultBranchRef{name}}
+ PROJECT
+ blockedBy(first:10){nodes{id number title state repository{nameWithOwner}}}
+ }
+ ... on PullRequest {
+ id updatedAt createdAt PR_FIELDS repository{nameWithOwner viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
+ isDraft mergeable mergeStateStatus reviewDecision headRefOid
+ closingIssuesReferences(first:10){nodes{id number}}
+ commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){totalCount}}}}}
+ reviewRequests(first:30){nodes{requestedReviewer{... on User {login avatarUrl(size:40)}}}}
+ latestOpinionatedReviews(first:10){nodes{state body comments(first:3){nodes{path body}} author{login avatarUrl(size:40)}}}
+ PROJECT
+ }
+ }
+ }
+}"#;
+const PROJECT: &str = r#"projectItems(first:1,includeArchived:false){nodes{id project{id title} priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name}} status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name color}}}}"#;
+
+// Only reuse fields versioned by the item. CI, permissions, project status,
+// blockers, review decisions and links are fetched even when updatedAt is unchanged.
+const ISSUE_FIELDS: &str = "number title url author{login avatarUrl(size:40)}";
+const PR_FIELDS: &str = "number title url author{login avatarUrl(size:40)} changedFiles assignees(first:1){nodes{login avatarUrl(size:40)}}";
+pub(super) const SNAPSHOT: &str = "overview-v1";
+
+#[derive(Default, Clone)]
+pub struct Overview {
+    pub viewer: V,
+    pub assigned: Vec<Arc<V>>,
+    pub reviews: Vec<Arc<V>>,
+}
+
+type Index<'a> = HashMap<&'a str, &'a Arc<V>>;
+
+fn same_version(old: &V, new: &V) -> bool {
+    old["updatedAt"].is_string()
+        && old["updatedAt"] == new["updatedAt"]
+        && old["headRefOid"] == new["headRefOid"]
+        && old["__typename"] == new["__typename"]
+        && repo(old) == repo(new)
+        && old["title"].is_string()
+        && old["number"].is_number()
+        && old["url"].is_string()
+}
+
+fn restore_fields(item: &mut V, old: &V) {
+    for key in [
+        "number",
+        "title",
+        "url",
+        "author",
+        "changedFiles",
+        "assignees",
+    ] {
+        if key == "assignees" && !pr(item) {
+            continue;
+        }
+        if let Some(value) = old.get(key) {
+            item[key] = value.clone();
+        }
+    }
+}
+
+fn complete(request: &impl Fn(V) -> Result<V>, items: &mut [V], index: &Index) -> Result<()> {
+    let mut missing = vec![];
+    for item in items {
+        if let Some(old) = index
+            .get(text(item, "id"))
+            .filter(|old| same_version(old, item))
+        {
+            restore_fields(item, old);
+        } else {
+            missing.push(item);
+        }
+    }
+    let query = "query($ids:[ID!]!){nodes(ids:$ids){id ... on Issue{ISSUE_FIELDS} ... on PullRequest{PR_FIELDS}}}"
+        .replace("ISSUE_FIELDS",ISSUE_FIELDS).replace("PR_FIELDS",PR_FIELDS);
+    for chunk in missing.chunks_mut(50) {
+        let ids: Vec<_> = chunk.iter().map(|v| &v["id"]).collect();
+        let reply = request(json!({"query":query,"variables":{"ids":ids}}))?;
+        let rows = nodes(&reply["data"]["nodes"]);
+        if rows.len() != chunk.len() {
+            return Err("Incomplete GitHub search.");
+        }
+        for (item, row) in chunk.iter_mut().zip(rows) {
+            if item["id"] != row["id"] || !row["title"].is_string() {
+                return Err("Incomplete GitHub search.");
+            }
+            restore_fields(item, row);
+        }
+    }
+    Ok(())
+}
+
+fn search(
+    request: &impl Fn(V) -> Result<V>,
+    query: &str,
+    index: &Index,
+) -> Result<(V, Vec<Arc<V>>)> {
+    let warm = !index.is_empty();
+    let template = QUERY
+        .replace("ISSUE_FIELDS", if warm { "" } else { ISSUE_FIELDS })
+        .replace("PR_FIELDS", if warm { "" } else { PR_FIELDS });
+    let mut projects = true;
+    let mut cursor = V::Null;
+    let mut items = vec![];
+    let viewer = loop {
+        let mut v = request(
+            json!({"query":template.replace("PROJECT",if projects {PROJECT}else{""}),"variables":{"q":query,"cursor":cursor}}),
+        )?;
+        if !v["errors"].is_null() && projects {
+            projects = false;
+            continue;
+        }
+        let s = &mut v["data"]["search"];
+        let rows = s["nodes"].as_array_mut().ok_or("GitHub search failed.")?;
+        items.extend(rows.drain(..).filter(|n| n["id"].is_string()));
+        let page = &s["pageInfo"];
+        if page["hasNextPage"] != true || page["endCursor"] == cursor || items.len() >= 1000 {
+            break v["data"]["viewer"].take();
+        }
+        cursor = page["endCursor"].clone();
+    };
+    if warm {
+        complete(request, &mut items, index)?;
+    }
+    let rows = items
+        .into_iter()
+        .map(|item| {
+            index
+                .get(text(&item, "id"))
+                .filter(|old| old.as_ref() == &item)
+                .map(|old| Arc::clone(old))
+                .unwrap_or_else(|| Arc::new(item))
+        })
+        .collect();
+    Ok((viewer, rows))
+}
+
+impl Overview {
+    fn items(&self) -> impl Iterator<Item = &Arc<V>> {
+        self.assigned.iter().chain(&self.reviews)
+    }
+
+    pub fn cached(api: &Backend) -> Option<Self> {
+        let bytes = api.cache.as_ref()?.recent(SNAPSHOT, 3600)?;
+        let (viewer, assigned, reviews): (V, Vec<V>, Vec<V>) =
+            serde_json::from_slice(&bytes).ok()?;
+        let data = Self {
+            viewer,
+            assigned: assigned.into_iter().map(Arc::new).collect(),
+            reviews: reviews.into_iter().map(Arc::new).collect(),
+        };
+        (!text(&data.viewer, "login").is_empty() && data.items().all(|v| v["id"].is_string()))
+            .then_some(data)
+    }
+
+    pub fn unchanged(&self, old: &Self) -> bool {
+        self.viewer == old.viewer
+            && self.assigned.len() == old.assigned.len()
+            && self.reviews.len() == old.reviews.len()
+            && self
+                .items()
+                .zip(old.items())
+                .all(|(row, previous)| Arc::ptr_eq(row, previous))
+    }
+
+    pub fn save(&self, api: &Backend) {
+        let Some(db) = &api.cache else { return };
+        let assigned: Vec<_> = self.assigned.iter().map(Arc::as_ref).collect();
+        let reviews: Vec<_> = self.reviews.iter().map(Arc::as_ref).collect();
+        if let Ok(bytes) = serde_json::to_vec(&(&self.viewer, assigned, reviews)) {
+            db.save(SNAPSHOT, &bytes);
+        }
+    }
+
+    // Race a small authorization/version check against the two full searches.
+    // Never show a partial snapshot or let a slow check hold up fresh results.
+    pub fn validate(&self, api: &Backend) -> bool {
+        self.validate_with(|body| api.json("/graphql", Some(body)))
+    }
+
+    fn validate_with(&self, request: impl Fn(V) -> Result<V>) -> bool {
+        let rows: Vec<_> = self.items().collect();
+        if rows.is_empty() {
+            return false;
+        }
+        let query = "query($ids:[ID!]!){viewer{login} nodes(ids:$ids){id ... on Issue{updatedAt repository{nameWithOwner}} ... on PullRequest{updatedAt headRefOid repository{nameWithOwner}}}}";
+        for batch in rows.chunks(100) {
+            let ids: Vec<_> = batch.iter().map(|v| &v["id"]).collect();
+            let Ok(reply) = request(json!({"query":query,"variables":{"ids":ids}})) else {
+                return false;
+            };
+            let fresh = nodes(&reply["data"]["nodes"]);
+            if !reply["errors"].is_null()
+                || reply["data"]["viewer"]["login"] != self.viewer["login"]
+                || fresh.len() != batch.len()
+                || !fresh.iter().zip(batch).all(|(v, old)| {
+                    v["id"] == old["id"]
+                        && v["updatedAt"].is_string()
+                        && v["updatedAt"] == old["updatedAt"]
+                        && repo(v) == repo(old)
+                        && v["headRefOid"] == old["headRefOid"]
+                })
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+pub fn overview(api: &Backend, previous: Option<&Overview>) -> Result<Overview> {
+    overview_with(&|body| api.json("/graphql", Some(body)), previous)
+}
+
+fn overview_with(
+    request: &(impl Fn(V) -> Result<V> + Sync),
+    previous: Option<&Overview>,
+) -> Result<Overview> {
+    let index: Index = previous
+        .into_iter()
+        .flat_map(Overview::items)
+        .map(|v| (text(v, "id"), v))
+        .collect();
+    std::thread::scope(|scope| {
+        let reviews = scope.spawn(|| {
+            search(
+                request,
+                "is:open is:pr review-requested:@me archived:false sort:updated-desc",
+                &index,
+            )
+        });
+        // Issues you opened belong on your list too, even when nobody assigned them to you.
+        let authored = scope.spawn(|| {
+            search(
+                request,
+                "is:open is:issue author:@me archived:false sort:updated-desc",
+                &index,
+            )
+        });
+        let assigned = search(
+            request,
+            "is:open assignee:@me archived:false sort:updated-desc",
+            &index,
+        );
+        let (_, reviews) = reviews.join().map_err(|_| "GitHub search failed.")??;
+        let (viewer, mut assigned) = assigned?;
+        let (_, authored) = authored.join().map_err(|_| "GitHub search failed.")??;
+        for item in authored {
+            if !assigned.iter().any(|a| a["id"] == item["id"]) {
+                assigned.push(item)
+            }
+        }
+        Ok::<_, &'static str>(Overview {
+            viewer,
+            assigned,
+            reviews,
+        })
+    })
+}
+
+pub fn runs(api: &Backend, login: &str) -> Result<Vec<V>> {
+    let repos = api.json(
+        "/user/repos?sort=pushed&per_page=12&affiliation=owner,collaborator,organization_member",
+        None,
+    )?;
+    let mut list = vec![];
+    for chunk in nodes(&repos).chunks(4) {
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = chunk
+                .iter()
+                .filter(|r| r["archived"] != true)
+                .map(|r| {
+                    s.spawn(move || {
+                        api.json(
+                            &format!(
+                                "/repos/{}/actions/runs?actor={login}&per_page=10",
+                                text(r, "full_name")
+                            ),
+                            None,
+                        )
+                    })
+                })
+                .collect();
+            for job in jobs {
+                if let Ok(Ok(reply)) = job.join() {
+                    list.extend(nodes(&reply["workflow_runs"]).iter().cloned())
+                }
+            }
+        });
+    }
+    list.sort_by(|a, b| text(b, "created_at").cmp(text(a, "created_at")));
+    Ok(list)
+}
+
+pub fn assigned_to(item: &V, viewer: &str) -> bool {
+    nodes(&item["assignees"]["nodes"])
+        .iter()
+        .any(|user| text(user, "login").eq_ignore_ascii_case(viewer))
+}
+pub const OTHER_ISSUES: &str = "Issues not assigned to me";
+#[test]
+fn other_issues_follow_all_repositories() {
+    let data = Overview {
+        viewer: json!({"login":"me"}),
+        assigned: vec![
+            Arc::new(json!({"repository":{"nameWithOwner":"a/a"},"assignees":{"nodes":[]}})),
+            Arc::new(
+                json!({"repository":{"nameWithOwner":"b/b"},"assignees":{"nodes":[{"login":"you"}]}}),
+            ),
+            Arc::new(
+                json!({"repository":{"nameWithOwner":"z/z"},"assignees":{"nodes":[{"login":"you"},{"login":"Me"}]}}),
+            ),
+            Arc::new(json!({"repository":{"nameWithOwner":"c/c"},"__typename":"PullRequest"})),
+        ],
+        reviews: vec![],
+    };
+    let grouped = groups(&data);
+    assert_eq!(grouped.len(), 3);
+    let (key, items) = grouped.last_key_value().unwrap();
+    assert_eq!(*key, (true, OTHER_ISSUES));
+    assert_eq!(items.len(), 2);
+}
+
+pub fn groups(data: &Overview) -> BTreeMap<(bool, &str), Vec<&Arc<V>>> {
+    let viewer = text(&data.viewer, "login");
+    let mut map = BTreeMap::new();
+    for item in &data.assigned {
+        let other = !pr(item) && !assigned_to(item, viewer);
+        let name = if other { OTHER_ISSUES } else { repo(item) };
+        map.entry((other, name)).or_insert_with(Vec::new).push(item)
+    }
+    map
+}
+pub fn links<'a>(items: &[&'a Arc<V>]) -> (HashMap<&'a str, Vec<&'a Arc<V>>>, HashSet<&'a str>) {
+    let mut children = HashMap::<&str, Vec<&Arc<V>>>::new();
+    let mut nested = HashSet::new();
+
+    let issues: HashMap<_, _> = items
+        .iter()
+        .filter(|v| !pr(v))
+        .map(|v| ((repo(v), number(v)), text(v, "id")))
+        .collect();
+    let ids: HashSet<_> = issues.values().copied().collect();
+    for &pull in items.iter().filter(|v| pr(v)) {
+        let refs = nodes(&pull["closingIssuesReferences"]["nodes"]);
+        let mut parents: HashSet<_> = refs
+            .iter()
+            .map(|r| text(r, "id"))
+            .filter(|id| ids.contains(id))
+            .collect();
+        if refs.is_empty() {
+            for line in text(pull, "body").lines() {
+                if let Some(n) = line
+                    .trim()
+                    .to_ascii_lowercase()
+                    .strip_prefix("closes #")
+                    .and_then(|n| n.parse::<u64>().ok())
+                    && let Some(id) = issues.get(&(repo(pull), n))
+                {
+                    parents.insert(*id);
+                }
+            }
+        }
+        for id in parents {
+            children.entry(id).or_default().push(pull);
+            nested.insert(text(pull, "id"));
+        }
+    }
+
+    (children, nested)
+}
+
+#[derive(Default)]
+pub struct PendingPulls(Vec<(std::time::Instant, V)>);
+impl PendingPulls {
+    pub fn insert(
+        &mut self,
+        data: &mut Overview,
+        created: &V,
+        repo_name: &str,
+        body: &str,
+        reviewers: &[String],
+    ) {
+        let pull = json!({
+            "__typename":"PullRequest", "id":created["node_id"], "number":created["number"],
+            "title":created["title"], "url":created["html_url"], "body":body,
+            "repository":{"nameWithOwner":repo_name}, "headRefOid":created["head"]["sha"],
+            "isDraft":created["draft"], "author":data.viewer, "assignees":{"nodes":[data.viewer]},
+            "reviewRequests":{"nodes":reviewers.iter().map(|login| json!({"requestedReviewer":{"login":login}})).collect::<Vec<_>>()}
+        });
+        if !data.assigned.iter().any(|p| p["id"] == pull["id"]) {
+            data.assigned.insert(0, Arc::new(pull.clone()));
+            self.0.push((std::time::Instant::now(), pull));
+        }
+    }
+    pub fn reconcile(&mut self, data: &mut Overview) {
+        self.0.retain(|(at, pull)| {
+            if at.elapsed().as_secs() >= 120 || data.assigned.iter().any(|p| p["id"] == pull["id"])
+            {
+                return false;
+            }
+            data.assigned.insert(0, Arc::new(pull.clone()));
+            true
+        });
+    }
+}
+pub fn dependency(item: &V) -> bool {
+    pr(item)
+        && matches!(
+            text(&item["author"], "login"),
+            "dependabot" | "renovate" | "dependabot[bot]" | "renovate[bot]"
+        )
+}
+pub fn pull_files(api: &Backend, item: &V) -> Result<Vec<V>> {
+    let mut files = vec![];
+    for page in 1..=30 {
+        let result = api.json(
+            &format!(
+                "/repos/{}/pulls/{}/files?per_page=100&page={page}",
+                repo(item),
+                number(item)
+            ),
+            None,
+        )?;
+        let batch = nodes(&result);
+        files.extend(batch.iter().cloned());
+        if batch.len() < 100 {
+            break;
+        }
+    }
+    Ok(files)
+}
+
+#[test]
+fn created_pull_survives_search_lag_and_is_replaced_once() {
+    let issue = Arc::new(json!({"id":"I","number":42,"repository":{"nameWithOwner":"org/repo"}}));
+    let linked = |issue: &Arc<V>, pull: &Arc<V>| links(&[issue, pull]).1.contains("P");
+    let mut pending = PendingPulls::default();
+    let mut data = Overview::default();
+    pending.insert(
+        &mut data,
+        &json!({"node_id":"P","number":91}),
+        "org/repo",
+        "Details\n\nCloses #42",
+        &[],
+    );
+    assert!(linked(&issue, &data.assigned[0]));
+    data.assigned.clear();
+    pending.reconcile(&mut data);
+    assert!(linked(&issue, &data.assigned[0]));
+    Arc::make_mut(&mut data.assigned[0])["title"] = json!("Updated");
+    pending.reconcile(&mut data);
+    assert_eq!(data.assigned.len(), 1);
+    assert_eq!(data.assigned[0]["title"], "Updated");
+    Arc::make_mut(&mut data.assigned[0])["body"] = json!("Closes #420");
+    assert!(!linked(&issue, &data.assigned[0]));
+    Arc::make_mut(&mut data.assigned[0])["closingIssuesReferences"] = json!({"nodes":[{"id":"I"}]});
+    assert!(linked(&issue, &data.assigned[0]));
+    data.assigned.clear();
+    pending.reconcile(&mut data);
+    assert!(data.assigned.is_empty());
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+    fn row(id: &str) -> V {
+        json!({"id":id,"__typename":"Issue","updatedAt":"t1","repository":{"nameWithOwner":"org/repo"}})
+    }
+    fn full(id: &str) -> V {
+        let mut v = row(id);
+        restore_fields(
+            &mut v,
+            &json!({"number":1,"title":"Title","url":"https://github.com"}),
+        );
+        v
+    }
+
+    #[test]
+    fn refresh_reuses_unchanged_rows_and_fetches_only_missing_fields() {
+        let previous = Overview {
+            viewer: V::Null,
+            assigned: vec![
+                Arc::new(full("A")),
+                Arc::new(full("B")),
+                Arc::new(full("C")),
+            ],
+            reviews: vec![],
+        };
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let fresh=overview_with(&|req|{
+            let vars=&req["variables"];
+            if vars["ids"].is_array() {
+                assert_eq!(vars["ids"],json!(["B","D"]));
+                calls.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                return Ok(json!({"data":{"nodes":[full("B"),full("D")]}}));
+            }
+            let mut rows=vec![];
+            if text(vars,"q").contains("assignee:") {
+                if vars["cursor"].is_null() {
+                    let mut b=row("B"); b["updatedAt"]=json!("t2");
+                    return Ok(json!({"data":{"search":{"nodes":[row("A"),b],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}}));
+                }
+                assert_eq!(vars["cursor"],"next");
+                rows.push(row("D"));
+            }
+            Ok(json!({"data":{"search":{"nodes":rows}}}))
+        },Some(&previous)).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(Arc::ptr_eq(&previous.assigned[0], &fresh.assigned[0]));
+        assert_eq!(fresh.assigned.len(), 3);
+        assert_eq!(fresh.assigned[1]["updatedAt"], "t2");
+        assert_eq!(fresh.assigned[2]["id"], "D");
+        assert_eq!(fresh.assigned[2]["title"], "Title");
+    }
+
+    #[test]
+    fn live_fields_override_cached_status_without_a_new_commit() {
+        let mut old = full("A");
+        old["commits"] = json!({"state":"PENDING"});
+        let mut new = row("A");
+        new["commits"] = json!({"state":"SUCCESS"});
+        assert!(same_version(&old, &new));
+        restore_fields(&mut new, &old);
+        assert_eq!(new["commits"]["state"], "SUCCESS");
+        new["headRefOid"] = json!("other");
+        assert!(!same_version(&old, &new));
+    }
+
+    #[test]
+    fn cached_preview_requires_access_to_every_item_and_the_same_viewer() {
+        let data = Overview {
+            viewer: json!({"login":"me"}),
+            assigned: vec![Arc::new(full("A"))],
+            reviews: vec![],
+        };
+        let valid = |user: &str, rows: V| {
+            data.validate_with(|_| Ok(json!({"data":{"viewer":{"login":user},"nodes":rows}})))
+        };
+        assert!(valid("me", json!([row("A")])));
+        assert!(!valid("other", json!([row("A")])));
+        assert!(!valid("me", json!([null])));
+        assert!(!valid("me", json!([])));
+        assert!(!valid("me", json!([row("B")])));
+        assert!(!data.validate_with(|_| Err("offline")));
+    }
+}

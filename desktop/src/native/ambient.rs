@@ -1,0 +1,175 @@
+use super::*;
+use gpui::{canvas, fill, point, rgba};
+
+// A stable tile avoids generating noise or allocating a viewport-sized bitmap per frame.
+fn grain(review: bool) -> Arc<gpui::RenderImage> {
+    use std::sync::OnceLock;
+    static TILES: [OnceLock<Arc<gpui::RenderImage>>; 2] = [OnceLock::new(), OnceLock::new()];
+    TILES[review as usize]
+        .get_or_init(|| {
+            let mut seed = 0x9e3779b9u32;
+            let pixels = image::RgbaImage::from_fn(160, 160, |_, _| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let v = if review {
+                    11 + ((seed >> 31) as u8)
+                } else {
+                    11 + ((seed >> 30) as u8)
+                };
+                image::Rgba([v, v, v, 255])
+            });
+            Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
+        })
+        .clone()
+}
+pub(super) fn scene(review: bool, accent: settings::Accent) -> impl IntoElement {
+    let noise = grain(review);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w < 1. || h < 1. {
+                return;
+            }
+            for y in 0..(h / 160.).ceil() as usize {
+                for x in 0..(w / 160.).ceil() as usize {
+                    let tile = Bounds::new(
+                        bounds.origin + point(px(160. * x as f32), px(160. * y as f32)),
+                        size(px(160.), px(160.)),
+                    );
+                    let _ = window.paint_image(
+                        bounds.intersect(&tile),
+                        tile,
+                        Default::default(),
+                        noise.clone(),
+                        0,
+                        false,
+                    );
+                }
+            }
+            let center = bounds.origin + point(px(w / 2.), px(h / 2.));
+            if review {
+                let r = (w * 0.7).min(600.);
+                for step in 1..=6 {
+                    let t = step as f32 / 10.;
+                    let a = r * t;
+                    let b = 290. * t;
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                bounds.origin + point(px(w / 2. - a), px(0.12 * h + 130. - b)),
+                                size(px(2. * a), px(2. * b)),
+                            ),
+                            rgba((accent.light << 8) | 0x01),
+                        )
+                        .corner_radii(px(b.min(a))),
+                    );
+                }
+            }
+            let nx = (w / 44.).ceil() as i32;
+            let ny = (h / 44.).ceil() as i32;
+            for j in -ny..=ny {
+                let dy = j as f32 * 22.;
+                for i in -nx..=nx {
+                    let dx = i as f32 * 22.;
+                    let distance = (dx / w).hypot(dy / h + 0.2) * std::f32::consts::SQRT_2;
+                    let fade = if review {
+                        ((distance - 0.16) / 0.32).min((0.78 - distance) / 0.30)
+                    } else {
+                        (0.76 - distance) / 0.66
+                    };
+                    let alpha = (if review {
+                        4. + fade.clamp(0., 1.) * 12.
+                    } else {
+                        7. + fade.clamp(0., 1.) * 19.
+                    }) as u32;
+                    if alpha > 0 {
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    center + point(px(dx - 1.), px(dy - 1.)),
+                                    size(px(2.), px(2.)),
+                                ),
+                                rgba(0x6b6b6b00 | alpha),
+                            )
+                            .corner_radii(px(1.)),
+                        );
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .bottom_0()
+    .left_0()
+    .right_0()
+}
+
+// Draw behind the row contents. Sampling in paint also tracks scrolling under a stationary mouse.
+#[derive(Default, Clone)]
+pub(super) struct Hover(
+    std::rc::Rc<std::cell::RefCell<Option<(gpui::Point<gpui::Pixels>, std::time::Instant)>>>,
+);
+
+impl Hover {
+    pub(super) fn spot(
+        &self,
+        selected: bool,
+        accent: settings::Accent,
+    ) -> impl IntoElement + use<> {
+        let last = self.0.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let mouse = window.mouse_position();
+                if !bounds.contains(&mouse) {
+                    return;
+                }
+                let mut last = last.borrow_mut();
+                if last.as_ref().is_none_or(|(p, _)| *p != bounds.origin) {
+                    *last = Some((bounds.origin, std::time::Instant::now()))
+                }
+                let t = if cx.reduce_motion() {
+                    1.
+                } else {
+                    (last.as_ref().unwrap().1.elapsed().as_secs_f32() * 1000.
+                        / motion::HOVER_MS as f32)
+                        .min(1.)
+                };
+                if t < 1. {
+                    window.request_animation_frame()
+                }
+                let opacity = if selected { 0.04 } else { 0.08 };
+                window.paint_quad(fill(
+                    bounds,
+                    rgba((accent.base << 8) | (255. * opacity * t) as u32),
+                ));
+                if cx.reduce_motion() {
+                    return;
+                }
+                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                    for step in 1..=(10. * t) as usize {
+                        let t = step as f32 / 10.;
+                        let x = 120. * t;
+                        let y = 56. * t;
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    mouse - point(px(x), px(y)),
+                                    size(px(2. * x), px(2. * y)),
+                                ),
+                                rgba((accent.light << 8) | 0x01),
+                            )
+                            .corner_radii(px(y)),
+                        );
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}

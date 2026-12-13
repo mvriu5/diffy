@@ -30,48 +30,57 @@ if (!$MakeAppx) { throw 'Install Windows SDK or supply -MakeAppx.' }
 $target = Join-Path $PSScriptRoot '../target/msix'
 $kind = if ($Store) { 'Store' } else { 'Preview' }
 $output = Join-Path $target "Gitboard-$kind-$Version-x64.msix"
-$work = New-Item -ItemType Directory -Path (Join-Path $target ([guid]::NewGuid().ToString()))
-$stage = New-Item -ItemType Directory -Path (Join-Path $work.FullName 'package')
-$tools = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'tools')
-Copy-Item -LiteralPath $Executable -Destination "$stage/gitboard.exe"
-$ui = Join-Path (Split-Path -Parent (Resolve-Path $Executable)) 'ui'
-if (!(Test-Path -LiteralPath "$ui/index.html")) { throw 'Run npm run build before packaging.' }
-Copy-Item -LiteralPath $ui -Destination "$stage/ui" -Recurse -Force
-Copy-Item -LiteralPath "$PSScriptRoot/Assets" -Destination $stage.FullName -Recurse
+$target = (Resolve-Path -LiteralPath $target).Path
+$workName = [guid]::NewGuid().ToString()
+$work = New-Item -ItemType Directory -Path (Join-Path $target $workName) -ErrorAction Stop
+try {
+    $stage = New-Item -ItemType Directory -Path (Join-Path $work.FullName 'package')
+    $tools = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'tools')
+    Copy-Item -LiteralPath $Executable -Destination "$stage/gitboard.exe"
+    Copy-Item -LiteralPath "$PSScriptRoot/../src/native/Geist-LICENSE", "$PSScriptRoot/../src/native/GeistMono-LICENSE" -Destination $stage.FullName
+    Copy-Item -LiteralPath "$PSScriptRoot/Assets" -Destination $stage.FullName -Recurse
 
-# Pin the official binary together with its license and verify it before extraction.
-$archive = Join-Path $target 'gh_2.107.0_windows_amd64.zip'
-if (!(Test-Path -LiteralPath $archive)) {
-    Invoke-WebRequest 'https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.zip' -OutFile $archive
-}
-if ((Get-FileHash $archive).Hash -ne 'c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135') {
-    throw "Invalid GitHub CLI archive. Remove $archive and retry."
-}
-Expand-Archive -LiteralPath $archive -DestinationPath "$work/gh"
-Copy-Item -LiteralPath "$work/gh/bin/gh.exe", "$work/gh/LICENSE" -Destination $tools.FullName
+    # Pin the official binary together with its license and verify it before extraction.
+    $archive = Join-Path $target 'gh_2.107.0_windows_amd64.zip'
+    if (!(Test-Path -LiteralPath $archive)) {
+        Invoke-WebRequest 'https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.zip' -OutFile $archive
+    }
+    if ((Get-FileHash $archive).Hash -ne 'c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135') {
+        throw "Invalid GitHub CLI archive. Remove $archive and retry."
+    }
+    Expand-Archive -LiteralPath $archive -DestinationPath "$work/gh"
+    Copy-Item -LiteralPath "$work/gh/bin/gh.exe", "$work/gh/LICENSE" -Destination $tools.FullName
 
-& tar.exe -a -cf "$target/Gitboard-Windows.zip" -C $stage.FullName gitboard.exe ui tools
-if ($LASTEXITCODE) { throw 'Portable packaging failed.' }
+    & tar.exe -a -cf "$target/Gitboard-Windows.zip" -C $stage.FullName gitboard.exe Geist-LICENSE GeistMono-LICENSE tools
+    if ($LASTEXITCODE) { throw 'Portable packaging failed.' }
 
-[xml]$manifest = Get-Content -LiteralPath "$PSScriptRoot/AppxManifest.xml" -Raw
-$package = $manifest.Package
-$package.Identity.Version = $Version
-if ($Store) {
-    $package.Identity.Name = $StoreName
-    $package.Identity.Publisher = $Publisher
-    $package.Properties.PublisherDisplayName = $PublisherDisplayName
-    $package.Properties.DisplayName = $DisplayName
-    $package.Applications.Application.VisualElements.DisplayName = $DisplayName
-}
-$manifest.Save("$stage/AppxManifest.xml")
-& $MakeAppx pack /o /d $stage.FullName /p $output
-if ($LASTEXITCODE) { throw 'MakeAppx pack failed.' }
-& $MakeAppx unpack /o /p $output /d "$work/verified"
-if ($LASTEXITCODE) { throw 'MakeAppx unpack failed.' }
-foreach ($file in Get-ChildItem -LiteralPath $stage.FullName -File -Recurse) {
-    $relative = [IO.Path]::GetRelativePath($stage.FullName, $file.FullName)
-    if ((Get-FileHash $file.FullName).Hash -ne (Get-FileHash "$work/verified/$relative").Hash) {
-        throw "Package verification failed for $relative"
+    [xml]$manifest = Get-Content -LiteralPath "$PSScriptRoot/AppxManifest.xml" -Raw
+    $package = $manifest.Package
+    $package.Identity.Version = $Version
+    if ($Store) {
+        $package.Identity.Name = $StoreName
+        $package.Identity.Publisher = $Publisher
+        $package.Properties.PublisherDisplayName = $PublisherDisplayName
+        $package.Properties.DisplayName = $DisplayName
+        $package.Applications.Application.VisualElements.DisplayName = $DisplayName
+    }
+    $manifest.Save("$stage/AppxManifest.xml")
+    & $MakeAppx pack /o /d $stage.FullName /p $output
+    if ($LASTEXITCODE) { throw 'MakeAppx pack failed.' }
+    & $MakeAppx unpack /o /p $output /d "$work/verified"
+    if ($LASTEXITCODE) { throw 'MakeAppx unpack failed.' }
+    foreach ($file in Get-ChildItem -LiteralPath $stage.FullName -File -Recurse) {
+        $relative = [IO.Path]::GetRelativePath($stage.FullName, $file.FullName)
+        if ((Get-FileHash $file.FullName).Hash -ne (Get-FileHash "$work/verified/$relative").Hash) {
+            throw "Package verification failed for $relative"
+        }
+    }
+} finally {
+    # Only remove the temporary directory created by this invocation.
+    $resolved = (Resolve-Path -LiteralPath $work.FullName).Path
+    if ($resolved -eq (Join-Path $target $workName) -and
+        !((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }
 Write-Host "Verified unsigned package: $output"

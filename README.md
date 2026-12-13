@@ -4,9 +4,9 @@ A lean dashboard for your work on GitHub: assigned issues and pull requests, rev
 
 ## Features
 
-**Todos** (`/github`)
+**Todos**
 - Assigned issues and PRs, grouped by repository; PRs appear under the issue they close
-- A separate "review requested" section; Dependabot PRs are grouped as "Dependency Updates"
+- A separate "review requested" section and optional grouping for Dependabot and Renovate
 - Live status via GitHub polling: CI, merge conflicts, reviews and comments
 - Details right in the row: description, comments, changes (diff with syntax highlighting), pipeline with job logs
 - Actions: merge, close and reopen (with undo), reviews, comments
@@ -15,43 +15,123 @@ A lean dashboard for your work on GitHub: assigned issues and pull requests, rev
 - After a push: a prompt with a dialog to open the pull request
 - Notifications, rate-limit display, keyboard shortcuts
 
-**Actions** (`/actions`)
+**Actions**
 - Your latest workflow runs across all repositories
 
-The interface is in German.
+**Review**
+- Find pull requests assigned to you for review, inspect files and comment on selected lines
+- Review progress is stored per account and pull request. Changed files become unchecked when reopened.
+
+The interface is in English. Drafts are held in memory.
+
+## Dashboard and notification preferences
+
+In **Settings → Dashboard**, drag to reorder reviews, assigned work and other
+issues. Recent pushes are always pinned above the list. Only the three sortable sections can be hidden. Exclude an owner or individual repository from the dashboard,
+hide drafts, group or hide dependency updates and move blocked issues to the bottom.
+Sorting applies within each group. Priority uses the first GitHub project's
+single-select `Priority` field (P0–P4 or common English priority names).
+Items without a recognized priority follow the ranked items.
+
+In **Settings → Notifications**, choose **Show** and **Sound** independently.
+Show controls the Notifications page and the unread badge in the sidebar. Sounds start disabled. Gitboard checks
+the latest 50 unread GitHub threads and compares successive dashboard refreshes
+for failed checks, approvals, change requests and merge readiness on your own
+assigned PRs. These local events last for the current session. The first sync
+establishes a baseline without playing a sound. Marking all as read affects only
+visible entries. Preferences are stored locally in `Gitboard/preferences.json`
+under the OS configuration directory and apply across accounts.
+
+## Images
+
+Gitboard previews Markdown images and HTML image tags in issue and PR descriptions,
+history and review comments. Relative paths use the PR head commit or the issue
+repository's default branch. The GitHub Contents API is used for repository
+files. Some private attachments require a browser session and may not load.
+
+Under **Settings → Appearance**, GitHub image loading defaults to on. External
+images require a click unless enabled. Loading them exposes your IP address to
+the host. Only HTTPS images on public hosts are supported. Gitboard checks
+redirects and never forwards GitHub credentials to a redirected host.
+Supported formats are PNG, JPEG, WebP and GIF, up to 10 MiB and 16 megapixels
+with a maximum side of 8192 pixels. GIF animation is optional. Large animations
+fall back to a still frame.
+
+Click a preview to zoom with the wheel, pan by dragging, navigate within the
+description or comment with the arrow keys, copy, save or open the image in a
+browser. Escape closes the viewer. Up to three images load at once. The preview
+cache has a 64 MiB budget in addition to the active viewer and decoding buffers.
+Eligible unauthenticated responses are cached in a separate unencrypted
+`images.sqlite3` database for up to 24 hours with a 150 MiB content budget.
+Expired entries are removed on cache access. **Clear cache** removes previews
+and cached image downloads. Authenticated downloads stay in memory.
+
+## Optional AI features
+
+Select ChatGPT (Codex CLI) or Claude (Claude Code) in the settings drawer.
+Install the corresponding CLI and sign in with your subscription. If you are
+already signed in, choose **Check and enable** under **Settings → AI**. Gitboard stores only
+the provider choice and the selected model per provider in the OS credential store.
+Choose the CLI default or a visible model from the local Codex catalog or a specific version reported by Claude Code. Legacy credentials under
+Gitboard.AI / providers remain unused and can be removed manually.
+
+- **Generate description** uses the title and current notes for an issue, or the
+  title and filtered comparison patches for a PR. The result replaces the
+  editable description. Creating the issue or PR remains a separate action.
+- **Show summary** opens a right-hand drawer in PR details and Review.
+  It uses the title, filtered
+  description, linked issue numbers, change statistics, CI status and filtered
+  diff excerpts. Select a suggested file to open its diff. Summaries can be
+  reused for 24 hours from the local unencrypted GitHub cache per credential,
+  repository, PR and head commit. Use the refresh icon to regenerate.
+- **Analyze failure** opens a right-hand drawer. In Actions it uses an excerpt from the selected failed job.
+  Gitboard looks among the workflow's 50 latest successes for an earlier run
+  on the same branch and event, falling back to the last commit when possible.
+  The PR pipeline view uses up to three failed job logs across up to five
+  failing GitHub Actions runs and the PR comparison. Analyses are advisory
+  and do not modify code or restart jobs.
+
+The usage ring above Settings has two arcs that grow from the bottom. Its left arc shows
+5-hour usage and its right arc shows weekly usage. Hover for percentages or
+click to open **Settings → AI** with local reset times. Gitboard checks the
+active provider on startup and every five minutes while connected. Refreshing
+limits queries the signed-in CLI without sending a model prompt. Older CLIs
+or unsupported plans may omit these values.
+
+These actions send context via stdin to the selected CLI. Patch excerpts are
+limited to 6,000 characters per file and 24,000 total. Log excerpts are limited
+to 6,500 characters per job. Filters can miss secrets. Check your inputs first.
+The CLI contacts its provider using your account. Plan limits and any
+additional usage billing enabled on your account apply.
 
 ## Desktop for macOS and Windows
 
-Gitboard runs only in the [GPUI](https://github.com/zed-industries/gpui)
-desktop window. Wry embeds WebView2 on Windows and WKWebView
-on macOS. Vite builds static React assets. Rust serves them directly to the webview and handles GitHub API calls over IPC. The app needs no listening port or Node runtime.
+Gitboard uses Rust and [GPUI](https://github.com/zed-industries/gpui) for the entire desktop interface. The binary embeds Geist and Geist Mono. Include both font licenses from `desktop/src/native` when redistributing it.
 
 Windows [MSIX packages](desktop/windows/README.md) include GitHub CLI and a
 Start menu entry. The **Desktop** workflow produces unsigned development
 artifacts. A Store submission requires Partner Center identity values and
 Microsoft certification before users can install the Store-signed package.
 
-For Windows, extract the portable Gitboard-Windows.zip with its ui and
-tools folders intact and run gitboard.exe. For macOS and local source builds,
+For Windows, extract the portable Gitboard-Windows.zip with its tools folder and
+licenses intact and run gitboard.exe. For macOS and local source builds,
 install [GitHub CLI](https://cli.github.com/) separately. Launch Gitboard and select
 **Mit GitHub anmelden** if prompted. Enter the displayed code at
 [github.com/login/device](https://github.com/login/device). Gitboard uses
 the CLI's active github.com account at startup. To switch accounts, use
-`gh auth switch` and restart Gitboard. No web OAuth app, web sessions or
-personal token in a project .env file are needed. Rust keeps the token outside the UI. The local Gitboard cache directory contains github.sqlite3 with unencrypted GitHub responses, potentially including private content. Entries are scoped by credential and revalidated using ETags. The body budget is 64 MiB with a 2 MiB limit per entry.
+`gh auth switch` and restart Gitboard. **Abmelden** in the profile disconnects Gitboard and removes its dashboard snapshot. Gitboard stays disconnected across restarts until you reconnect. The shared GitHub CLI login and the separate REST and avatar caches are retained. No web OAuth app, web sessions or
+personal token in a project .env file are needed. Rust keeps the token outside the UI. The local Gitboard cache directory contains github.sqlite3 with unencrypted GitHub responses, potentially including private content. Entries are scoped by credential. REST responses are revalidated using ETags. Gitboard can reuse a dashboard snapshot for up to one hour. Before showing a preview, it checks the viewer and every cached item with GitHub while the current searches run. Avatar images are reused for up to 24 hours. These reuse limits do not erase stored data. Cache cleanup removes entries older than seven days on startup. The body budget is 64 MiB with a 2 MiB limit per entry.
 
-To build locally, install Node.js 24, stable Rust and the native build tools (Xcode on
-macOS or Visual Studio's Desktop development with C++ workload and Windows SDK
-on Windows), then run:
+## Build from source
+
+Install stable Rust and the native build tools (Xcode on macOS or Visual Studio's Desktop development with C++ workload and Windows SDK on Windows). From the repository root run
 
 ```sh
-npm ci
-npm run build
-npm test
-cargo test --manifest-path desktop/Cargo.toml --locked
-npm start
+cargo test --manifest-path desktop/Cargo.toml --release --locked
+cargo run --manifest-path desktop/Cargo.toml --release --locked
 ```
 
-## Stack
+The Windows executable is `desktop/target/release/gitboard.exe`. Gitboard is native only; there is no web interface.
 
-Rust · Vite · React 19 · [Base UI](https://base-ui.com) · CSS Modules · [Shiki](https://shiki.style). GitHub is accessed via GraphQL and REST. REST requests for unchanged data are answered via ETag and cost no rate limit.
+
+Set `GITBOARD_TIMINGS=1` when running from a terminal to log authentication, validated preview (when available), and overview fetch durations to stderr. These durations exclude rendering. On Windows use a debug build for console output.

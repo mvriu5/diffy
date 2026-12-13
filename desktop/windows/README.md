@@ -17,10 +17,8 @@ To reproduce the build in PowerShell 7 with Rust stable, MSVC and the Windows
 SDK installed, run from the repository root:
 
 ```powershell
-npm ci
-npm run build
-npm test
 cd desktop
+cargo test --release --locked
 cargo build --release --locked
 ./windows/package.ps1
 ```
@@ -53,8 +51,7 @@ replace the Windows App Certification Kit or a launch test.
    Microsoft signs the package after certification. Nothing is published by CI.
 5. Explain the restricted `runFullTrust` capability to reviewers. Gitboard
    is a native Win32 GPUI desktop app that runs its packaged GitHub CLI
-   helper for browser sign-in and credential storage. It displays the shared
-   dashboard in WebView2 using a bundled, loopback-only Node process. Include
+   helper for browser sign-in and credential storage. GPUI renders the dashboard locally. Include
    sign-in instructions, a privacy policy, screenshots and the German listing.
    Use a private audience for an initial test if desired.
 

@@ -50,6 +50,37 @@ fn device_code(line: &str) -> Option<&str> {
     valid.then_some(code)
 }
 
+// A Gitboard logout must not revoke the shared gh login used by other tools.
+fn session_path() -> Result<std::path::PathBuf> {
+    Ok(dirs::config_dir()
+        .ok_or("Configuration folder is missing.")?
+        .join("Gitboard")
+        .join("session"))
+}
+
+pub fn signed_out() -> bool {
+    session_path().is_ok_and(|path| match std::fs::read(path) {
+        Ok(value) => value != b"connected",
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    })
+}
+
+pub fn set_signed_out(disconnected: bool) -> Result<()> {
+    let path = session_path()?;
+    std::fs::create_dir_all(path.parent().unwrap())
+        .and_then(|_| {
+            std::fs::write(
+                path,
+                if disconnected {
+                    "disconnected"
+                } else {
+                    "connected"
+                },
+            )
+        })
+        .map_err(|_| "Could not save the sign-in state.")
+}
+
 pub fn login(codes: async_channel::Sender<String>) -> Result<()> {
     let mut child = cli()
         .args([
@@ -64,7 +95,7 @@ pub fn login(codes: async_channel::Sender<String>) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| "GitHub CLI konnte nicht gestartet werden.")?;
+        .map_err(|_| "Could not start the GitHub CLI.")?;
     let stderr = child.stderr.take().expect("piped stderr");
     for line in BufReader::new(stderr)
         .lines()
@@ -77,7 +108,7 @@ pub fn login(codes: async_channel::Sender<String>) -> Result<()> {
     if child.wait().is_ok_and(|status| status.success()) {
         Ok(())
     } else {
-        Err("Anmeldung fehlgeschlagen oder Code abgelaufen. Bitte erneut versuchen.")
+        Err("Sign-in failed or the code expired. Please try again.")
     }
 }
 
@@ -85,11 +116,11 @@ pub fn token() -> Result<Option<String>> {
     let output = cli()
         .args(["auth", "token", "--hostname", "github.com"])
         .output()
-        .map_err(|_| "GitHub CLI fehlt. Bitte gh installieren.")?;
+        .map_err(|_| "GitHub CLI is missing. Please install gh.")?;
     if !output.status.success() {
         return Ok(None);
     }
-    let token = String::from_utf8(output.stdout).map_err(|_| "Ungültige GitHub-Anmeldung.")?;
+    let token = String::from_utf8(output.stdout).map_err(|_| "Invalid GitHub sign-in.")?;
     Ok(Some(token.trim().to_owned()))
 }
 #[cfg(test)]

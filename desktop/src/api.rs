@@ -1,27 +1,24 @@
+#[path="native/media_fetch.rs"]
+pub mod media_fetch;
 use crate::cache::Cache;
 use reqwest::{Method, Url, blocking::Client};
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
-#[derive(Deserialize)]
-pub struct Call {
-    pub id: u32,
+struct Call {
     method: String,
     path: String,
     body: Option<String>,
 }
 
-#[derive(Serialize)]
 struct Reply {
     status: u16,
-    headers: BTreeMap<String, String>,
     body: String,
 }
 
 pub struct Backend {
     token: String,
     client: Client,
-    cache: Option<Cache>,
+    pub(crate) cache: Option<Cache>,
 }
 
 fn endpoint(path: &str) -> Result<Url, &'static str> {
@@ -30,27 +27,94 @@ fn endpoint(path: &str) -> Result<Url, &'static str> {
         || path.contains(['\\', '#'])
         || path.split('/').any(|p| p == "..")
     {
-        return Err("Ungültiger GitHub-Pfad.");
+        return Err("Invalid GitHub path.");
     }
     let url =
-        Url::parse(&format!("https://api.github.com{path}")).map_err(|_| "Ungültige Adresse.")?;
+        Url::parse(&format!("https://api.github.com{path}")).map_err(|_| "Invalid address.")?;
     match url.path().split('/').nth(1) {
         Some(
             "graphql" | "user" | "repos" | "notifications" | "search" | "users" | "orgs" | "issues"
             | "organizations" | "events",
         ) => Ok(url),
-        _ => Err("Unbekannter GitHub-Endpunkt."),
+        _ => Err("Unknown GitHub endpoint."),
     }
 }
 
 impl Backend {
+    pub fn mark_read(&self, thread: Option<&str>) -> Result<(), &'static str> {
+        let (method, path, body) = match thread {
+            Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
+                ("PATCH", format!("/notifications/threads/{id}"), None)
+            }
+            Some(_) => return Err("Invalid notification."),
+            None => (
+                "PUT",
+                "/notifications".into(),
+                Some(
+                    serde_json::json!({
+                        "read": true, "last_read_at": jiff::Timestamp::now().to_string()
+                    })
+                    .to_string(),
+                ),
+            ),
+        };
+        let reply = self.request(Call {
+            method: method.into(),
+            path,
+            body,
+        })?;
+        if (200..300).contains(&reply.status) {
+            Ok(())
+        } else {
+            Err("Could not mark notifications as read.")
+        }
+    }
+
+    pub fn job_log(&self, repo: &str, job: u64) -> Result<String, &'static str> {
+        let reply = self.request(Call {
+            method: "GET".into(),
+            path: format!("/repos/{repo}/actions/jobs/{job}/logs"),
+            body: None,
+        })?;
+        if reply.status == 200 {
+            Ok(reply.body)
+        } else {
+            Err("Log not available.")
+        }
+    }
+
+    pub fn json(
+        &self,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, &'static str> {
+        let response = self.request(Call {
+            method: if body.is_some() { "POST" } else { "GET" }.into(),
+            path: path.into(),
+            body: body.map(|v| v.to_string()),
+        })?;
+        if !(200..300).contains(&response.status) {
+            return Err("GitHub rejected the request.");
+        }
+        if response.body.trim().is_empty()
+            && (path.ends_with("/rerun") || path.ends_with("/cancel"))
+        {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_str(&response.body).map_err(|_| "Invalid GitHub response.")
+    }
+
+    pub fn uses_token(&self, token: &str) -> bool {
+        self.token == token
+    }
+
     pub fn new(token: String) -> Result<Self, &'static str> {
         let client = Client::builder()
             .user_agent("Gitboard-Desktop")
             .https_only(true)
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|_| "GitHub-Client konnte nicht starten.")?;
+            .map_err(|_| "The GitHub client could not start.")?;
         Ok(Self {
             cache: Cache::open(&token),
             token,
@@ -58,7 +122,35 @@ impl Backend {
         })
     }
 
+    pub fn avatar(&self, url: &str) -> Option<Vec<u8>> {
+        if !url.starts_with("https://avatars.githubusercontent.com/") {
+            return None;
+        }
+        if let Some(bytes) = self.cache.as_ref().and_then(|db| db.recent(url, 86400)) {
+            return Some(bytes);
+        }
+        // Authentication is attached only by request(), never to avatar downloads.
+        let bytes = self
+            .client
+            .get(url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .bytes()
+            .ok()?;
+        if let Some(db) = &self.cache {
+            db.save(url, &bytes);
+        }
+        Some(bytes.to_vec())
+    }
+
     fn request(&self, call: Call) -> Result<Reply, &'static str> {
+        if call.path == "/gitboard/ai" && call.method == "POST" {
+            let body = crate::ai::handle(call.body.as_deref().unwrap_or_default())?;
+            return Ok(Reply { status: 200, body });
+        }
         let url = endpoint(&call.path)?;
         let method = match call.method.as_str() {
             "GET" => Method::GET,
@@ -66,7 +158,7 @@ impl Backend {
             "PUT" => Method::PUT,
             "DELETE" => Method::DELETE,
             "PATCH" => Method::PATCH,
-            _ => return Err("Ungültige Methode."),
+            _ => return Err("Invalid method."),
         };
         let cache = if method == Method::GET && !url.path().ends_with("/logs") {
             self.cache.as_ref()
@@ -85,16 +177,9 @@ impl Backend {
         if let Some(hit) = &cached {
             req = req.header("If-None-Match", &hit.etag);
         }
-        let response = req.send().map_err(|_| "Keine Verbindung zu GitHub.")?;
+        let response = req.send().map_err(|_| "No connection to GitHub.")?;
         let mut headers = BTreeMap::new();
-        for name in [
-            "x-ratelimit-remaining",
-            "x-ratelimit-reset",
-            "x-ratelimit-limit",
-            "x-oauth-scopes",
-            "x-poll-interval",
-            "etag",
-        ] {
+        for name in ["x-poll-interval", "etag"] {
             if let Some(v) = response.headers().get(name).and_then(|v| v.to_str().ok()) {
                 headers.insert(name.to_owned(), v.to_owned());
             }
@@ -109,12 +194,9 @@ impl Backend {
             return Ok(Reply {
                 status: 200,
                 body: hit.body,
-                headers,
             });
         }
-        let body = response
-            .text()
-            .map_err(|_| "GitHub-Antwort unvollständig.")?;
+        let body = response.text().map_err(|_| "Incomplete GitHub response.")?;
         if status == 200
             && let (Some(db), Some(tag)) = (cache, headers.get("etag"))
         {
@@ -125,38 +207,7 @@ impl Backend {
                 headers.get("x-poll-interval").map(String::as_str),
             );
         }
-        Ok(Reply {
-            status,
-            body,
-            headers,
-        })
-    }
-
-    // Keep blocking HTTP and SQLite away from the GPUI thread.
-    pub fn workers(self, results: async_channel::Sender<String>) -> async_channel::Sender<Call> {
-        let (tx, rx) = async_channel::unbounded::<Call>();
-        let backend = Arc::new(self);
-        for _ in 0..6 {
-            let rx = rx.clone();
-            let results = results.clone();
-            let backend = backend.clone();
-            std::thread::spawn(move || {
-                while let Ok(call) = rx.recv_blocking() {
-                    let id = call.id;
-                    let result = backend.request(call);
-                    let Ok(json) = serde_json::to_string(&result) else {
-                        continue;
-                    };
-                    if results
-                        .send_blocking(format!("window.gitboardReply?.({id},{json})"))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-        }
-        tx
+        Ok(Reply { status, body })
     }
 }
 

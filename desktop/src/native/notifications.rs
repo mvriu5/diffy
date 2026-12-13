@@ -1,0 +1,512 @@
+use super::*;
+#[test]
+fn filters_before_badge_and_only_alerts_on_changes() {
+    let mut b = Board::default();
+    let mut feed = json!([{"id":"1","updated_at":"a","reason":"team_mention"},{"id":"2","updated_at":"a","reason":"comment"}]);
+    b.preferences.muted.insert("mention".into());
+    b.update_unread(&feed);
+    assert_eq!(nodes(&b.notifications.items).len(), 1);
+    feed[0]["updated_at"] = json!("b");
+    b.update_unread(&feed);
+    assert!(b.bell_time.is_none());
+    b.preferences.muted.clear();
+    b.filter_notifications();
+    assert_eq!(nodes(&b.notifications.items).len(), 2);
+    b.update_unread(&feed);
+    assert!(b.bell_time.is_none());
+    feed[1]["updated_at"] = json!("b");
+    b.update_unread(&feed);
+    assert!(b.bell_time.is_some());
+}
+#[test]
+fn pr_changes_are_not_repeated() {
+    let mut b = Board::default();
+    let mut data = Overview {
+        viewer: json!({"login":"me"}),
+        assigned: vec![Arc::new(
+            json!({"id":"p","__typename":"PullRequest","author":{"login":"me"},"isDraft":false,"headRefOid":"a","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]},"reviewDecision":"REVIEW_REQUIRED"}),
+        )],
+        reviews: vec![],
+    };
+    b.observe_pulls(&data);
+    assert!(b.notifications.local.is_empty());
+    Arc::make_mut(&mut data.assigned[0])["reviewDecision"] = json!("APPROVED");
+    b.observe_pulls(&data);
+    assert_eq!(b.notifications.local.len(), 2);
+    b.notifications.local.clear();
+    b.observe_pulls(&data);
+    assert!(b.notifications.local.is_empty());
+    let p = Arc::make_mut(&mut data.assigned[0]);
+    p["reviewDecision"] = json!("CHANGES_REQUESTED");
+    p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] = json!("FAILURE");
+    b.observe_pulls(&data);
+    assert_eq!(b.notifications.local[0]["reason"], "changes");
+    assert_eq!(b.notifications.local[1]["reason"], "failed");
+}
+pub(super) const EVENTS: [(&str, &str); 9] = [
+    ("review_requested", "Review requested"),
+    ("failed", "My pipeline failed"),
+    ("approved", "Pull request approved"),
+    ("ready", "Ready to merge"),
+    ("changes", "Changes requested"),
+    ("comment", "New comment"),
+    ("mention", "Mentions"),
+    ("dependency", "Dependency updates"),
+    ("other", "Other GitHub notifications"),
+];
+
+fn sound() {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBeep(kind: u32) -> i32;
+        }
+        // Standard Windows notification sound, played asynchronously.
+        unsafe {
+            MessageBeep(0x40);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(|| {
+        let _ = std::process::Command::new("/usr/bin/afplay")
+            .arg("/System/Library/Sounds/Glass.aiff")
+            .status();
+    });
+}
+fn category(n: &V, data: &Overview) -> &'static str {
+    let s = &n["subject"];
+    let title = text(s, "title").to_ascii_lowercase();
+    match text(n, "reason") {
+        "mention" | "team_mention" => return "mention",
+        "review_requested" => return "review_requested",
+        _ => {}
+    }
+    if matches!(text(s, "type"), "CheckSuite" | "WorkflowRun") && title.contains("fail") {
+        return "failed";
+    }
+    if s["type"] == "PullRequest"
+        && (title.contains("dependabot")
+            || title.contains("renovate")
+            || data.assigned.iter().chain(&data.reviews).any(|p| {
+                dependency(p)
+                    && repo(p).eq_ignore_ascii_case(text(&n["repository"], "full_name"))
+                    && text(s, "url")
+                        .rsplit('/')
+                        .next()
+                        .and_then(|v| v.parse().ok())
+                        == Some(number(p))
+            }))
+    {
+        return "dependency";
+    }
+    if n["reason"] == "comment" || s["latest_comment_url"].is_string() {
+        return "comment";
+    }
+    "other"
+}
+fn failed(p: &V) -> bool {
+    matches!(
+        text(
+            &p["commits"]["nodes"][0]["commit"]["statusCheckRollup"],
+            "state"
+        ),
+        "FAILURE" | "ERROR"
+    )
+}
+fn transitions(old: &V, p: &V) -> Vec<&'static str> {
+    let mut events = Vec::new();
+    if failed(p) && (!failed(old) || old["headRefOid"] != p["headRefOid"]) {
+        events.push("failed");
+    }
+    if old["reviewDecision"] != p["reviewDecision"] {
+        match text(p, "reviewDecision") {
+            "APPROVED" => events.push("approved"),
+            "CHANGES_REQUESTED" => events.push("changes"),
+            _ => {}
+        }
+    }
+    if item_action::green(p) && !item_action::green(old) {
+        events.push("ready");
+    }
+    events
+}
+impl Board {
+    pub(super) fn reset_notifications(&mut self) {
+        self.notifications = Menu::default();
+        self.unread = None;
+        self.bell_time = None;
+        self.notification_request += 1;
+    }
+    fn alert(&mut self, keys: &[&str]) {
+        if keys.iter().any(|k| !self.preferences.muted.contains(*k)) {
+            self.bell_time = Some(std::time::Instant::now());
+        }
+        if keys.iter().any(|k| self.preferences.sounds.contains(*k)) {
+            sound();
+        }
+    }
+    pub(super) fn observe_pulls(&mut self, data: &Overview) {
+        let Some(old) = self.notifications.previous.replace(data.clone()) else {
+            return;
+        };
+        if old.viewer["login"] != data.viewer["login"] {
+            self.notifications = Menu {
+                previous: Some(data.clone()),
+                ..Default::default()
+            };
+            self.unread = None;
+            return;
+        }
+        let previous: HashMap<_, _> = old.assigned.iter().map(|p| (text(p, "id"), p)).collect();
+        let mut keys = vec![];
+        for p in data
+            .assigned
+            .iter()
+            .filter(|p| pr(p) && p["author"]["login"] == data.viewer["login"])
+        {
+            let Some(before) = previous.get(text(p, "id")) else {
+                continue;
+            };
+            for event in transitions(before, p) {
+                keys.push(event);
+                let id = format!("local:{}:{event}", text(p, "id"));
+                self.notifications.local.retain(|n| n["id"] != id);
+                self.notifications.local.insert(0,json!({"id":id,"updated_at":jiff::Timestamp::now().to_string(),"reason":event,"target":p["url"],"repository":{"full_name":repo(p)},"subject":{"type":"PullRequest","title":p["title"]}}));
+            }
+        }
+        self.notifications.local.truncate(50);
+        self.alert(&keys);
+        self.filter_notifications();
+    }
+    pub(super) fn update_unread(&mut self, items: &V) {
+        let mut current = HashMap::new();
+        let mut keys = vec![];
+        let mut remote = nodes(items).to_vec();
+        for n in &mut remote {
+            let key = category(n, &self.data);
+            n["category"] = json!(key);
+            let id = text(n, "id").to_owned();
+            let updated = text(n, "updated_at").to_owned();
+            if self
+                .unread
+                .as_ref()
+                .is_some_and(|old| old.get(&id) != Some(&updated))
+            {
+                keys.push(key);
+            }
+            current.insert(id, updated);
+        }
+        self.unread = Some(current);
+        self.notifications.remote = remote;
+        self.alert(&keys);
+        self.filter_notifications();
+    }
+    pub(super) fn filter_notifications(&mut self) {
+        let menu = &mut self.notifications;
+        let mut items: Vec<_> = menu
+            .local
+            .iter()
+            .chain(&menu.remote)
+            .filter(|n| {
+                let key = n["category"].as_str().unwrap_or_else(|| text(n, "reason"));
+                !self.preferences.muted.contains(key)
+            })
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| text(b, "updated_at").cmp(text(a, "updated_at")));
+        menu.items = V::Array(items);
+    }
+}
+#[derive(Default)]
+pub(super) struct Menu {
+    pub items: V,
+    remote: Vec<V>,
+    local: Vec<V>,
+    previous: Option<Overview>,
+
+    pub saving: bool,
+    pub error: Option<&'static str>,
+}
+
+fn reason(key: &str) -> &str {
+    match key {
+        "assign" => "Assigned",
+        "author" => "Your activity",
+        "comment" => "Comment",
+        "ci_activity" => "CI",
+        "invitation" => "Invitation",
+        "manual" => "Subscribed",
+        "member_feature_requested" => "Feature request",
+        "mention" => "Mentioned",
+        "review_requested" => "Review requested",
+        "security_alert" => "Security alert",
+        "security_advisory_credit" => "Security advisory",
+        "state_change" => "State changed",
+        "subscribed" => "Watching",
+        "team_mention" => "Team mentioned",
+        "approval_requested" => "Approval requested",
+        _ => EVENTS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(key, |(_, name)| *name),
+    }
+}
+pub(super) fn ago(raw: &str) -> String {
+    let Ok(then) = raw.parse::<jiff::Timestamp>() else {
+        return String::new();
+    };
+    let minutes = (jiff::Timestamp::now().as_second() - then.as_second() + 30) / 60;
+    let hours = (minutes + 30) / 60;
+    let days = (hours + 12) / 24;
+    match minutes {
+        ..=0 => "just now".into(),
+        1 => "a minute ago".into(),
+        2..=59 => format!("{minutes} minutes ago"),
+        _ if hours == 1 => "an hour ago".into(),
+        _ if hours < 24 => format!("{hours} hours ago"),
+        _ if days == 1 => "yesterday".into(),
+        _ => format!("{days} days ago"),
+    }
+}
+fn url(n: &V) -> String {
+    if text(n, "id").starts_with("local:") && text(n, "target").starts_with("https://github.com/") {
+        return text(n, "target").into();
+    }
+    let s = &n["subject"];
+    let repo = text(&n["repository"], "html_url");
+    let base = if repo.starts_with("https://github.com/") {
+        repo
+    } else {
+        "https://github.com/notifications"
+    };
+    let mut page = match text(s, "type") {
+        "Release" => format!("{base}/releases"),
+        "CheckSuite" | "WorkflowRun" => format!("{base}/actions"),
+        _ => text(s, "url")
+            .strip_prefix("https://api.github.com/repos/")
+            .map(|path| {
+                format!(
+                    "https://github.com/{}",
+                    path.replace("/pulls/", "/pull/")
+                        .replace("/commits/", "/commit/")
+                )
+            })
+            .unwrap_or_else(|| base.into()),
+    };
+    if let Some((_, comment)) = text(s, "latest_comment_url").rsplit_once("/issues/comments/")
+        && comment.parse::<u64>().is_ok()
+        && matches!(text(s, "type"), "PullRequest" | "Issue")
+    {
+        page.push_str(&format!("#issuecomment-{comment}"))
+    }
+    page
+}
+impl Board {
+    fn mark_notification(&mut self, thread: Option<String>, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        if self.notifications.saving {
+            return;
+        }
+        let visible: HashSet<String> = nodes(&self.notifications.items)
+            .iter()
+            .map(|n| text(n, "id").to_owned())
+            .filter(|id| thread.as_ref().is_none_or(|t| t == id))
+            .collect();
+        self.notifications
+            .local
+            .retain(|n| !visible.contains(text(n, "id")));
+        self.filter_notifications();
+        cx.notify();
+        let ids: Vec<_> = visible
+            .into_iter()
+            .filter(|id| !id.starts_with("local:"))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.notification_request += 1;
+        let request = self.notification_request;
+        self.notifications.saving = true;
+        let task = cx.background_spawn(async move {
+            let mut read = Vec::new();
+            for id in ids {
+                if let Err(e) = api.mark_read(Some(&id)) {
+                    return (read, Some(e));
+                }
+                read.push(id);
+            }
+            (read, None)
+        });
+        cx.spawn(async move |this, cx| {
+            let (read, error) = task.await;
+            let _ = this.update(cx, |b, cx| {
+                if b.notification_request != request {
+                    return;
+                }
+                b.notifications.saving = false;
+                b.notifications
+                    .remote
+                    .retain(|n| !read.iter().any(|id| id == text(n, "id")));
+                b.notifications.error = error;
+                b.filter_notifications();
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    pub(super) fn notifications_page(&self, cx: &mut Context<Self>) -> Div {
+        let menu = &self.notifications;
+        let items = nodes(&menu.items);
+        let mut head = row()
+            .flex_none()
+            .gap(px(10.))
+            .child(heading("Notifications"))
+            .child(label(format!("{} unread", items.len()), MUTED, 13.))
+            .child(div().flex_1());
+        if !items.is_empty() {
+            head = head.child(
+                label("Mark all read", MUTED, 12.)
+                    .line_height(px(18.))
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(SMALL_RADIUS))
+                    .id("all-read")
+                    .when(!menu.saving, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+                            .on_click(cx.listener(|b, _, _, cx| b.mark_notification(None, cx)))
+                    }),
+            );
+        }
+        head = head.child(
+            ghost()
+                .id("refresh-notices")
+                .w(px(BUTTON_HEIGHT))
+                .px_0()
+                .justify_center()
+                .child(icon("refresh", MUTED))
+                .tooltip(|_, cx| {
+                    cx.new(|_| ReviewTip("Refresh".into(), String::new(), FG))
+                        .into()
+                })
+                .on_click(cx.listener(|b, _, _, cx| b.refresh_notifications(cx))),
+        );
+        let mut list = card().p(px(6.)).gap(px(3.));
+        if let Some(e) = menu.error {
+            list = list.child(label(e, RED, 13.).p(px(12.)))
+        }
+        if items.is_empty() && menu.error.is_none() {
+            list = if menu.items.is_null() {
+                list.child(label("Loading …", MUTED, 13.).p(px(12.)))
+            } else {
+                list.child(
+                    col()
+                        .pt(px(28.))
+                        .pb(px(32.))
+                        .gap(px(4.))
+                        .items_center()
+                        .child(motion::check())
+                        .child(label("All caught up", FG, 14.).font_weight(FontWeight::SEMIBOLD))
+                        .child(label("New notifications show up here.", MUTED, 12.)),
+                )
+            };
+        } else {
+            list = list.p(px(4.))
+        }
+        for (idx, n) in items.iter().enumerate() {
+            let subject = &n["subject"];
+            let (glyph, tint) = match text(subject, "type") {
+                "PullRequest" => ("pr", GREEN),
+                "Issue" => ("issue", GREEN),
+                // GitHub titles these "… workflow run failed for main branch".
+                "CheckSuite" | "WorkflowRun"
+                    if text(subject, "title").to_lowercase().contains("fail") =>
+                {
+                    ("workflow", RED)
+                }
+                "CheckSuite" | "WorkflowRun" => ("workflow", GOLD),
+                "Release" => ("release", MUTED),
+                "Discussion" => ("discussion", MUTED),
+                _ => ("bell", MUTED),
+            };
+            let key = text(n, "reason");
+            let why = if matches!(key, "mention" | "team_mention" | "review_requested") {
+                0x4493f8
+            } else {
+                DIM
+            };
+            let target = url(n);
+            let id = text(n, "id").to_owned();
+            let thread = id.clone();
+            let info = row()
+                .h(px(17.))
+                .min_w_0()
+                .overflow_hidden()
+                .child(label(
+                    format!("{} · ", text(&n["repository"], "full_name")),
+                    DIM,
+                    META,
+                ))
+                .child(label(reason(key).to_owned(), why, META))
+                .child(label(format!(" · {}", ago(text(n, "updated_at"))), DIM, META).truncate());
+            let link = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .p(px(8.))
+                .gap(px(10.))
+                .id(("notice", idx))
+                .cursor_pointer()
+                .child(div().mt(px(1.)).child(icon(glyph, tint).size(px(14.))))
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(label(text(subject, "title").to_owned(), FG, 13.).truncate())
+                        .child(info),
+                )
+                .on_click(cx.listener(move |b, _, _, cx| {
+                    cx.open_url(&target);
+                    b.mark_notification(Some(thread.clone()), cx)
+                }));
+            list = list.child(
+                row()
+                    .group("notice-row")
+                    .flex_none()
+                    .rounded(px(BUTTON_RADIUS))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(link)
+                    .child(
+                        row()
+                            .id(("read", idx))
+                            .mr(px(4.))
+                            .size(px(26.))
+                            .rounded(px(SMALL_RADIUS))
+                            .justify_center()
+                            .invisible()
+                            .group_hover("notice-row", |s| s.visible())
+                            .child(icon("check", MUTED))
+                            .when(!menu.saving, |el| {
+                                el.cursor_pointer().hover(|s| s.bg(rgb(LINE))).on_click(
+                                    cx.listener(move |b, _, _, cx| {
+                                        b.mark_notification(Some(id.clone()), cx)
+                                    }),
+                                )
+                            }),
+                    ),
+            );
+        }
+        col().gap(px(GROUP_GAP)).child(head).child(list)
+    }
+}
+#[test]
+fn notification_destination() {
+    let n = json!({"subject":{"url":"https://api.github.com/repos/a/b/pulls/42","type":"PullRequest","latest_comment_url":"https://api.github.com/repos/a/b/issues/comments/15"}});
+    assert_eq!(url(&n), "https://github.com/a/b/pull/42#issuecomment-15");
+    assert_eq!(
+        url(&json!({"subject":{"url":"https://example.com"}})),
+        "https://github.com/notifications"
+    );
+}

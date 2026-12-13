@@ -1,0 +1,757 @@
+use super::*;
+use jiff::{Timestamp, Zoned, civil::Date};
+#[derive(Default)]
+pub(super) struct Jobs {
+    run: Option<u64>,
+    generation: usize,
+    version: String,
+    list: Option<Result<Vec<V>>>,
+    expanded: HashSet<u64>,
+    logs: HashMap<u64, Result<String>>,
+    pending: HashSet<u64>,
+    busy: HashSet<u64>,
+}
+
+pub(super) fn color(v: &V) -> u32 {
+    match text(v, "conclusion") {
+        "success" => GREEN,
+        "failure" | "timed_out" | "startup_failure" | "action_required" => RED,
+        "" if v["status"] != "completed" => GOLD,
+        _ => DIM,
+    }
+}
+pub(super) fn fetch_jobs(api: &api::Backend, source: &str, id: u64) -> Result<Vec<V>> {
+    let mut jobs = vec![];
+    for page in 1..=30 {
+        let data = api.json(
+            &format!("/repos/{source}/actions/runs/{id}/jobs?per_page=100&page={page}"),
+            None,
+        )?;
+        let batch = data["jobs"].as_array().ok_or("Could not load jobs.")?;
+        jobs.extend_from_slice(batch);
+        if batch.len() < 100 {
+            break;
+        }
+    }
+    Ok::<_, &'static str>(jobs)
+}
+fn job_entries(jobs: &[V]) -> Vec<pipeline::Entry> {
+    let mut sorted: Vec<_> = jobs.iter().collect();
+    sorted.sort_by_key(|job| pipeline::order(color(job)));
+    let mut rows = vec![];
+    for job in sorted {
+        rows.push(pipeline::Entry::new(
+            text(job, "name").to_owned(),
+            color(job),
+            false,
+        ));
+        for step in nodes(&job["steps"]) {
+            rows.push(pipeline::Entry::new(
+                text(step, "name").to_owned(),
+                color(step),
+                true,
+            ));
+        }
+    }
+    rows
+}
+impl Board {
+    fn run_dot(
+        &self,
+        repo: &str,
+        id: u64,
+        tint: u32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let weak = cx.weak_entity();
+        let repo = repo.to_owned();
+        pipeline::indicator(tint, "run-pipeline").hoverable_tooltip(move |_, cx| {
+            let Some(board) = weak.upgrade() else {
+                return pipeline::unavailable(cx);
+            };
+            let b = board.read(cx);
+            let Some(api) = b.api.clone() else {
+                return pipeline::unavailable(cx);
+            };
+            let cached = if b.jobs.run == Some(id) {
+                b.jobs
+                    .list
+                    .as_ref()
+                    .and_then(|res| res.as_ref().ok())
+                    .map(|jobs| job_entries(jobs))
+            } else {
+                None
+            };
+            let repo = repo.clone();
+            cx.new(|cx: &mut Context<pipeline::Tip>| {
+                if let Some(rows) = cached {
+                    return pipeline::Tip {
+                        entries: Some(Ok(rows)),
+                        ..Default::default()
+                    };
+                }
+                let task = cx.background_spawn(async move {
+                    fetch_jobs(&api, &repo, id).map(|jobs| job_entries(&jobs))
+                });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |tip, cx| {
+                        tip.entries = Some(result);
+                        cx.notify()
+                    });
+                })
+                .detach();
+                pipeline::Tip::default()
+            })
+            .into()
+        })
+    }
+}
+fn duration(seconds: i64) -> String {
+    let s = seconds.max(0);
+    if s < 60 {
+        format!("{s} s")
+    } else {
+        format!("{}:{:02} min", s / 60, s % 60)
+    }
+}
+fn elapsed(v: &V, run: bool) -> String {
+    let start = text(v, if run { "run_started_at" } else { "started_at" }).parse::<Timestamp>();
+    let Ok(start) = start else {
+        return String::new();
+    };
+    let end = if v["status"] == "completed" {
+        let Ok(t) = text(v, if run { "updated_at" } else { "completed_at" }).parse::<Timestamp>()
+        else {
+            return String::new();
+        };
+        t
+    } else {
+        Timestamp::now()
+    };
+    duration(end.as_second() - start.as_second())
+}
+fn run_seconds(v: &V) -> Option<i64> {
+    let start = text(v, "run_started_at").parse::<Timestamp>().ok()?;
+    let end = if v["status"] == "completed" {
+        text(v, "updated_at").parse::<Timestamp>().ok()?
+    } else {
+        Timestamp::now()
+    };
+    Some(end.as_second() - start.as_second())
+}
+/// Median duration of the earlier successful runs of the same workflow in the same repository.
+fn estimate(runs: &[V], run: &V) -> Option<i64> {
+    let mut done: Vec<i64> = runs
+        .iter()
+        .filter(|r| {
+            r["conclusion"] == "success"
+                && r["workflow_id"] == run["workflow_id"]
+                && r["repository"]["full_name"] == run["repository"]["full_name"]
+        })
+        .filter_map(run_seconds)
+        .filter(|s| *s > 0)
+        .collect();
+    if done.is_empty() {
+        return None;
+    }
+    done.sort_unstable();
+    Some(done[done.len() / 2])
+}
+/// "~1:40 min left" until the estimate is reached, then how far past it the run is.
+fn remaining(elapsed: i64, estimate: i64) -> (String, bool) {
+    let left = estimate - elapsed;
+    if left >= 1 {
+        (format!("~{} left", duration(left)), false)
+    } else {
+        (
+            format!("{} over ~{}", duration(-left), duration(estimate)),
+            true,
+        )
+    }
+}
+/// Yellow bar along the bottom edge that fills up over the estimated duration.
+/// Past the estimate it stays full and pulses; without an estimate a segment slides.
+fn estimate_bar(id: u64, start: Option<Timestamp>, estimate: Option<i64>) -> impl IntoElement {
+    use gpui::{Animation, AnimationExt, relative};
+    let fill = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .rounded_full()
+        .bg(rgb(GOLD));
+    let fill = match (start, estimate) {
+        (Some(start), Some(total)) if total > 0 => fill
+            .with_animation(
+                ("estimate", id as usize),
+                Animation::new(std::time::Duration::from_millis(1600))
+                    .repeat()
+                    .with_max_fps(10.),
+                move |el, t| {
+                    let ratio =
+                        (Timestamp::now().as_second() - start.as_second()) as f32 / total as f32;
+                    if ratio >= 1. {
+                        el.w_full()
+                            .opacity(0.65 + 0.35 * (t * std::f32::consts::TAU).cos())
+                    } else {
+                        el.w(relative(ratio.max(0.)))
+                    }
+                },
+            )
+            .into_any_element(),
+        _ => fill
+            .w(relative(0.3))
+            .with_animation(
+                ("estimate", id as usize),
+                Animation::new(std::time::Duration::from_millis(1400))
+                    .repeat()
+                    .with_max_fps(30.),
+                |el, t| {
+                    let eased = 0.5 - 0.5 * (t * std::f32::consts::PI).cos();
+                    el.left(relative(-0.3 + 1.3 * eased))
+                },
+            )
+            .into_any_element(),
+    };
+    // Inset from the sides and rounded, so it stays inside the card's rounded corners.
+    div()
+        .absolute()
+        .left(px(CARD_RADIUS))
+        .right(px(CARD_RADIUS))
+        .bottom_0()
+        .h(px(3.))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(gpui::rgba((GOLD << 8) | 0x2e))
+        .child(fill)
+}
+fn day(date: Date, today: Date) -> String {
+    if date == today {
+        return "Today".into();
+    }
+    if today.yesterday().ok() == Some(date) {
+        return "Yesterday".into();
+    }
+    let weekdays = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{}, {} {}",
+        weekdays[date.weekday().to_monday_zero_offset() as usize],
+        months[date.month() as usize - 1],
+        date.day()
+    )
+}
+fn event(raw: &str) -> &str {
+    match raw {
+        "push" => "Push",
+        "pull_request" | "pull_request_target" => "Pull Request",
+        "schedule" => "Schedule",
+        "workflow_dispatch" => "Manual",
+        "release" => "Release",
+        "merge_group" => "Merge Queue",
+        "workflow_run" => "Workflow",
+        _ => raw,
+    }
+}
+fn excerpt(raw: &str) -> String {
+    let lines: Vec<_> = raw
+        .lines()
+        .map(|s| {
+            s.split_once(' ')
+                .filter(|(ts, _)| ts.ends_with('Z') && ts.contains('T'))
+                .map_or(s, |(_, l)| l)
+        })
+        .collect();
+    let last = lines
+        .iter()
+        .rposition(|l| l.contains("##[error]") || l.contains(" (failed)"))
+        .map_or(lines.len(), |i| i + 1);
+    lines[last.saturating_sub(24)..last]
+        .iter()
+        .map(|s| s.chars().take(500).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+impl Board {
+    fn toggle_run(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.jobs.run = if self.jobs.run == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+        self.jobs.version.clear();
+        self.jobs.list = None;
+        self.jobs.expanded.clear();
+        self.jobs.logs.clear();
+        self.jobs.pending.clear();
+        self.sync_jobs(cx);
+        cx.notify()
+    }
+    pub(super) fn sync_jobs(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.jobs.run else { return };
+        let Some(r) = self.runs.iter().find(|r| r["id"] == id) else {
+            self.jobs.run = None;
+            return;
+        };
+        let Some(api) = self.api.clone() else { return };
+        let version = format!(
+            "{}:{}:{}",
+            r["run_attempt"],
+            text(r, "status"),
+            text(r, "updated_at")
+        );
+        if self.jobs.version == version
+            && r["status"] == "completed"
+            && matches!(self.jobs.list, Some(Ok(_)))
+        {
+            return;
+        }
+        self.jobs.version = version;
+        let repo = text(&r["repository"], "full_name").to_string();
+        self.jobs.generation += 1;
+        let generation = self.jobs.generation;
+        let source = repo.clone();
+        let task = cx.background_spawn(async move { fetch_jobs(&api, &source, id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |b, cx| {
+                if b.jobs.run != Some(id) || b.jobs.generation != generation {
+                    return;
+                }
+                let mut logs = vec![];
+                if let Ok(rows) = &result {
+                    if !matches!(b.jobs.list, Some(Ok(_))) {
+                        let failed = rows.iter().find(|v| color(v) == RED);
+                        for job in rows {
+                            if failed
+                                .map_or(job["status"] == "in_progress", |f| f["id"] == job["id"])
+                                && let Some(n) = job["id"].as_u64()
+                            {
+                                b.jobs.expanded.insert(n);
+                            }
+                        }
+                    }
+                    logs = rows
+                        .iter()
+                        .filter(|j| color(j) == RED)
+                        .filter_map(|j| j["id"].as_u64())
+                        .filter(|n| b.jobs.expanded.contains(n))
+                        .collect()
+                }
+                b.jobs.list = Some(result);
+                for job in logs {
+                    b.fetch_log(repo.clone(), job, cx)
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    fn fetch_log(&mut self, repo: String, job: u64, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        if self.jobs.logs.contains_key(&job) || !self.jobs.pending.insert(job) {
+            return;
+        }
+        let run = self.jobs.run;
+        let task = cx.background_spawn(async move { api.job_log(&repo, job).map(|s| excerpt(&s)) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |b, cx| {
+                if b.jobs.run == run {
+                    b.jobs.pending.remove(&job);
+                    b.jobs.logs.insert(job, result);
+                    cx.notify()
+                }
+            });
+        })
+        .detach()
+    }
+    fn run_details(&self, repo: &str, cx: &mut Context<Self>) -> Div {
+        let body = col().p(px(14.)).flex_none();
+        let jobs = match &self.jobs.list {
+            None => {
+                return body.child(motion::loading(
+                    card()
+                        .p(px(12.))
+                        .gap(px(18.))
+                        .child(bone(180., 12.))
+                        .child(bone(120., 12.)),
+                ));
+            }
+            Some(Err(e)) => return body.child(label(*e, RED, 13.)),
+            Some(Ok(v)) if v.is_empty() => {
+                return body.child(label("No jobs yet.", MUTED, 13.));
+            }
+            Some(Ok(v)) => v,
+        };
+        let mut list = card();
+        for (i, job) in jobs.iter().enumerate() {
+            let Some(id) = job["id"].as_u64() else {
+                continue;
+            };
+            let open = self.jobs.expanded.contains(&id);
+            let tint = color(job);
+            let repo = repo.to_string();
+            let job_repo = repo.clone();
+            let url = text(job, "html_url").to_string();
+            let head = row()
+                .h(px(34.))
+                .gap(px(CONTROL_GAP))
+                .px(px(10.))
+                .id(("job", i))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(SURFACE)))
+                .child(motion::chevron(open, DIM))
+                .child(dot(tint))
+                .child(
+                    label(text(job, "name").to_owned(), FG, 13.)
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex_1()
+                        .truncate(),
+                )
+                .child(label(elapsed(job, false), MUTED, 12.))
+                .child(
+                    label("Log", MUTED, 12.)
+                        .ml(px(4.))
+                        .id(("job-link", i))
+                        .hover(|s| s.text_color(rgb(FG)))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.open_url(&url)
+                        }),
+                )
+                .on_click(cx.listener(move |b, _, _, cx| {
+                    if !b.jobs.expanded.remove(&id) {
+                        b.jobs.expanded.insert(id);
+                        if tint == RED {
+                            b.fetch_log(repo.clone(), id, cx)
+                        }
+                    }
+                    cx.notify()
+                }));
+            list = list.child(
+                div()
+                    .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
+                    .child(head),
+            );
+            if open {
+                let mut steps = col().pl(px(30.)).pr(px(10.)).pb(px(10.));
+                for s in nodes(&job["steps"]) {
+                    steps = steps.child(
+                        row()
+                            .gap(px(CONTROL_GAP))
+                            .h(px(24.))
+                            .child(dot(color(s)).size(px(6.)))
+                            .child(
+                                label(
+                                    text(s, "name").to_owned(),
+                                    if color(s) == RED { RED } else { MUTED },
+                                    12.,
+                                )
+                                .flex_1()
+                                .truncate(),
+                            )
+                            .child(label(elapsed(s, false), DIM, 12.)),
+                    );
+                }
+                if tint == RED {
+                    if let Some(run) = self.runs.iter().find(|r| self.jobs.run == r["id"].as_u64())
+                    {
+                        steps = steps.child(self.failure_panel(
+                            insights::Failure::Job {
+                                repo: job_repo,
+                                id,
+                                name: text(job, "name").to_owned(),
+                                run: run.clone(),
+                            },
+                            cx,
+                        ));
+                    }
+                    let log = match self.jobs.logs.get(&id) {
+                        Some(Ok(s)) => s.as_str(),
+                        Some(Err(e)) => e,
+                        None => "Loading log …",
+                    };
+                    let loaded = matches!(self.jobs.logs.get(&id), Some(Ok(_)));
+                    steps = steps.child(
+                        div()
+                            .relative()
+                            .child(
+                                div()
+                                    .id(("job-log", i))
+                                    .overflow_scroll()
+                                    .max_h(px(240.))
+                                    .bg(rgb(0x191011))
+                                    .rounded(px(BUTTON_RADIUS))
+                                    .p(px(10.))
+                                    .pr(px(40.))
+                                    .font_family("Geist Mono")
+                                    .child(label(log.to_string(), FG, 12.)),
+                            )
+                            .when(loaded, |el| {
+                                el.child(
+                                    self.copy_button(
+                                        format!("log-{id}"),
+                                        log.to_string(),
+                                        ("copy-log", i),
+                                        cx,
+                                    )
+                                    .absolute()
+                                    .top(px(6.))
+                                    .right(px(6.)),
+                                )
+                            }),
+                    );
+                }
+                list = list.child(div().id(("steps", i)).child(motion::reveal(steps)))
+            }
+        }
+        body.child(list)
+    }
+    fn run_command(&mut self, id: u64, path: String, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        if !self.jobs.busy.insert(id) {
+            return;
+        }
+        cx.notify();
+        let task = cx.background_spawn(async move { api.json(&path, Some(json!({}))) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |b, cx| {
+                b.jobs.busy.remove(&id);
+                b.error = result.err();
+                b.load_runs(cx);
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn actions(&self, cx: &mut Context<Self>) -> Div {
+        let now = Zoned::now();
+        let mut groups = BTreeMap::new();
+        for run in &self.runs {
+            let Ok(t) = text(run, "run_started_at")
+                .parse::<Timestamp>()
+                .or_else(|_| text(run, "updated_at").parse::<Timestamp>())
+            else {
+                continue;
+            };
+            let date = t.to_zoned(now.time_zone().clone()).date();
+            groups
+                .entry((run["status"] == "completed", std::cmp::Reverse(date)))
+                .or_insert_with(Vec::new)
+                .push(run);
+        }
+        let mut area = col().gap(px(20.));
+        for ((done, std::cmp::Reverse(date)), runs) in groups {
+            let title = if done {
+                day(date, now.date())
+            } else {
+                "Running".into()
+            };
+            let head = row()
+                .gap(px(4.))
+                .child(label(title, FG, 13.).font_weight(FontWeight::MEDIUM))
+                .child(label(runs.len().to_string(), DIM, 13.));
+            let mut list = card();
+            for (i, r) in runs.iter().enumerate() {
+                let Some(id) = r["id"].as_u64() else { continue };
+                let repo = text(&r["repository"], "full_name");
+                let open = self.jobs.run == Some(id);
+                let url = text(r, "html_url").to_string();
+                let mut title = text(r, "display_title").to_owned();
+                if let Some(attempt) = r["run_attempt"].as_u64()
+                    && attempt > 1
+                {
+                    title.push_str(&format!(" · Versuch {attempt}"))
+                }
+                let branch = text(r, "head_branch");
+                let end = text(r, "updated_at");
+                let finished = end
+                    .parse::<Timestamp>()
+                    .ok()
+                    .map(|t| t.to_zoned(now.time_zone().clone()))
+                    .map(|t| {
+                        if t.date() == now.date() {
+                            notifications::ago(end)
+                        } else {
+                            format!("{:02}:{:02} Uhr", t.hour(), t.minute())
+                        }
+                    })
+                    .unwrap_or_default();
+                let duration = elapsed(r, true);
+                let running = r["status"] == "in_progress";
+                let started = text(r, "run_started_at").parse::<Timestamp>().ok();
+                let guess = if running {
+                    estimate(&self.runs, r)
+                } else {
+                    None
+                };
+                let left = guess
+                    .zip(run_seconds(r))
+                    .map(|(total, now)| remaining(now, total));
+                let timing = if done {
+                    duration
+                } else if matches!(text(r, "status"), "queued" | "waiting") {
+                    "waiting".to_string()
+                } else {
+                    format!("running for {duration}")
+                };
+                let mut controls = row().w(px(116.)).justify_end();
+                if !done || color(r) == RED || r["conclusion"] == "cancelled" {
+                    let cmd = if done { "rerun" } else { "cancel" };
+                    let path = format!("/repos/{repo}/actions/runs/{id}/{cmd}");
+                    let busy = self.jobs.busy.contains(&id);
+                    controls = controls.child(
+                        pending_button(if done { "Restart" } else { "Cancel" }, busy)
+                            .id("run-command")
+                            .on_click(cx.listener(move |b, _, _, cx| {
+                                cx.stop_propagation();
+                                if !busy {
+                                    b.run_command(id, path.clone(), cx)
+                                }
+                            })),
+                    );
+                }
+                let header = row()
+                    .id(gpui::SharedString::from(format!("run-{id}")))
+                    .relative()
+                    .h(px(60.))
+                    .px(px(INSET))
+                    .gap(px(GROUP_GAP))
+                    .cursor_pointer()
+                    .when(open, |el| el.bg(rgb(HOVER)))
+                    .when(self.panel.is_empty(), |el| {
+                        el.child(self.hover.spot(open, self.accent))
+                    })
+                    .on_mouse_move(|_, w, _| w.refresh())
+                    .on_hover(|_, w, _| w.refresh())
+                    .child(self.run_dot(repo, id, color(r), cx))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .items_start()
+                            .child(
+                                row()
+                                    .id("run-title")
+                                    .max_w_full()
+                                    .gap(px(CONTROL_GAP))
+                                    .hover(|s| s.underline())
+                                    .child(label(text(r, "name").to_owned(), MUTED, TITLE))
+                                    .child(
+                                        label(title, FG, TITLE)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .truncate(),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.open_url(&url)
+                                    }),
+                            )
+                            .child(
+                                row()
+                                    .max_w_full()
+                                    .gap(px(10.))
+                                    .child(label(repo.to_owned(), DIM, 12.))
+                                    .when(!branch.is_empty(), |el| {
+                                        el.child(
+                                            label(branch.to_owned(), MUTED, 11.)
+                                                .font_family("Geist Mono")
+                                                .line_height(px(16.))
+                                                .border_1()
+                                                .border_color(rgb(LINE))
+                                                .bg(rgb(SURFACE))
+                                                .rounded(px(SMALL_RADIUS))
+                                                .px(px(5.))
+                                                .truncate(),
+                                        )
+                                    })
+                                    .child(label(event(text(r, "event")).to_owned(), DIM, 12.)),
+                            ),
+                    )
+                    .child(
+                        col()
+                            .items_end()
+                            .child(label(timing, MUTED, 12.))
+                            .when(done, |el| el.child(label(finished, DIM, 12.)))
+                            .when_some(left, |el, (hint, over)| {
+                                el.child(label(hint, if over { GOLD } else { DIM }, 12.))
+                            }),
+                    )
+                    .when(running, |el| el.child(estimate_bar(id, started, guess)))
+                    .child(controls)
+                    .child(
+                        row()
+                            .w(px(24.))
+                            .justify_center()
+                            .child(motion::chevron(open, DIM)),
+                    )
+                    .on_click(cx.listener(move |b, _, _, cx| b.toggle_run(id, cx)));
+                list = list.child(
+                    col()
+                        .flex_none()
+                        .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
+                        .child(header)
+                        .children(self.foldable(&format!("run-{id}"), open, || {
+                            div().child(self.run_details(repo, cx))
+                        })),
+                );
+            }
+            area = area.child(col().gap(px(CONTROL_GAP)).child(head).child(list))
+        }
+        if self.runs.is_empty() {
+            area = area.child(label("No recent workflows", MUTED, 13.))
+        }
+        area
+    }
+}
+#[test]
+fn action_step_timing() {
+    assert_eq!(duration(0), "0 s");
+    assert_eq!(duration(699), "11:39 min");
+    assert_eq!(
+        elapsed(
+            &json!({"status":"completed","started_at":"2026-01-01T10:00:00Z","completed_at":"2026-01-01T10:01:05Z"}),
+            false
+        ),
+        "1:05 min"
+    );
+    assert_eq!(excerpt("A\n##[error]bad\ncleanup"), "A\n##[error]bad");
+    let run = |s: &str, e: &str, c: &str| json!({"workflow_id":1,"repository":{"full_name":"o/r"},"status":"completed","conclusion":c,"run_started_at":s,"updated_at":e});
+    let runs = [
+        run("2026-01-01T10:00:00Z", "2026-01-01T10:02:00Z", "success"),
+        run("2026-01-01T11:00:00Z", "2026-01-01T11:03:00Z", "success"),
+        run("2026-01-01T12:00:00Z", "2026-01-01T12:09:00Z", "success"),
+        run("2026-01-01T13:00:00Z", "2026-01-01T13:30:00Z", "failure"),
+    ];
+    assert_eq!(
+        estimate(
+            &runs,
+            &json!({"workflow_id":1,"repository":{"full_name":"o/r"}})
+        ),
+        Some(180)
+    );
+    assert_eq!(
+        estimate(
+            &runs,
+            &json!({"workflow_id":2,"repository":{"full_name":"o/r"}})
+        ),
+        None
+    );
+    assert_eq!(remaining(80, 180), ("~1:40 min left".into(), false));
+    assert_eq!(remaining(200, 180), ("20 s over ~3:00 min".into(), true));
+}

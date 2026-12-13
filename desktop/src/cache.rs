@@ -3,10 +3,11 @@ use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 
 // Private per-token keys keep different accounts (and permission changes) apart.
-// Responses are used only after a successful GitHub revalidation.
+// REST responses require ETag validation. Snapshots have a separate, fixed lifetime.
 pub struct Cache {
     db: Mutex<Connection>,
     namespace: [u8; 32],
+    disconnected: std::sync::atomic::AtomicBool,
 }
 
 pub struct Hit {
@@ -40,6 +41,7 @@ impl Cache {
         )?;
         Ok(Self {
             db: Mutex::new(db),
+            disconnected: Default::default(),
             namespace: Sha256::digest(token).into(),
         })
     }
@@ -76,6 +78,20 @@ impl Cache {
         Some(hit)
     }
 
+    pub fn viewer_avatar(&self, url: &str) -> Option<Vec<u8>> {
+        if !url.starts_with("https://avatars.githubusercontent.com/") {
+            return None;
+        }
+        self.recent(url, 7 * 86400)
+    }
+
+    pub fn recent(&self, path: &str, seconds: i64) -> Option<Vec<u8>> {
+        self.db.lock().ok()?.query_row(
+            "SELECT CAST(body AS BLOB) FROM responses WHERE key=?1 AND touched BETWEEN unixepoch()-?2 AND unixepoch()",
+            params![self.key(path), seconds], |row| row.get(0),
+        ).ok()
+    }
+
     pub fn put(
         &self,
         path: &str,
@@ -83,10 +99,36 @@ impl Cache {
         body: &str,
         interval: Option<&str>,
     ) -> rusqlite::Result<()> {
-        if body.len() > 2 * 1024 * 1024 {
+        self.store(path, etag, body, interval, body.len())
+    }
+
+    pub fn forget_snapshot(&self, path: &str) {
+        self.disconnected
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute("DELETE FROM responses WHERE key=?1", [self.key(path)]);
+        }
+    }
+
+    pub fn save(&self, path: &str, body: &[u8]) {
+        let _ = self.store(path, "", body, None, body.len());
+    }
+
+    fn store(
+        &self,
+        path: &str,
+        etag: &str,
+        body: impl rusqlite::ToSql,
+        interval: Option<&str>,
+        len: usize,
+    ) -> rusqlite::Result<()> {
+        if len > 2 * 1024 * 1024 {
             return Ok(());
         }
         let mut db = self.db.lock().expect("cache lock");
+        if self.disconnected.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
         let tx = db.transaction()?;
         tx.execute(
             "INSERT OR REPLACE INTO responses VALUES (?1,?2,?3,?4,unixepoch())",
@@ -123,15 +165,68 @@ mod tests {
     }
 
     #[test]
+    fn binary_snapshots_expire_even_when_read() {
+        let cache = Cache::init(Connection::open_in_memory().unwrap(), "one").unwrap();
+        cache.save("snapshot", &[255, 0, 1]);
+        assert_eq!(cache.recent("snapshot", 60), Some(vec![255, 0, 1]));
+        cache
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE responses SET touched=unixepoch()-120", [])
+            .unwrap();
+        assert!(cache.recent("snapshot", 60).is_none());
+        assert_eq!(cache.recent("snapshot", 180), Some(vec![255, 0, 1]));
+    }
+
+    #[test]
+    fn viewer_avatar_outlives_regular_avatars_but_respects_url_changes() {
+        let cache = Cache::init(Connection::open_in_memory().unwrap(), "one").unwrap();
+        let url = "https://avatars.githubusercontent.com/u/123?v=1";
+        cache.save(url, &[255, 0, 1]);
+        cache
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE responses SET touched=unixepoch()-172800", [])
+            .unwrap();
+        assert!(cache.recent(url, 86400).is_none());
+        assert_eq!(cache.viewer_avatar(url), Some(vec![255, 0, 1]));
+        assert!(
+            cache
+                .viewer_avatar("https://avatars.githubusercontent.com/u/123?v=2")
+                .is_none()
+        );
+        cache
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE responses SET touched=unixepoch()-604801", [])
+            .unwrap();
+        assert!(cache.viewer_avatar(url).is_none());
+    }
+
+    #[test]
     fn reopens_with_scope_isolation() {
         let path =
             std::env::temp_dir().join(format!("gitboard-test-{}.sqlite", std::process::id()));
         let open = |token| Cache::init(Connection::open(&path).unwrap(), token).unwrap();
         open("one").put("/repos", "v1", "[]", Some("60")).unwrap();
         assert!(open("two").get("/repos").is_none());
+        open("one").save("snapshot", b"private");
+        assert!(open("two").recent("snapshot", 60).is_none());
         let hit = open("one").get("/repos").unwrap();
         assert_eq!(hit.body, "[]");
         assert_eq!(hit.interval.as_deref(), Some("60"));
         std::fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn signing_out_discards_snapshot_and_blocks_late_writes() {
+    let db = Cache::init(Connection::open_in_memory().unwrap(), "one").unwrap();
+    db.save("overview", b"old");
+    db.forget_snapshot("overview");
+    db.save("overview", b"late");
+    assert!(db.recent("overview", 60).is_none());
 }

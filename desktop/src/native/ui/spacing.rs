@@ -1,0 +1,12 @@
+pub(crate) const ICON_GAP: f32 = 6.;
+pub(crate) const CONTROL_GAP: f32 = 8.;
+pub(crate) const GROUP_GAP: f32 = 12.;
+pub(crate) const INSET: f32 = 16.;
+pub(crate) const ROW_HEIGHT: f32 = 40.;
+pub(crate) const CHILD_HEIGHT: f32 = 36.;
+pub(crate) const BUTTON_HEIGHT: f32 = 28.;
+pub(crate) const INPUT_HEIGHT: f32 = 36.;
+pub(crate) const SMALL_RADIUS: f32 = 4.;
+pub(crate) const BUTTON_RADIUS: f32 = 6.;
+pub(crate) const CARD_RADIUS: f32 = 8.;
+pub(crate) const DIALOG_RADIUS: f32 = 12.;

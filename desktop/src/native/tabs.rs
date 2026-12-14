@@ -9,6 +9,9 @@ struct Target {
 }
 impl Target {
     fn parse(url: &str) -> Option<Self> {
+        if let Some(id) = url.strip_prefix("note:") {
+            return Some(Self::note(id.parse().ok()?));
+        }
         if let Some(id) = url.strip_prefix("changes:") {
             return Some(Self::changes(id.parse().ok()?));
         }
@@ -32,6 +35,16 @@ impl Target {
             pull,
         })
     }
+    fn note(id: i64) -> Self {
+        Self {
+            path: format!("note:{id}"),
+            number: None,
+            pull: false,
+        }
+    }
+    fn note_id(&self) -> Option<i64> {
+        self.path.strip_prefix("note:")?.parse().ok()
+    }
     fn chat(id: u64) -> Self {
         Self {
             path: format!("chat:{id}"),
@@ -50,7 +63,7 @@ impl Target {
         self.path.strip_prefix("changes:")?.parse().ok()
     }
     fn local(&self) -> bool {
-        self.chat_id().is_some() || self.changes_id().is_some()
+        self.note_id().is_some() || self.chat_id().is_some() || self.changes_id().is_some()
     }
     fn chat_id(&self) -> Option<u64> {
         self.path.strip_prefix("chat:")?.parse().ok()
@@ -125,7 +138,7 @@ impl Page {
         if self.target.changes_id().is_some() {
             return format!("Changes · {}", self.saved_title);
         }
-        if self.target.chat_id().is_some() {
+        if self.target.local() {
             return self.saved_title.clone();
         }
         let Some(n) = self.target.number else {
@@ -174,7 +187,7 @@ impl Tabs {
                 tabs.back.push(None);
             }
             tabs.activate(active);
-            if session.sidebar < 5 {
+            if session.sidebar < 6 {
                 tabs.sidebar = session.sidebar;
             }
         }
@@ -210,6 +223,24 @@ impl Tabs {
         serde_json::to_writer(tmp.as_file(), &session)?;
         tmp.persist(path)?;
         Ok(())
+    }
+    pub fn note_id(&self) -> Option<i64> {
+        self.current()?.target.note_id()
+    }
+    pub fn open_note(&mut self, id: i64, title: String) {
+        self.push(Target::note(id), None, false);
+        self.rename_note(id, title);
+    }
+    pub fn rename_note(&mut self, id: i64, title: String) {
+        if let Some(page) = self
+            .pages
+            .iter_mut()
+            .find(|p| p.target.note_id() == Some(id))
+            && page.saved_title != title
+        {
+            page.saved_title = title;
+            self.dirty = true;
+        }
     }
     pub fn chat_id(&self) -> Option<u64> {
         self.current()?.target.chat_id()
@@ -247,6 +278,11 @@ impl Tabs {
         {
             page.saved_title = title;
             self.dirty = true;
+        }
+    }
+    pub fn close_note(&mut self, id: i64) {
+        if let Some(p) = self.pages.iter().find(|p| p.target.note_id() == Some(id)) {
+            self.close(p.id);
         }
     }
     pub fn close_chat(&mut self, id: u64) {
@@ -448,6 +484,8 @@ impl Board {
         if let Some(dir) = dirs::config_dir() {
             self.tabs = Tabs::load(dir.join("Gitboard").join(format!("tabs-{login}.json")));
             self.tab = self.tabs.sidebar;
+            self.notes =
+                notes::State::load(dir.join("Gitboard").join(format!("notes-{login}.sqlite3")));
             self.chat = chat::State::load(dir.join("Gitboard").join(format!("chat-{login}.json")));
         }
     }
@@ -507,6 +545,22 @@ impl Board {
         };
         self.load_review(id, item, api, cx);
     }
+    pub(super) fn retry_review(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let Some(page) = self.tabs.current_mut() else {
+            return;
+        };
+        let (Some(item), Some(state)) = (page.value.clone(), page.review.as_mut()) else {
+            return;
+        };
+        if state.load_error.is_none() || state.unsaved() || state.sending {
+            return;
+        }
+        state.load_error = None;
+        state.loaded = false;
+        let id = page.id;
+        self.load_review(id, item, api, cx);
+    }
     fn load_review(
         &mut self,
         id: usize,
@@ -530,7 +584,7 @@ impl Board {
                 state.loaded = true;
                 match comments {
                     Ok(v) => state.comments = v,
-                    Err(e) => state.warning = Some(e),
+                    Err(e) => state.load_error = Some(e),
                 }
                 match files {
                     Ok(v) => {
@@ -539,7 +593,7 @@ impl Board {
                             state.focus_file(&path);
                         }
                     }
-                    Err(e) => state.warning = Some(e),
+                    Err(e) => state.load_error = Some(e),
                 }
                 cx.notify()
             });
@@ -719,7 +773,9 @@ impl Board {
         for page in &tabs.pages {
             let id = page.id;
             let active = tabs.active == Some(id);
-            let (glyph, tint) = if page.target.chat_id().is_some() {
+            let (glyph, tint) = if page.target.note_id().is_some() {
+                ("note", self.accent.light)
+            } else if page.target.chat_id().is_some() {
                 ("discussion", self.accent.light)
             } else if page.review.is_some() {
                 ("review-tab", self.accent.light)
@@ -730,6 +786,10 @@ impl Board {
             let compact = width < 112.;
             let show_close = width >= 86. || (active && width >= 50.);
             let show_title = width >= 64. && (!show_close || width >= 86.);
+            let working = page
+                .target
+                .chat_id()
+                .is_some_and(|id| self.chat.working(id));
             let done = page
                 .target
                 .chat_id()
@@ -778,9 +838,17 @@ impl Board {
                                 .size(px(7.)),
                         )
                     })
-                    .when(width >= 18., |el| el.child(icon(glyph, tint).size(px(14.))))
+                    .when(width >= 18., |el| {
+                        if working && !show_title {
+                            el.child(motion::spin(icon("refresh", self.accent.light)))
+                        } else {
+                            el.child(icon(glyph, tint).size(px(14.)))
+                        }
+                    })
                     .when(width < 18., |el| {
-                        el.bg(rgb(if done {
+                        el.bg(rgb(if working {
+                            self.accent.light
+                        } else if done {
                             0x54a7ff
                         } else if active {
                             self.accent.light
@@ -789,12 +857,31 @@ impl Board {
                         }))
                     })
                     .when(show_title, |el| {
-                        el.child(
-                            label(title, if active { FG } else { MUTED }, 13.)
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
-                        )
+                        if working {
+                            let available = (width - if show_close { 58. } else { 30. }).max(14.);
+                            let mut short = title
+                                .chars()
+                                .take((available / 7.) as usize)
+                                .collect::<String>();
+                            if short.len() < title.len() {
+                                short.pop();
+                                short.push('…');
+                            }
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(motion::activity(&short)),
+                            )
+                        } else {
+                            el.child(
+                                label(title, if active { FG } else { MUTED }, 13.)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                        }
                     })
                     .when(show_close, |el| {
                         el.child(dismiss().size(px(20.)).id(("close-tab", id)).on_click(
@@ -863,13 +950,34 @@ impl Board {
                     .id("reload-page")
                     .child(icon("refresh", MUTED))
                     .on_click(cx.listener(|b, _, _, cx| b.reload_page(cx))),
-            )
-            .child(
-                ghost()
-                    .id("github-link")
-                    .child(icon("open", MUTED))
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
             );
+        if target.number.is_none() {
+            for (i, path) in self.chat.repo_folders(&target.path).enumerate() {
+                let folder = path.to_owned();
+                head = head.child(
+                    ghost()
+                        .id(("repo-folder", i))
+                        .child(icon("folder", MUTED))
+                        .side_tip(format!("repo-folder-{i}"), self, cx, || {
+                            tooltip_label(format!("Open folder · {}", path.display()), FG)
+                        })
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            if folder.is_dir() {
+                                cx.open_with_system(&folder);
+                            } else {
+                                b.error = Some("The connected repository folder is unavailable.");
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+        }
+        head = head.child(
+            ghost()
+                .id("github-link")
+                .child(icon("open", MUTED))
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+        );
         let mut body = col()
             .gap(px(14.))
             .child(head)
@@ -879,7 +987,9 @@ impl Board {
                     .line_height(px(30.))
                     .whitespace_normal(),
             )
-            .when_some(page.error, |el, e| el.child(label(e, RED, 13.)));
+            .when_some(page.error, |el, e| {
+                el.child(retry_row("retry-page", e, cx, |b, cx| b.reload_page(cx)))
+            });
         let Some(v) = page.value.as_ref() else {
             return body.when(page.loading, |el| {
                 el.child(motion::loading(skeleton(false)))
@@ -1283,4 +1393,28 @@ fn changes_tabs_are_distinct_reused_and_restored() {
     assert_eq!(tabs.current().unwrap().title(), "Changes · owner/repo");
     tabs.close_chat(7);
     assert!(tabs.pages.is_empty());
+}
+
+#[test]
+fn note_tabs_reuse_restore_and_stay_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tabs.json");
+    let mut tabs = Tabs::load(file.clone());
+    tabs.open_note(1, "First".into());
+    tabs.chat(1, "Chat".into());
+    tabs.open_note(2, "Second".into());
+    tabs.open_note(1, "First".into());
+    tabs.rename_note(1, "Updated".into());
+    assert_eq!(tabs.pages.len(), 3);
+    tabs.save(5).unwrap();
+    let mut tabs = Tabs::load(file);
+    assert_eq!(tabs.sidebar, 5);
+    assert_eq!(tabs.note_id(), Some(1));
+    assert_eq!(tabs.thread_id(), None);
+    let page = tabs.current().unwrap();
+    assert!(page.target.local());
+    assert_eq!(page.title(), "Updated");
+    tabs.close(page.id);
+    assert_eq!(tabs.pages.len(), 2);
+    assert!(Target::parse("note:invalid").is_none());
 }

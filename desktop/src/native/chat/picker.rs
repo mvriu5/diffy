@@ -63,8 +63,26 @@ fn parse(reply: &V) -> Result<Vec<Arc<V>>> {
 }
 impl Board {
     pub(super) fn load_picker(&mut self, cx: &mut Context<Self>) {
+        self.load_catalog(self.conversation().scope().to_owned(), cx);
+    }
+
+    pub(crate) fn note_candidates(&self) -> impl Iterator<Item = &Arc<V>> {
+        self.data
+            .assigned
+            .iter()
+            .chain(&self.data.reviews)
+            .chain(self.tabs.items())
+            .chain(
+                self.chat
+                    .catalogs
+                    .get("")
+                    .into_iter()
+                    .flat_map(|c| &c.items),
+            )
+    }
+
+    pub(crate) fn load_catalog(&mut self, scope: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
-        let scope = self.conversation().scope().to_owned();
         let cache = self.chat.catalogs.entry(scope.clone()).or_default();
         if cache.loading
             || cache

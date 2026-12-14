@@ -74,26 +74,34 @@ fn perform(api: &api::Backend, item: &V, merge: bool, choice: usize) -> Result<(
 }
 
 impl Board {
-    pub(super) fn item_buttons(&self, actions: Div, item: &V, cx: &mut Context<Self>) -> Div {
+    pub(super) fn close_control(
+        &self,
+        item: &V,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let target = item.clone();
-        let mut actions = actions.child(
-            button("Close")
-                .gap(px(ICON_GAP))
-                .when(!pr(item), |el| {
-                    el.child(motion::dropdown(
-                        self.panel == "item-action" && self.item_action.item["id"] == item["id"],
-                    ))
-                })
-                .id("close-item")
-                .on_click(cx.listener(move |b, _, _, cx| {
-                    b.item_action = Action {
-                        item: target.clone(),
-                        ..Default::default()
-                    };
-                    b.panel = "item-action".into();
-                    cx.notify()
-                })),
-        );
+        button(if pr(item) { "Close PR" } else { "Close" })
+            .gap(px(ICON_GAP))
+            .when(!pr(item), |el| {
+                el.child(motion::dropdown(
+                    self.panel == "item-action" && self.item_action.item["id"] == item["id"],
+                ))
+            })
+            .id("close-item")
+            .on_click(cx.listener(move |b, _, _, cx| {
+                b.item_action = Action {
+                    item: target.clone(),
+                    ..Default::default()
+                };
+                b.panel = "item-action".into();
+                cx.notify()
+            }))
+    }
+    pub(super) fn item_buttons(&self, actions: Div, item: &V, cx: &mut Context<Self>) -> Div {
+        let mut actions = actions;
+        if !pr(item) {
+            actions = actions.child(self.close_control(item, cx));
+        }
         if pr(item) {
             let target = item.clone();
             let preferred = METHODS
@@ -101,25 +109,22 @@ impl Board {
                 .position(|m| item["repository"]["viewerDefaultMergeMethod"] == m.0)
                 .filter(|i| allowed(item, *i))
                 .or_else(|| (0..METHODS.len()).find(|&i| allowed(item, i)));
-            actions = actions.child(
-                button("Merge")
-                    .id("merge-item")
-                    .when(preferred.is_none(), |el| {
-                        el.tab_stop(false).opacity(0.45).cursor_default()
-                    })
-                    .when_some(preferred, |el, i| {
-                        primary(self.accent, el).on_click(cx.listener(move |b, _, _, cx| {
+            if let Some(choice) = preferred {
+                actions = actions.child(
+                    primary(self.accent, button("Merge").id("merge-item")).on_click(cx.listener(
+                        move |b, _, _, cx| {
                             b.item_action = Action {
                                 item: target.clone(),
                                 merge: true,
-                                choice: i,
+                                choice,
                                 ..Default::default()
                             };
                             b.panel = "item-action".into();
                             cx.notify()
-                        }))
-                    }),
-            );
+                        },
+                    )),
+                );
+            }
         }
         actions
     }

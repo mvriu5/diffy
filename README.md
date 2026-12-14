@@ -46,10 +46,59 @@ Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through tabs, Ctrl+W to close the
 active tab and Alt+Left or Alt+Right for history. Press R to refresh. The
 external link in the page header opens the item on GitHub.
 
+**Notes**
+
+Open **Notes** in the sidebar and choose **+ New note** or select an existing
+note. Each note opens in its own tab. Press Enter in the title to start
+writing Markdown. The editor formats text in place while preserving the
+Markdown source. Select text to open the formatting toolbar. Ctrl+B,
+Ctrl+I and Ctrl+K apply bold, italics and links to the selection.
+
+- Type `/` at the start of a word to insert a heading, list, task, quote,
+  code block, divider or table. Use the arrow keys and Enter, or click a
+  suggestion. Escape dismisses the menu.
+- Type `@` to find GitHub issues and pull requests by title, repository
+  or number. Suggestions include dashboard items, open tabs and the recent
+  GitHub catalog used by Chat. Selecting a result clears the query and adds
+  one badge below the title. Click the badge to open its tab or the × to
+  remove the link. Exports include these links above the note text.
+- Right-click a note in the list or open the three-dot menu in the editor
+  to pin, unpin, export or delete it. Deletion requires confirmation and
+  closes the note’s tab.
+- **Import .md** copies a UTF-8 Markdown file into a new note. A leading
+  level-one heading becomes the title, otherwise Gitboard uses the filename.
+  **Export Markdown** converts compact references to GitHub links. **Export PDF**
+  produces a paginated text document. Choose a new filename for each export.
+
+Gitboard saves changes automatically in the local, unencrypted
+`notes-<login>.sqlite3` database in the Gitboard configuration directory.
+After 400 ms without edits, Gitboard writes the latest version in the background.
+**Saving...** changes to **Saved** when the write finishes. Closing a tab keeps
+the note on this device. Quitting or signing out flushes outstanding writes.
+If a write fails, use **Retry** before quitting or signing out.
+
 **Actions**
-- Your latest workflow runs across all repositories
+
+The feed lists up to ten runs with your GitHub login as the actor per repository.
+Gitboard checks the 20 most recently pushed repositories first, skips archived
+repositories and displays results as they arrive. Choose **Load more repositories**
+to extend the feed by another page. If a repository fails, its previous results
+remain visible. **Retry** fetches only the failed repositories.
+
+While Actions is in the foreground, Gitboard checks repositories with active
+runs about every 15 seconds. The full refresh interval increases by one minute
+per loaded page. Dashboard sync normally runs once per minute, slows down when
+the window is inactive and backs off after repeated errors. **R** refreshes the
+current feed manually.
 
 **Review**
+
+PRs with failed checks open on **Pipeline** by default. Failed checks are
+highlighted with links to their logs when available. **Changes requested**
+opens the history. **More** contains Copy link and, when available, Close PR.
+Merge appears when the checks, permissions and repository settings allow it.
+Diff views render the visible lines as you scroll.
+
 - With an empty search, see up to five recent review requests, with ready PRs ahead of drafts. Use the arrow keys and Enter to start a review.
 - Find pull requests assigned to you for review, inspect files and comment on selected lines
 - Review progress is stored per account and pull request. Changed files become unchecked when reopened.
@@ -139,6 +188,26 @@ and cached image downloads. Authenticated downloads stay in memory.
    **Settings → Notifications → Chat response complete** controls the tab dot and sound.
    Stop requests interrupt the CLI. Inspect partial edits before retrying.
 
+The **Agents** list at the top of Chat puts conversations that need attention
+first, followed by active work and results. A small blue dot on the Chat icon
+appears while any agent is running. Working chat tabs shimmer or show a spinner
+when space is tight.
+Open a chat, inspect its worktree changes or follow its pull request directly
+from the list. Background worktrees are checked when the agent stops. Open the
+changes view for live updates.
+
+**Related work** on an issue shows chats that reference it, including the branch
+and actions for available worktrees. A chat started with Build remembers its
+origin even if the issue is removed from Sources. When creating a draft PR in
+the same repository, the confirmation shows the `Refs #123` reference that
+will be included in the PR description. This reference leaves the issue open.
+
+Click **Build** in an expanded open issue or its tab to start a new Agent
+chat with the issue attached. With a connected AI provider and exactly one
+matching local checkout, the agent starts implementing and testing immediately.
+Otherwise, choose the repository or connect a provider and send the prepared
+request with **Ctrl+Enter**. Your existing chat draft stays separate.
+
 **Ask** and **Plan** request read-only operation. **Agent** creates a linked
 Git worktree under the local application data directory in
 `Gitboard/worktrees`, on a dedicated `codex/gitboard-…` branch. Its starting
@@ -146,8 +215,12 @@ point is the last commit of the selected local branch, or the current
 branch if the field is empty. Fetch changes yourself if needed. Other
 messages in that chat use the same worktree. Codex uses workspace-write
 for edits and tests. Claude's normal editing tool list excludes shell
-commands. **Full access** requires explicit approval for each message.
-It allows commands outside the checkout, including access to network
+commands. Use the shield to allow **Full access** for the current chat.
+**Allow** keeps the draft intact. Click the highlighted shield to revoke
+access for future messages. The choice persists with the chat. Under
+**Settings → AI**, enabling full access by default hides the shield and
+applies to Agent mode in all chats. Ask and Plan remain restricted.
+Full access allows commands outside the checkout, including access to network
 services, credentials and Git publishing. A worktree separates files and
 branches and shares Git metadata with the original checkout. Only grant
 access to trusted projects and prompts.

@@ -8,6 +8,7 @@ mod api;
 mod cache;
 mod chat;
 mod compose;
+mod dashboard;
 mod data;
 mod details;
 mod editors;
@@ -19,6 +20,7 @@ mod login;
 mod lookups;
 mod markdown;
 mod media;
+mod notes;
 mod notifications;
 mod panels;
 mod pipeline;
@@ -32,6 +34,8 @@ mod tips;
 use tips::SideTip;
 mod ui;
 use ui::*;
+mod actions;
+mod sync;
 mod workflows;
 fn radio(accent: settings::Accent, selected: bool) -> Div {
     row()
@@ -151,6 +155,24 @@ fn col() -> Div {
 const SIDEBAR_WIDTH: f32 = 48.;
 const CONTENT_INSET: f32 = 8.;
 const CONTENT_BORDER: f32 = 1.;
+const PAGE_TOP: f32 = 32.;
+const PAGE_LEFT: f32 = 24.;
+const PAGE_RIGHT: f32 = 38.;
+
+impl Board {
+    // Mirror the space above the message below it, including tabs and the page toolbar.
+    fn empty_state(&self, window: &Window, gap: f32) -> Div {
+        let top =
+            self.tabs.height() + CONTENT_INSET + CONTENT_BORDER + PAGE_TOP + BUTTON_HEIGHT + gap;
+        let offset = SIDEBAR_WIDTH + PAGE_LEFT - CONTENT_INSET - PAGE_RIGHT;
+        col()
+            .flex_none()
+            .h((window.viewport_size().height - px(2. * top)).max(px(112.)))
+            .pr(px(offset))
+            .items_center()
+            .justify_center()
+    }
+}
 
 fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
     let path = match name {
@@ -162,6 +184,9 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
         }
         "chat" => {
             "M5 3h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z M6 8v2h12V8Z M6 12v2h8v-2Z"
+        }
+        "notes" => {
+            "M5 2h10l5 5v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm9 2v5h5ZM7 11v2h9v-2Zm0 4v2h7v-2Z"
         }
         "notifications" => {
             "M12 1a2 2 0 0 1 2 2v.35A7 7 0 0 1 19 10v3.2l2.1 3.2A1.35 1.35 0 0 1 20 18.5H4a1.35 1.35 0 0 1-1.1-2.1L5 13.2V10a7 7 0 0 1 5-6.65V3a2 2 0 0 1 2-2ZM9 20a3 3 0 0 0 6 0Z"
@@ -178,11 +203,15 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
 fn icon(name: &str, color: u32) -> gpui::Svg {
     let path = match name {
         "check" => r#"<path d="M2.5 8.5 6 12 13.5 4.5"/>"#,
+        "folder" => {
+            r#"<path d="M1.5 4a1.5 1.5 0 0 1 1.5-1.5h3l2 2h5A1.5 1.5 0 0 1 14.5 6v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 12Z"/>"#
+        }
         "copy" => {
             r#"<rect x="5" y="5" width="9" height="9" rx="2"/><path d="M3 11H2V3q0-1 1-1h7v1"/>"#
         }
         "workflow" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M6.5 5.5l4 2.5-4 2.5Z"/>"#,
         "release" => r#"<path d="M2.5 8.5l6-6h5v5l-6 6Z"/><circle cx="10.75" cy="5.25" r=".75"/>"#,
+        "note" => r#"<path d="M3 1.5h7l3 3v10H3ZM9.5 2v3h3M6 8h4M6 11h3"/>"#,
         "discussion" => r#"<path d="M2.5 3.5h8v6h-5l-3 2.5Z M10.5 6h3v6l-2-1.5h-4.5"/>"#,
         "pencil" => {
             r#"<path d="M2 14l3.5-.8L14 4.7a1.2 1.2 0 0 0 0-1.7l-1-1a1.2 1.2 0 0 0-1.7 0l-8.5 8.5L2 14ZM10 3.5l2.5 2.5"/>"#
@@ -299,6 +328,7 @@ const FIELDS: [(Field, &str, bool); 15] = [
 
 #[derive(Default)]
 struct Board {
+    notes: notes::State,
     chat: chat::State,
     tabs: tabs::Tabs,
     lookups: lookups::Lookups,
@@ -343,7 +373,7 @@ struct Board {
     hover_task: Option<gpui::Task<()>>,
     tip_hover: Option<(String, gpui::Task<()>)>,
     active_tip: Option<String>,
-    page_scroll: [std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>; 5],
+    page_scroll: [std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>; 6],
     unread: Option<HashMap<String, String>>,
     bell_time: Option<std::time::Instant>,
     notification_request: usize,
@@ -353,7 +383,9 @@ struct Board {
     busy: bool,
     auth_code: Option<String>,
     signed_out: bool,
-    loading_runs: bool,
+    feed: actions::Feed,
+    polling: sync::Polling,
+    dashboard: dashboard::Cache,
     settings_pending: bool,
     settings_tab: settings::Tab,
     settings_loaded: bool,
@@ -362,7 +394,7 @@ struct Board {
     usage_request: usize,
     usage_loading: HashSet<String>,
     saved: bool,
-    scroll: [gpui::ScrollHandle; 5],
+    scroll: [gpui::ScrollHandle; 6],
     error: Option<&'static str>,
     tab: usize,
     filter: usize,
@@ -583,43 +615,20 @@ impl Board {
         board.init_fields(cx);
         board.refresh(cx);
         board.init_usage(cx);
-        let mut ticks = 0;
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            loop {
-                executor.timer(std::time::Duration::from_secs(60)).await;
-                if this
-                    .update(cx, |b, cx| {
-                        ticks += 1;
-                        if ticks % 5 == 0
-                            && b.usage_loading.is_empty()
-                            && b.api.is_some()
-                            && b.settings["active"].is_string()
-                        {
-                            b.load_usage(cx);
-                        }
-                        if b.panel.is_empty()
-                            && b.api.is_some()
-                            && !b.busy
-                            && !b.tabs.review().sending
-                        {
-                            if b.tab == 2 || b.tabs.review_item().is_some() {
-                                b.refresh_notifications(cx)
-                            }
-                            if b.tab == 2 {
-                                b.load_runs(cx)
-                            } else if b.tabs.review_item().is_none() {
-                                b.refresh(cx)
-                            }
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let owner = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            owner
+                .update(cx, |b, cx| {
+                    if b.notes.flush() {
+                        return true;
+                    }
+                    b.error = Some("Could not save your notes. Retry before closing.");
+                    cx.notify();
+                    false
+                })
+                .unwrap_or(true)
+        });
+        board.start_polling(window, cx);
         board
     }
     fn login(&mut self, cx: &mut Context<Self>) {
@@ -663,216 +672,6 @@ impl Board {
         })
         .detach()
     }
-    fn manual_refresh(&mut self, cx: &mut Context<Self>) {
-        self.lookups = Default::default();
-        self.refresh(cx)
-    }
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.signed_out || self.busy {
-            return;
-        }
-        self.busy = true;
-        self.error = None;
-        let seq = self.edits.seq;
-        cx.notify();
-        let current = self.api.clone();
-        let previous = self.data.clone();
-        let started = std::time::Instant::now();
-        let (sender, receiver) = async_channel::bounded::<(Arc<api::Backend>, Arc<Overview>)>(1);
-        let preview = cx.spawn(async move |this, cx| {
-            let Ok((api, snapshot)) = receiver.recv().await else {
-                return;
-            };
-            let check = cx.background_spawn(async move {
-                snapshot.validate(&api).then(|| {
-                    let avatar = cached_viewer_avatar(&api, &snapshot);
-                    (api, snapshot, avatar)
-                })
-            });
-            if let Some((api, data, avatar)) = check.await {
-                let _ = this.update(cx, |b, cx| {
-                    if b.busy && b.api.is_none() {
-                        if std::env::var_os("GITBOARD_TIMINGS").is_some() {
-                            eprintln!("Gitboard: validated preview {:?}", started.elapsed());
-                        }
-                        b.api = Some(api);
-                        b.avatars.extend(avatar);
-                        b.data = data;
-                        b.restore_tabs();
-                        cx.notify();
-                    }
-                });
-            }
-        });
-        let task = cx.background_spawn(async move {
-            let Some(token) = github::token()? else {
-                return Ok(None);
-            };
-            let (api, previous, new_session) = match current {
-                Some(api) if api.uses_token(&token) => (api, Some(previous), false),
-                _ => {
-                    let api = Arc::new(api::Backend::new(token)?);
-                    let snapshot = Overview::cached(&api).map(Arc::new);
-                    if current.is_none()
-                        && let Some(data) = &snapshot
-                    {
-                        let _ = sender.try_send((api.clone(), data.clone()));
-                    }
-                    (api, snapshot, true)
-                }
-            };
-            drop(sender);
-            let ready = started.elapsed();
-            let data = overview(&api, previous.as_deref())?;
-            if std::env::var_os("GITBOARD_TIMINGS").is_some() {
-                eprintln!(
-                    "Gitboard: auth/client {:?}, overview {:?}, total {:?}",
-                    ready,
-                    started.elapsed() - ready,
-                    started.elapsed()
-                );
-            }
-            let avatar = if new_session {
-                cached_viewer_avatar(&api, &data)
-            } else {
-                None
-            };
-            Ok::<_, &'static str>(Some((api, data, avatar)))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            drop(preview);
-            let _ = this.update(cx, |b, cx| {
-                b.busy = false;
-                match result {
-                    Ok(None) => {
-                        // Missing credentials are a normal first launch, not an error.
-                        b.api = None;
-                        b.tabs = Default::default();
-                        b.chat = Default::default();
-                        b.reset_notifications();
-                        b.insights = Default::default();
-                        b.reset_media(cx);
-                        b.profile = Default::default();
-                        b.data = Default::default();
-                        b.tab = 0;
-                        b.panel.clear();
-                        b.details.clear();
-                        b.avatars.clear();
-                        b.open_row = None;
-                    }
-                    Ok(Some((api, mut data, avatar))) => {
-                        if b.api.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &api)) {
-                            b.tabs = Default::default();
-                            b.chat = Default::default();
-                            b.reset_notifications();
-                            b.insights = Default::default();
-                            b.reset_media(cx);
-                            b.lookups = Default::default();
-                            b.profile = Default::default();
-                            b.meta_generation += 1;
-                            b.edits = Default::default();
-                            b.pending_pulls = Default::default();
-                            b.avatars.clear();
-                            b.details.clear();
-                            b.open_row = None;
-                            b.form = Default::default();
-                            b.panel.clear();
-                        }
-                        if !data.unchanged(&b.data) {
-                            let snapshot = data.clone();
-                            let cache_api = api.clone();
-                            cx.background_spawn(async move { snapshot.save(&cache_api) })
-                                .detach();
-                        }
-                        if let Some((url, image)) = avatar {
-                            b.avatars.entry(url).or_insert(image);
-                        }
-                        b.observe_pulls(&data);
-                        b.pending_pulls.reconcile(&mut data);
-                        b.api = Some(api.clone());
-                        b.refresh_notifications(cx);
-                        b.load_pushes(cx);
-                        let data = Arc::new(data);
-                        b.data = data.clone();
-                        b.restore_tabs();
-                        b.edits.settle(seq);
-                        b.sync_details(cx);
-                        b.reload_page(cx);
-                        let viewer_url = avatar_url(&data.viewer).to_owned();
-                        let known = b.avatars.keys().cloned().collect();
-                        cx.spawn(async move |this, cx| {
-                            let urls = cx
-                                .background_spawn(async move { avatar_urls(&data, known) })
-                                .await;
-                            // Show a newly downloaded profile picture without waiting for other users.
-                            let first = usize::from(urls.first() == Some(&viewer_url));
-                            let (viewer, others) = urls.split_at(first);
-                            for chunk in viewer.chunks(1).chain(others.chunks(12)) {
-                                let owner = api.clone();
-                                let batch = chunk.to_vec();
-                                let images = cx
-                                    .background_spawn(async move {
-                                        load_avatars(&owner, batch.iter().map(String::as_str))
-                                    })
-                                    .await;
-                                if !this
-                                    .update(cx, |b, cx| {
-                                        if !b
-                                            .api
-                                            .as_ref()
-                                            .is_some_and(|current| Arc::ptr_eq(current, &api))
-                                        {
-                                            return false;
-                                        }
-                                        if !images.is_empty() {
-                                            b.avatars.extend(images);
-                                            cx.notify();
-                                        }
-                                        true
-                                    })
-                                    .unwrap_or(false)
-                                {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
-                        if b.tab == 2 {
-                            b.load_runs(cx)
-                        }
-                    }
-                    Err(e) => b.error = Some(e),
-                }
-                cx.notify()
-            });
-        })
-        .detach();
-    }
-    fn load_runs(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
-        if self.loading_runs {
-            return;
-        }
-        self.loading_runs = true;
-        let login = text(&self.data.viewer, "login").to_owned();
-        let task = cx.background_spawn(async move { runs(&api, &login) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |b, cx| {
-                b.loading_runs = false;
-                match result {
-                    Ok(v) => {
-                        b.runs = v;
-                        b.sync_jobs(cx)
-                    }
-                    Err(e) => b.error = Some(e),
-                }
-                cx.notify()
-            });
-        })
-        .detach();
-    }
     fn avatar(&self, user: &V) -> Div {
         let mut view = row()
             .size(px(20.))
@@ -905,12 +704,13 @@ impl Board {
         // Page IDs also index scroll state and keyboard navigation.
         for (index, name, title) in [
             (0, "home", "Home"),
-            (1, "review", "Review"),
-            (2, "actions", "Actions"),
             (4, "chat", "Chat"),
+            (5, "notes", "Notes"),
+            (2, "actions", "Actions"),
+            (1, "review", "Review"),
             (3, "notifications", "Notifications"),
-            (5, "settings", "Settings"),
-            (6, "profile", "Profile"),
+            (6, "settings", "Settings"),
+            (7, "profile", "Profile"),
         ] {
             if name == "notifications" {
                 rail = rail.child(div().flex_1());
@@ -950,6 +750,15 @@ impl Board {
                         el.child(image)
                     }
                 })
+                .when(name == "chat" && self.chat.has_running_agent(), |el| {
+                    el.child(
+                        dot(0x54a7ff)
+                            .absolute()
+                            .top(px(1.))
+                            .right(px(1.))
+                            .size(px(6.)),
+                    )
+                })
                 .when(name == "notifications" && count > 0, |el| {
                     el.child(
                         label(
@@ -978,7 +787,7 @@ impl Board {
                 .side_tip(name, self, cx, || tooltip_label(title, FG))
                 .on_click(cx.listener(move |b, _, _, cx| {
                     b.hover_tip(name, false, cx);
-                    if index < 5 {
+                    if index < 6 {
                         b.tabs.visit(None);
                         b.tab = index;
                         b.panel.clear();
@@ -997,520 +806,6 @@ impl Board {
         rail
     }
 
-    // A missing entry uses the row itself. None hides the PR chip when its issue is visible.
-    fn status_sources(&self) -> HashMap<&str, Option<&Arc<V>>> {
-        let items: Vec<_> = self
-            .data
-            .assigned
-            .iter()
-            .filter(|i| {
-                self.preferences
-                    .assigned_visible(i, text(&self.data.viewer, "login"))
-            })
-            .chain(
-                self.data
-                    .reviews
-                    .iter()
-                    .filter(|i| self.preferences.review_visible(i)),
-            )
-            .filter(|i| !self.preferences.group_bots() || !dependency(i))
-            .collect();
-        let (children, _) = links(&items);
-        let mut sources = HashMap::new();
-        for issue in items.into_iter().filter(|item| !pr(item)) {
-            let id = text(issue, "id");
-            let Some(pulls) = children.get(id) else {
-                continue;
-            };
-            let source = std::iter::once(issue)
-                .chain(pulls.iter().copied())
-                .find(|item| self.status_of(item)["name"].is_string())
-                .unwrap_or(issue);
-            sources.insert(id, Some(source));
-            for pull in pulls {
-                sources
-                    .entry(text(pull, "id"))
-                    .or_insert(if matches!(self.filter, 2 | 3) {
-                        Some(source)
-                    } else {
-                        None
-                    });
-            }
-        }
-        sources
-    }
-    fn item(
-        &self,
-        item: &Arc<V>,
-        review: bool,
-        parent_issue: Option<&V>,
-        parent: bool,
-        statuses: &HashMap<&str, Option<&Arc<V>>>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let id = text(item, "id").to_owned();
-        let sub = parent_issue.is_some();
-        let row_id = match parent_issue {
-            Some(issue) => format!(
-                "{review}-child:{}-{id}",
-                text(issue, "id").replace('-', "%2D")
-            ),
-            None => format!("{review}-false-{id}"),
-        };
-        let open = self.open_row.as_ref() == Some(&row_id);
-        let unfolded = open || self.folding.contains_key(&row_id);
-        let chosen = self.cursor.as_ref() == Some(&row_id);
-        self.rows
-            .borrow_mut()
-            .0
-            .push((row_id.clone(), item.clone()));
-        let bounds = self.row_bounds.clone();
-        let measured = row_id.clone();
-        // Preserve the exact layout and keyboard order while omitting expensive
-        // controls outside the viewport. Expanded/animating rows keep their real height.
-        let scroll = self.scroll[0].clone();
-        let virtualize =
-            !unfolded && !chosen && self.data.assigned.len() + self.data.reviews.len() > 80;
-        let in_range = |bounds: Bounds<gpui::Pixels>, view: Bounds<gpui::Pixels>| {
-            bounds.bottom() >= view.top() - px(400.) && bounds.top() <= view.bottom() + px(400.)
-        };
-        let visible = !virtualize
-            || bounds.borrow().get(&row_id).map_or_else(
-                || self.rows.borrow().0.len() <= 60,
-                |b| in_range(*b, scroll.bounds()),
-            );
-        let measure = gpui::canvas(
-            move |b, window, _| {
-                bounds.borrow_mut().insert(measured.clone(), b);
-                if virtualize && visible != in_range(b, scroll.bounds()) {
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
-        if !visible {
-            return div()
-                .relative()
-                .flex_none()
-                .h(px(if sub { CHILD_HEIGHT } else { ROW_HEIGHT }))
-                .child(measure);
-        }
-        let mut line = row()
-            .relative()
-            .group(gpui::SharedString::from(format!("row-{row_id}")))
-            .child(measure)
-            .when(chosen && !open, |el| {
-                el.bg(rgb(self.accent.dark)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb(self.accent.light)),
-                )
-            })
-            // A parent that is unfolded: the line to its sub-items starts under its icon.
-            .when(parent && unfolded, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(INSET + 8.))
-                        .top(px(29.))
-                        .bottom_0()
-                        .w(px(1.))
-                        .bg(rgb(CONTROL_LINE)),
-                )
-            })
-            .when(open, |el| {
-                el.bg(rgb(self.accent.dark)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb(self.accent.light)),
-                )
-            })
-            .when(self.panel.is_empty(), |el| {
-                el.child(self.hover.spot(open, self.accent))
-            })
-            .w_full()
-            .h(px(if sub { CHILD_HEIGHT } else { ROW_HEIGHT - 1. }))
-            .px(px(INSET))
-            .gap(px(ICON_GAP));
-        if sub {
-            line = line.child(
-                div()
-                    .w(px(12.))
-                    .h(px(26.))
-                    .relative()
-                    .ml(px(8.))
-                    .top(px(-13.))
-                    .border_l_1()
-                    .border_b_1()
-                    .border_color(rgb(CONTROL_LINE))
-                    .rounded_bl(px(SMALL_RADIUS)),
-            )
-        }
-        line = line.child(div().mr(px(4.)).child(icon(
-            if pr(item) { "pr" } else { "issue" },
-            if item["isDraft"] == true {
-                DIM
-            } else if chosen || open {
-                self.accent.light
-            } else {
-                MUTED
-            },
-        )));
-        if review
-            || parent_issue.is_some_and(|issue| repo(issue) != repo(item))
-            || (!pr(item) && !assigned_to(item, text(&self.data.viewer, "login")))
-        {
-            line = line.child(
-                self.repo_link(repo(item), DIM, META, cx)
-                    .max_w(px(if self.compact { 62. } else { 150. }))
-                    .truncate(),
-            )
-        }
-        let target = item.clone();
-        line = line
-            .child(label(format!("#{}", number(item)), DIM, META).flex_none())
-            .child(
-                label(
-                    text(item, "title").to_owned(),
-                    if sub { MUTED } else { FG },
-                    TITLE,
-                )
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .id(gpui::SharedString::from(format!("title-{row_id}")))
-                .hover(|s| s.underline())
-                .cursor_pointer()
-                .on_click(cx.listener(move |b, _, _, cx| {
-                    cx.stop_propagation();
-                    b.open_item(&target, cx)
-                })),
-            );
-        line = line.child(div().flex_1());
-        let badges = self.reviewer_badges(item, &row_id, cx);
-        let open_issue = !pr(item) && !review;
-        line = line.child(badges).child(
-            row()
-                .flex_none()
-                .w(px(if self.compact { 110. } else { 136. }))
-                .gap(px(ICON_GAP))
-                .justify_end()
-                .when(open_issue, |el| {
-                    el.child(self.blocked_icon(item, &row_id, cx))
-                })
-                .when_some(
-                    statuses.get(id.as_str()).copied().unwrap_or(Some(item)),
-                    |el, source| el.child(self.status_chip(source, &row_id, cx)),
-                ),
-        );
-        let state = text(
-            &item["commits"]["nodes"][0]["commit"]["statusCheckRollup"],
-            "state",
-        );
-        line = line
-            .child(
-                row()
-                    .flex_none()
-                    .w(px(if self.compact { 32. } else { 44. }))
-                    .justify_end()
-                    .gap(px(10.))
-                    .when(item["mergeable"] == "CONFLICTING", |el| {
-                        el.child(self.conflict_badge(item, cx))
-                    })
-                    .when(!state.is_empty(), |el| {
-                        el.child(self.pipeline_dot(item, "row-pipeline", cx))
-                    }),
-            )
-            .child(
-                div()
-                    .ml(px(if self.compact { 0. } else { 6. }))
-                    .opacity(if open || chosen { 1. } else { 0.6 })
-                    .group_hover(format!("row-{row_id}"), |s| s.opacity(1.))
-                    .child(motion::chevron(open, DIM)),
-            );
-        let data = item.clone();
-        let hovered = item.clone();
-        let fold_key = row_id.clone();
-        let result = col()
-            .flex_none()
-            .when(!sub, |el| el.border_t_1().border_color(rgb(LINE)))
-            .child(
-                line.id(gpui::SharedString::from(row_id.clone()))
-                    .cursor_pointer()
-                    .on_mouse_move(|_, window, _| window.refresh())
-                    .on_hover(cx.listener(move |b, inside: &bool, window, cx| {
-                        window.refresh();
-                        b.hover_task = None;
-                        if *inside && !open && b.panel.is_empty() {
-                            b.prefetch_detail(hovered.clone(), cx);
-                        }
-                    }))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        b.cursor = Some(row_id.clone());
-                        if open {
-                            b.open_row = None;
-                            b.fold(&row_id, cx);
-                        } else {
-                            if let Some(previous) = b.open_row.take() {
-                                b.fold(&previous, cx)
-                            }
-                            b.open_row = Some(row_id.clone());
-                            b.load_detail(&data, cx);
-                        }
-                        cx.notify()
-                    })),
-            );
-        result.children(self.foldable(&fold_key, open, || {
-            div()
-                .relative()
-                .child(self.item_detail(item, review, sub, cx))
-                .when(parent, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .left(px(INSET + 8.))
-                            .top_0()
-                            .bottom_0()
-                            .w(px(1.))
-                            .bg(rgb(CONTROL_LINE)),
-                    )
-                })
-        }))
-    }
-    fn group(
-        &self,
-        name: &str,
-        items: Vec<&Arc<V>>,
-        review: bool,
-        statuses: &HashMap<&str, Option<&Arc<V>>>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let key = name.to_string();
-        let closed = self.collapsed.contains(name);
-        let prs = items.iter().filter(|v| pr(v)).count();
-        let issues = items.len() - prs;
-        let group = card().child(
-            row()
-                .id(gpui::SharedString::from(key.clone()))
-                .cursor_pointer()
-                .bg(rgb(SURFACE))
-                .px(px(INSET))
-                .gap(px(7.))
-                .h(px(ROW_HEIGHT))
-                .child(motion::chevron(!closed, DIM))
-                .child(
-                    self.repo_link(&key, FG, 14., cx)
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(div().flex_1())
-                .when(issues > 0, |el| {
-                    el.child(label(format!("{issues} Issues"), MUTED, 12.))
-                })
-                .when(prs > 0, |el| {
-                    el.child(label(format!("{prs} PRs"), MUTED, 12.))
-                })
-                .on_click(cx.listener(move |b, _, _, cx| {
-                    if !b.collapsed.contains(&key) {
-                        b.fold(&format!("group-{key}"), cx)
-                    }
-                    toggle(&mut b.collapsed, &key);
-                    cx.notify()
-                })),
-        );
-        let body = self.foldable(&format!("group-{name}"), !closed, || {
-            self.group_body(name, &items, review, statuses, cx)
-        });
-        group.children(body)
-    }
-    fn group_body(
-        &self,
-        name: &str,
-        items: &[&Arc<V>],
-        review: bool,
-        statuses: &HashMap<&str, Option<&Arc<V>>>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut group = col().w_full();
-        let grouped = self.preferences.group_bots();
-        let (children, nested) = if review {
-            Default::default()
-        } else {
-            links(
-                &items
-                    .iter()
-                    .copied()
-                    .filter(|i| !grouped || !dependency(i))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        for item in items {
-            let id = text(item, "id");
-            if (grouped && dependency(item)) || nested.contains(id) {
-                continue;
-            }
-            let pulls = children.get(id);
-            group = group.child(self.item(item, review, None, pulls.is_some(), statuses, cx));
-            if let Some(pulls) = pulls {
-                for child in pulls {
-                    group = group.child(self.item(child, false, Some(item), false, statuses, cx))
-                }
-                group = group.child(div().h(px(1.)))
-            }
-        }
-        let deps: Vec<_> = items.iter().filter(|i| dependency(i)).collect();
-        if grouped && !deps.is_empty() {
-            let key = format!("deps{name}");
-            let shown = self.expanded.contains(&key);
-            let failures = deps
-                .iter()
-                .filter(|v| {
-                    v["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] == "FAILURE"
-                })
-                .count();
-            group = group.child(
-                row()
-                    .id(gpui::SharedString::from(key.clone()))
-                    .cursor_pointer()
-                    .bg(rgb(HOVER))
-                    .h(px(40.))
-                    .px(px(INSET))
-                    .gap(px(10.))
-                    .child(icon("package", MUTED))
-                    .child("Dependency Updates")
-                    .child(div().flex_1())
-                    .when(failures > 0, |el| {
-                        el.child(label(format!("{failures} failed"), RED, 12.))
-                    })
-                    .child(label(format!("{} PRs", deps.len()), MUTED, 12.))
-                    .child(motion::chevron(shown, DIM))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        if b.expanded.contains(&key) {
-                            b.fold(&key, cx)
-                        }
-                        toggle(&mut b.expanded, &key);
-                        cx.notify()
-                    })),
-            );
-            group = group.children(self.foldable(&format!("deps{name}"), shown, || {
-                let mut list = col().w_full();
-                for item in &deps {
-                    list = list.child(self.item(item, review, None, false, statuses, cx))
-                }
-                list
-            }));
-        }
-        group
-    }
-    fn home(&self, cx: &mut Context<Self>) -> Div {
-        let data = &self.dashboard_data();
-        let prs = data.assigned.iter().filter(|i| pr(i)).count();
-        let mut filters = row().h(px(BUTTON_HEIGHT)).gap(px(ICON_GAP));
-        for (idx, count) in [
-            format!("{} Issues", data.assigned.len() - prs),
-            format!("{prs} Pull Requests"),
-            format!("{} Reviews", data.reviews.len()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if idx > 0 {
-                filters = filters.child(label("·", DIM, 13.))
-            }
-            filters = filters.child(
-                div()
-                    .child(motion::count(
-                        label(
-                            count,
-                            if self.filter == idx + 1 { FG } else { MUTED },
-                            CONTROL,
-                        )
-                        .font_weight(FontWeight::MEDIUM)
-                        .hover(|s| s.text_color(rgb(FG))),
-                        idx,
-                        [data.assigned.len() - prs, prs, data.reviews.len()][idx],
-                    ))
-                    .id(("filter", idx))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        b.filter = if b.filter == idx + 1 { 0 } else { idx + 1 };
-                        cx.notify()
-                    })),
-            );
-        }
-        // Page actions sit on the todo page itself, right of the filters.
-        let reloading = self.busy && self.api.is_some();
-        let refresh = ghost()
-            .id("refresh")
-            .when(reloading, |el| {
-                el.tab_stop(false)
-                    .cursor_default()
-                    .child(motion::spin(icon("refresh", MUTED)))
-            })
-            .when(!reloading, |el| el.child(icon("refresh", MUTED)))
-            .w(px(BUTTON_HEIGHT))
-            .px_0()
-            .justify_center()
-            .side_tip("refresh", self, cx, || tooltip_label("Refresh", FG))
-            .when(!reloading && self.api.is_some(), |el| {
-                el.on_click(cx.listener(|b, _, _, cx| b.action("refresh", cx)))
-            });
-        let actions = row()
-            .gap(px(CONTROL_GAP))
-            .child(
-                button("New issue")
-                    .id("plus")
-                    .when(self.api.is_some(), |el| {
-                        el.on_click(cx.listener(|b, _, _, cx| b.action("plus", cx)))
-                    }),
-            )
-            .child(refresh);
-        let mut body = col().gap(px(GROUP_GAP)).child(
-            row()
-                .mb(px(4.))
-                .child(filters)
-                .child(div().flex_1())
-                .child(actions),
-        );
-        let statuses = self.status_sources();
-        let grouped = filtered_groups(data, self.filter, self.preferences.group_bots());
-        for section in self.preferences.order {
-            use preferences::Section::*;
-            match section {
-                Reviews if matches!(self.filter, 0 | 3) && !data.reviews.is_empty() => {
-                    body = body.child(self.group(
-                        "Review requested",
-                        data.reviews.iter().collect(),
-                        true,
-                        &statuses,
-                        cx,
-                    ));
-                }
-                Assigned | Other if self.filter != 3 => {
-                    for ((other, name), rows) in &grouped {
-                        if *other != (section == Other) {
-                            continue;
-                        }
-                        let items = rows.clone();
-                        if !items.is_empty() {
-                            body = body.child(self.group(name, items, false, &statuses, cx));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        body
-    }
     fn review_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
         if let Some(item) = self.tabs.review_item() {
             return self.workspace(item, width, cx);
@@ -2078,6 +1373,9 @@ impl Board {
             cx.stop_propagation();
             return;
         }
+        if self.panel.is_empty() && self.note_key(e, window, cx) {
+            return;
+        }
         let typing = self.field_focused(window, cx);
         let k = &e.keystroke;
         if typing.is_none()
@@ -2100,7 +1398,7 @@ impl Board {
             && k.key == "enter"
             && (k.modifiers.control || k.modifiers.platform)
         {
-            self.send_chat(false, cx);
+            self.send_chat(cx);
             cx.stop_propagation();
             return;
         }
@@ -2353,6 +1651,7 @@ impl Board {
             }
             match k.key.as_str() {
                 "n" if self.tab == 0 => self.action("plus", cx),
+                "r" if self.tab == 2 && self.tabs.current().is_none() => self.load_runs(cx),
                 "r" => self.manual_refresh(cx),
                 "?" => self.action("help", cx),
                 "left" | "right" => self.action(&k.key, cx),
@@ -2422,6 +1721,7 @@ impl Render for Board {
         self.sync_worktree(cx);
         self.media.next_frame();
         self.sync_fields(window, cx);
+        self.sync_note(window, cx);
         {
             let menu = self.open_menu();
             let nav = self.nav.get_mut();
@@ -2446,7 +1746,7 @@ impl Render for Board {
         }
         let closing = self.closing_layer(window, cx);
         let detail = self.tabs.current();
-        let page_id = detail.map_or(self.tab, |t| t.id + 5);
+        let page_id = detail.map_or(self.tab, |t| t.id + 6);
         let (scroll, fade) = detail.map_or(
             (&self.scroll[self.tab], self.page_scroll[self.tab].clone()),
             |t| (&t.scroll, t.fade.clone()),
@@ -2469,8 +1769,11 @@ impl Render for Board {
                 912.
             }))
             .mx_auto()
-            .py(px(32.))
+            .py(px(PAGE_TOP))
             .gap(px(GROUP_GAP));
+        if let Some(e) = self.polling.error {
+            main = main.child(retry_row("sync-retry", e, cx, |b, cx| b.manual_refresh(cx)));
+        }
         if let Some(e) = self.error {
             main = main.child(label(e, RED, 13.))
         }
@@ -2485,21 +1788,35 @@ impl Render for Board {
                     13.,
                 ));
             }
+            if let Some(msg) = state.load_error {
+                main = main.child(if state.unsaved() || state.sending {
+                    label(msg, RED, 13.)
+                } else {
+                    retry_row("retry-review", msg, cx, |b, cx| b.retry_review(cx))
+                });
+            }
             if let Some(msg) = state.warning {
                 main = main.child(label(msg, RED, 13.));
             }
             main = main.child(self.review_page(content_width, cx));
+        } else if let Some(id) = self.tabs.note_id() {
+            main = main.child(self.note_page(id, window, cx));
         } else if chat_open {
             main = main.child(self.chat_page(cx));
         } else if let Some(t) = detail {
             main = main.child(self.tab_page(t, cx));
-        } else if self.tab == 2 && self.loading_runs && self.runs.is_empty() {
+        } else if self.tab == 2
+            && self.feed.loading
+            && self.runs.is_empty()
+            && self.feed.error.is_none()
+        {
             main = main.child(motion::loading(skeleton(true)));
         } else {
             main = main.child(motion::reveal(match self.tab {
                 1 => self.review_page(content_width, cx),
                 2 => self.actions(cx),
-                3 => self.notifications_page(cx),
+                3 => self.notifications_page(window, cx),
+                5 => self.notes_page(window, cx),
                 _ => self.home(cx),
             }))
         }
@@ -2537,19 +1854,24 @@ impl Render for Board {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .pl(px(24.))
-                    .pr(px(if wide { 34. } else { 38. }))
+                    .pl(px(PAGE_LEFT))
+                    .pr(px(if wide { 34. } else { PAGE_RIGHT }))
                     .child(motion::page(main, page_id)),
             )
             .when(chat_open, |el| {
                 el.child(self.chat_footer(
                     f32::from(window.viewport_size().height) - self.tabs.height(),
+                    window,
                     cx,
                 ))
             })
             .when(detail.is_some() || self.tab != 1 || wide, |el| {
                 el.child(workspace::page_scroll_track(scroll, fade, cx))
-            });
+            })
+            .when_some(self.tabs.note_id(), |el, id| {
+                el.child(self.note_options_button(id, cx))
+            })
+            .children(self.note_actions(cx));
         root.children(self.tab_strip(f32::from(window.viewport_size().width), cx))
             .child(
                 row()

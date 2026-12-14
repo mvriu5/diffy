@@ -108,6 +108,15 @@ impl Board {
                             .min_w_0()
                             .truncate(),
                     )
+                    .when(!t.origin_issue.is_empty(), |el| {
+                        let url = t.origin_issue.clone();
+                        el.child(
+                            ghost()
+                                .id("origin-issue")
+                                .child("Issue")
+                                .on_click(cx.listener(move |b, _, _, cx| b.open_target(&url, cx))),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         ghost()
@@ -135,7 +144,9 @@ impl Board {
             return page.child(label("Reconnect this repository in Settings.", MUTED, 13.));
         }
         if let Some(error) = t.live.error {
-            return page.child(label(error, RED, 13.).whitespace_normal());
+            return page.child(retry_row("retry-worktree", error, cx, |b, _| {
+                b.chat.watch = None
+            }));
         }
         let state = self.tabs.review();
         if !t.live.loaded || !state.loaded {
@@ -248,8 +259,14 @@ impl Board {
                 Action::Pr => (
                     "Create draft PR",
                     format!(
-                        "Create “{}” from {} into {} on {}?",
-                        t.message, tree.branch, tree.base, tree.project.name
+                        "Create “{}” from {} into {} on {}{}?",
+                        t.message,
+                        tree.branch,
+                        tree.base,
+                        tree.project.name,
+                        t.issue_number(&tree.project.name)
+                            .map(|n| format!(" with ‘Refs #{n}’ in the description"))
+                            .unwrap_or_default()
                     ),
                 ),
                 Action::Remove => (

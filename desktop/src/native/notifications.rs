@@ -238,6 +238,7 @@ pub(super) struct Menu {
     previous: Option<Overview>,
 
     pub saving: bool,
+    pub loading: bool,
     pub error: Option<&'static str>,
 }
 
@@ -339,6 +340,7 @@ impl Board {
         }
         self.notification_request += 1;
         let request = self.notification_request;
+        self.notifications.loading = false;
         self.notifications.saving = true;
         let task = cx.background_spawn(async move {
             let mut read = Vec::new();
@@ -367,7 +369,7 @@ impl Board {
         })
         .detach();
     }
-    pub(super) fn notifications_page(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn notifications_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let menu = &self.notifications;
         let items = nodes(&menu.items);
         let mut head = row()
@@ -397,31 +399,38 @@ impl Board {
                 .w(px(BUTTON_HEIGHT))
                 .px_0()
                 .justify_center()
-                .child(icon("refresh", MUTED))
+                .when(menu.loading, |el| {
+                    el.child(motion::spin(icon("refresh", MUTED)))
+                })
+                .when(!menu.loading, |el| el.child(icon("refresh", MUTED)))
                 .side_tip("refresh-notices", self, cx, || tooltip_label("Refresh", FG))
                 .on_click(cx.listener(|b, _, _, cx| b.refresh_notifications(cx))),
         );
-        let mut list = card().p(px(6.)).gap(px(3.));
-        if let Some(e) = menu.error {
-            list = list.child(label(e, RED, 13.).p(px(12.)))
-        }
+        let page = col().gap(px(GROUP_GAP)).child(head);
         if items.is_empty() && menu.error.is_none() {
-            list = if menu.items.is_null() {
-                list.child(label("Loading …", MUTED, 13.).p(px(12.)))
+            let empty = self.empty_state(window, GROUP_GAP);
+            return page.child(if menu.items.is_null() || menu.loading {
+                empty.child(motion::loading(label(
+                    "Loading notifications...",
+                    MUTED,
+                    13.,
+                )))
             } else {
-                list.child(
-                    col()
-                        .pt(px(28.))
-                        .pb(px(32.))
-                        .gap(px(4.))
-                        .items_center()
-                        .child(motion::check())
-                        .child(label("All caught up", FG, 14.).font_weight(FontWeight::SEMIBOLD))
-                        .child(label("New notifications show up here.", MUTED, 12.)),
-                )
-            };
-        } else {
-            list = list.p(px(4.))
+                empty
+                    .gap(px(4.))
+                    .child(motion::check())
+                    .child(label("All caught up", FG, 14.).font_weight(FontWeight::SEMIBOLD))
+                    .child(label("New notifications show up here.", MUTED, 12.))
+            });
+        }
+        let mut list = card().p(px(4.)).gap(px(3.));
+        if let Some(e) = menu.error {
+            list = list.child(
+                retry_row("retry-notifications", e, cx, |b, cx| {
+                    b.refresh_notifications(cx)
+                })
+                .p(px(12.)),
+            )
         }
         for (idx, n) in items.iter().enumerate() {
             let subject = &n["subject"];
@@ -507,7 +516,7 @@ impl Board {
                     ),
             );
         }
-        col().gap(px(GROUP_GAP)).child(head).child(list)
+        page.child(list)
     }
 }
 #[test]

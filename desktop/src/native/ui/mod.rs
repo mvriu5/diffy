@@ -1,5 +1,25 @@
 use super::*;
 mod badges;
+
+pub(crate) fn retry_row(
+    id: &'static str,
+    message: impl Into<gpui::SharedString>,
+    cx: &mut Context<Board>,
+    retry: impl Fn(&mut Board, &mut Context<Board>) + 'static,
+) -> Div {
+    row()
+        .gap(px(8.))
+        .flex_wrap()
+        .child(label(message, RED, 13.).whitespace_normal())
+        .child(
+            button("Retry")
+                .id(id)
+                .on_click(cx.listener(move |b, _, _, cx| {
+                    retry(b, cx);
+                    cx.notify();
+                })),
+        )
+}
 mod buttons;
 mod cards;
 mod colors;

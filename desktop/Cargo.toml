@@ -26,6 +26,8 @@ sha2 = "0.10"
 dirs = "6"
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
+ttf-parser = "0.25.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Media_Audio", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }

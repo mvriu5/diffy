@@ -434,40 +434,6 @@ fn overview_with(
     })
 }
 
-pub fn runs(api: &Backend, login: &str) -> Result<Vec<V>> {
-    let repos = api.json(
-        "/user/repos?sort=pushed&per_page=12&affiliation=owner,collaborator,organization_member",
-        None,
-    )?;
-    let mut list = vec![];
-    for chunk in nodes(&repos).chunks(4) {
-        std::thread::scope(|s| {
-            let jobs: Vec<_> = chunk
-                .iter()
-                .filter(|r| r["archived"] != true)
-                .map(|r| {
-                    s.spawn(move || {
-                        api.json(
-                            &format!(
-                                "/repos/{}/actions/runs?actor={login}&per_page=10",
-                                text(r, "full_name")
-                            ),
-                            None,
-                        )
-                    })
-                })
-                .collect();
-            for job in jobs {
-                if let Ok(Ok(reply)) = job.join() {
-                    list.extend(nodes(&reply["workflow_runs"]).iter().cloned())
-                }
-            }
-        });
-    }
-    list.sort_by(|a, b| text(b, "created_at").cmp(text(a, "created_at")));
-    Ok(list)
-}
-
 pub fn assigned_to(item: &V, viewer: &str) -> bool {
     nodes(&item["assignees"]["nodes"])
         .iter()

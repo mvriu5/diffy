@@ -165,7 +165,7 @@ enum Bots {
     Hide,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
     pub order: [Section; 4],
@@ -178,6 +178,7 @@ pub(super) struct Preferences {
     pub muted: HashSet<String>,
     pub sounds: HashSet<String>,
     pub chat_sound: bool,
+    pub agent_full_access: bool,
     pub github_images: bool,
     pub external_images: bool,
     pub animate_gifs: bool,
@@ -200,6 +201,7 @@ impl Default for Preferences {
             muted: Default::default(),
             sounds: Default::default(),
             chat_sound: true,
+            agent_full_access: false,
             github_images: true,
             external_images: false,
             animate_gifs: false,

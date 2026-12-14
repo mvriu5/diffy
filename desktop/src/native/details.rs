@@ -14,8 +14,10 @@ pub(super) struct Detail {
     loading_files: bool,
     sha: String,
     open: HashSet<usize>,
+    previews: std::cell::RefCell<HashMap<usize, review::PatchCache>>,
     generation: usize,
     rerunning: bool,
+    more: bool,
     message: Option<&'static str>,
 }
 
@@ -505,6 +507,7 @@ impl Board {
             detail.files = None;
             detail.sha = text(item, "headRefOid").to_string();
             detail.open.clear();
+            detail.previews.get_mut().clear();
             detail.loading_files = false
         }
         let owner = api.clone();
@@ -602,6 +605,7 @@ impl Board {
                 d.sha = text(item, "headRefOid").into();
                 d.files = None;
                 d.open.clear();
+                d.previews.get_mut().clear();
                 d.loading_files = false;
                 if d.tab == 2 && self.open_row.as_ref().is_some_and(|k| k.ends_with(id)) {
                     reload.push(id.clone())
@@ -749,14 +753,48 @@ impl Board {
             );
         }
         let v = item.clone();
-        let mut actions = row().gap(px(ICON_GAP)).ml_auto();
+        let mut actions = row().flex_wrap().gap(px(ICON_GAP)).ml_auto();
         if pr(item) {
+            let failed = initial_tab(item) == 3;
+            let requested = review
+                || nodes(&item["reviewRequests"]["nodes"]).iter().any(|r| {
+                    r["requestedReviewer"]["login"].is_string()
+                        && r["requestedReviewer"]["login"] == self.data.viewer["login"]
+                });
+            if failed {
+                let key = id.to_owned();
+                actions = actions.child(
+                    ghost()
+                        .id("inspect-failure")
+                        .child(label("Checks failed", RED, 13.))
+                        .on_click(cx.listener(move |b, _, _, cx| b.select_detail(&key, 3, cx))),
+                );
+            } else if item["reviewDecision"] == "CHANGES_REQUESTED" {
+                let key = id.to_owned();
+                actions = actions.child(
+                    ghost()
+                        .id("inspect-feedback")
+                        .child(label("Changes requested", GOLD, 13.))
+                        .on_click(cx.listener(move |b, _, _, cx| b.select_detail(&key, 1, cx))),
+                );
+            } else if item_action::green(item) {
+                actions = actions.child(label("Ready to merge", GREEN, 13.));
+            }
             actions = actions.child(
                 button("Start review")
                     .id("begin")
+                    .when(requested && !failed && item["isDraft"] != true, |el| {
+                        primary(self.accent, el)
+                    })
                     .on_click(cx.listener(move |b, _, _, cx| b.open_review(v.clone(), cx))),
             );
         } else {
+            let url = text(item, "url").to_owned();
+            let issue_title = text(item, "title").to_owned();
+            actions =
+                actions.child(button("Build").id("build-issue").on_click(
+                    cx.listener(move |b, _, _, cx| b.build_issue(&url, &issue_title, cx)),
+                ));
             actions = actions.child(button("Create pull request").id("create-pr").on_click(
                 cx.listener(move |b, _, _, cx| {
                     b.options_open = false;
@@ -768,21 +806,79 @@ impl Board {
             actions = self.item_buttons(actions, item, cx)
         }
         if item["state"].is_null() || item["state"] == "OPEN" {
+            if pr(item) {
+                let key = id.to_owned();
+                let url = text(item, "url").to_owned();
+                let mut menu = row()
+                    .gap(px(4.))
+                    .flex_wrap()
+                    .id("pr-more")
+                    .on_mouse_down_out(cx.listener({
+                        let key = key.clone();
+                        move |b, _, _, cx| {
+                            if let Some(d) = b.details.get_mut(&key)
+                                && d.more
+                            {
+                                d.more = false;
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .child(
+                        ghost()
+                            .child("More")
+                            .child(motion::dropdown(d.more))
+                            .id("toggle-more")
+                            .on_click(cx.listener(move |b, _, _, cx| {
+                                if let Some(d) = b.details.get_mut(&key) {
+                                    d.more = !d.more;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                if d.more {
+                    menu =
+                        menu.child(button("Copy link").id("copy-pr").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()))
+                        }));
+                    if !review {
+                        menu = menu.child(self.close_control(item, cx));
+                    }
+                }
+                actions = actions.child(menu);
+            }
             head = head.child(actions);
         }
+        let retry = |e: &'static str, cx: &mut Context<Self>| {
+            if d.loading && active != 2 || d.loading_files && active == 2 {
+                return waiting();
+            }
+            let item = item.clone();
+            retry_row("retry-details", e, cx, move |b, cx| {
+                let key = text(&item, "id");
+                if active == 2 {
+                    b.load_changed_files(key, cx);
+                } else {
+                    if let Some(d) = b.details.get_mut(key) {
+                        d.requested = None;
+                    }
+                    b.refresh_detail(&item, cx);
+                }
+            })
+        };
         let content = match active {
             1 => match &d.comments {
                 None => waiting(),
-                Some(Err(e)) => label(*e, RED, 13.),
+                Some(Err(e)) => retry(e, cx),
                 Some(Ok(rows)) => self.conversation_view(item, rows, cx),
             },
             2 => match &d.files {
                 None => waiting(),
-                Some(Err(e)) => label(*e, RED, 13.),
+                Some(Err(e)) => retry(e, cx),
                 Some(Ok(files)) => self.changed_files(id, d, files, cx),
             },
             0 | 3 if d.extra.is_none() => match &d.comments {
-                Some(Err(e)) => label(*e, RED, 13.),
+                Some(Err(e)) => retry(e, cx),
                 _ => waiting(),
             },
             3 => self.pipeline(item, d, cx),
@@ -797,6 +893,9 @@ impl Board {
             .pb(px(16.))
             .gap(px(GROUP_GAP))
             .child(head)
+            .when(!pr(item), |el| {
+                el.children(self.agent_list(Some(text(item, "url")), cx))
+            })
             .when(
                 pr(item) && (active == 0 || (active == 1 && description.trim().is_empty())),
                 |el| el.child(self.summary_panel(item, false, cx)),
@@ -1049,6 +1148,8 @@ impl Board {
                                 if let Some(detail) = b.details.get_mut(&key) {
                                     if !detail.open.remove(&i) {
                                         detail.open.insert(i);
+                                    } else {
+                                        detail.previews.get_mut().remove(&i);
                                     }
                                     cx.notify()
                                 }
@@ -1063,12 +1164,11 @@ impl Board {
                     .child(open_button(text(f, "blob_url"), ("open-file", i))),
             );
             if open {
-                file = file.child(
-                    review::preview(f)
-                        .id(("preview", i))
-                        .max_h(px(480.))
-                        .overflow_scroll(),
-                );
+                file = file.child(review::preview(
+                    f,
+                    i,
+                    d.previews.borrow_mut().entry(i).or_default(),
+                ));
             }
             list = list.child(file);
         }
@@ -1114,7 +1214,14 @@ impl Board {
                     .gap(px(CONTROL_GAP))
                     .when(i != 0, |el| el.border_t_1().border_color(rgb(LINE)))
                     .child(dot(check_color(step)))
-                    .child(label(title.to_owned(), FG, 13.).truncate())
+                    .child(
+                        label(
+                            title.to_owned(),
+                            if check_color(step) == RED { RED } else { FG },
+                            13.,
+                        )
+                        .truncate(),
+                    )
                     .child(label(text(&run["workflow"], "name").to_owned(), DIM, 12.).truncate())
                     .child(div().flex_1())
                     .child(label(elapsed, MUTED, 12.))
@@ -1131,10 +1238,24 @@ impl Board {
             "FAILURE" | "ERROR" => "Pipeline failed",
             _ => "Pipeline running …",
         });
+        let failures = steps.iter().filter(|s| check_color(s) == RED).count();
         let head = row()
             .h(px(BUTTON_HEIGHT))
             .justify_between()
-            .child(label(summary, MUTED, 12.))
+            .child(if failures > 0 && d.message.is_none() {
+                label(
+                    if failures == 1 {
+                        "1 failed check".to_owned()
+                    } else {
+                        format!("{failures} failed checks")
+                    },
+                    RED,
+                    13.,
+                )
+                .font_weight(FontWeight::SEMIBOLD)
+            } else {
+                label(summary, MUTED, 12.)
+            })
             .when(
                 !ids.is_empty() && matches!(status, "SUCCESS" | "FAILURE" | "ERROR"),
                 |el| {

@@ -2,10 +2,13 @@ use super::*;
 
 impl Board {
     pub(super) fn refresh_notifications(&mut self, cx: &mut Context<Self>) {
-        if self.notifications.saving {
+        if self.notifications.saving || self.notifications.loading {
             return;
         }
         let Some(api) = self.api.clone() else { return };
+        self.notifications.loading = true;
+        self.notifications.error = None;
+        cx.notify();
         self.notification_request += 1;
         let request = self.notification_request;
         let task = cx.background_spawn(async move { api.json("/notifications?per_page=50", None) });
@@ -14,6 +17,7 @@ impl Board {
             {
                 let _ = this.update(cx, |b, cx| {
                     if b.notification_request == request {
+                        b.notifications.loading = false;
                         match result {
                             Ok(items) => {
                                 b.update_unread(&items);
@@ -249,6 +253,12 @@ impl Board {
                                 || b.item_action.busy
                                 || b.form.busy
                             {
+                                return;
+                            }
+                            if !b.notes.flush() {
+                                b.panel_error =
+                                    Some("Could not save your notes. Retry before signing out.");
+                                cx.notify();
                                 return;
                             }
                             if let Err(e) = github::set_signed_out(true) {

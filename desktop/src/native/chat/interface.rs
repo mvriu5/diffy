@@ -677,10 +677,10 @@ impl Board {
         }
     }
     pub(crate) fn full_access_panel(&self, cx: &mut Context<Self>) -> Div {
-        let warning = "The agent can run commands outside the worktree and access files, network services and credentials, including Git publishing. Only continue with trusted code and context. This permission expires after one message.";
+        let warning = "The agent can run commands outside the worktree and access files, network services and credentials, including Git publishing. Only continue with trusted code and context. This applies to future Agent messages in this chat until you turn it off using the shield.";
         let panel = dialog_card()
             .w(px(480.))
-            .child(heading("Full access for this message"))
+            .child(heading("Full access for this chat"))
             .child(muted(warning))
             .child(
                 row()
@@ -693,11 +693,11 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
                     )
                     .child(
-                        button("Allow and send")
+                        button("Allow")
                             .id("allow-full")
                             .bg(rgb(0x902d2a))
                             .hover(|s| s.bg(rgb(0xb13734)))
-                            .on_click(cx.listener(|b, _, _, cx| b.send_chat(true, cx))),
+                            .on_click(cx.listener(|b, _, _, cx| b.allow_chat_access(cx))),
                     ),
             );
         div()
@@ -710,7 +710,12 @@ impl Board {
             .p(px(16.))
             .child(motion::dialog(panel, false))
     }
-    pub(crate) fn chat_footer(&self, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn chat_footer(
+        &self,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if self.tabs.chat_id().is_some() && self.conversation().id == 0 {
             return div();
         }
@@ -760,10 +765,10 @@ impl Board {
                     .w_full()
                     .max_w(px(820.))
                     .mx_auto()
-                    .child(self.composer(height, cx)),
+                    .child(self.composer(height, window, cx)),
             )
     }
-    fn composer(&self, height: f32, cx: &mut Context<Self>) -> Div {
+    fn composer(&self, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let mut area = col().gap(px(10.));
         let mut chips = row().flex_wrap().gap(px(6.));
@@ -955,19 +960,35 @@ impl Board {
                     ))
                 });
         } else {
-            if t.mode == Mode::Agent {
+            if t.mode == Mode::Agent && !self.preferences.agent_full_access {
+                let allowed = t.full_access;
                 controls = controls.child(
                     ghost()
                         .px(px(6.))
                         .id("full")
-                        .child(icon("shield", MUTED).size(px(14.)))
-                        .side_tip("full", self, cx, || {
-                            tooltip_label("Request full access for one message", FG)
+                        .child(
+                            icon("shield", if allowed { self.accent.light } else { MUTED })
+                                .size(px(14.)),
+                        )
+                        .side_tip("full", self, cx, move || {
+                            tooltip_label(
+                                if allowed {
+                                    "Turn off full access for this chat"
+                                } else {
+                                    "Allow full access for this chat"
+                                },
+                                FG,
+                            )
                         })
                         .on_click(cx.listener(|b, _, _, cx| {
                             b.chat_mut().menu = "";
-                            b.chat.target_id = b.conversation().id;
-                            b.panel = "full-access".into();
+                            if b.conversation().full_access {
+                                b.chat_mut().full_access = false;
+                                b.save_chat();
+                            } else {
+                                b.chat.target_id = b.conversation().id;
+                                b.panel = "full-access".into();
+                            }
                             b.hover_tip("full", false, cx);
                             cx.notify();
                         })),
@@ -1003,7 +1024,7 @@ impl Board {
                 .side_tip("chat-send", self, cx, || {
                     tooltip_label("Send (Ctrl + Enter)", FG)
                 })
-                .on_click(cx.listener(|b, _, _, cx| b.send_chat(false, cx))),
+                .on_click(cx.listener(|b, _, _, cx| b.send_chat(cx))),
             );
         }
         compose = compose.child(footer);
@@ -1035,6 +1056,16 @@ impl Board {
         }
         if !t.notice.is_empty() {
             area = area.child(muted(t.notice.clone()));
+        }
+        if let Some(start) = t.shake
+            && !cx.reduce_motion()
+        {
+            let progress = start.elapsed().as_secs_f32() / 0.30;
+            if progress < 1. {
+                let offset = 4. * (1. - progress) * (progress * std::f32::consts::TAU * 2.).sin();
+                compose = compose.relative().left(px(offset));
+                window.request_animation_frame();
+            }
         }
         area = area.child(compose);
         col().child(
@@ -1243,10 +1274,12 @@ impl Board {
             ));
         }
         if t.id == 0 {
-            page = page.child(
+            let agents = self.agent_list(None, cx);
+            let margin = if agents.is_some() { 12. } else { 56. };
+            page = page.children(agents).child(
                 col()
                     .items_center()
-                    .mt(px(56.))
+                    .mt(px(margin))
                     .gap(px(12.))
                     .child(icon("discussion", self.accent.light).size(px(28.)))
                     .child(

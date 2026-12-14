@@ -1,5 +1,6 @@
 //! A real text field for GPUI: caret, mouse and keyboard selection, clipboard, IME,
 //! and for multi-line fields wrapping plus a handle to drag the height.
+use super::notes::live::{self, Offsets};
 use super::ui::{BG, CARD_RADIUS, CONTROL_LINE, DIM, FG, FOCUS, INPUT_HEIGHT};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
@@ -95,6 +96,9 @@ pub struct TextField {
     pub min_height: f32,
     /// No box of its own: the caller draws the frame.
     pub plain: bool,
+    pub markdown: bool,
+    offsets: Offsets,
+    pub(super) popup_bounds: Option<Bounds<Pixels>>,
 }
 
 impl TextField {
@@ -120,6 +124,9 @@ impl TextField {
             disabled: false,
             min_height: MIN_AREA,
             plain: false,
+            markdown: false,
+            offsets: Offsets::default(),
+            popup_bounds: None,
         }
     }
     pub fn text(&self) -> &str {
@@ -145,6 +152,38 @@ impl TextField {
         }
     }
 
+    pub(super) fn insertion_point(&self) -> Option<usize> {
+        (self.selected.is_empty() && self.marked.is_none()).then(|| self.cursor())
+    }
+    pub(super) fn selection(&self) -> Option<Range<usize>> {
+        (!self.selected.is_empty() && self.marked.is_none() && !self.selecting)
+            .then(|| self.selected.clone())
+    }
+    pub(super) fn format_selection(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(range) = self.selection() else {
+            return;
+        };
+        let (replace, text, select) = live::format_selection(&self.content, range, action);
+        self.complete(replace, &text, window, cx);
+        self.selected = select;
+        self.reversed = false;
+        cx.notify();
+    }
+    pub(super) fn complete(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = range;
+        self.replace_text_in_range(None, text, window, cx);
+    }
     fn cursor(&self) -> usize {
         if self.reversed {
             self.selected.start
@@ -205,6 +244,7 @@ impl TextField {
 
     /// Position of a byte offset inside the element (top-left of the caret).
     fn position(&self, offset: usize) -> Option<Point<Pixels>> {
+        let offset = self.offsets.display(offset);
         let (start, line, top) = self
             .layout
             .iter()
@@ -229,10 +269,12 @@ impl TextField {
             let height = line.size(self.line_height).height.max(self.line_height);
             if local.y < *top + height {
                 let p = point(local.x.max(px(0.)), local.y - *top);
-                return start
+                let display = start
                     + match line.closest_index_for_position(p, self.line_height) {
                         Ok(i) | Err(i) => i,
                     };
+                let end = self.selecting && display > self.offsets.display(self.selected.start);
+                return self.offsets.source(display, end).min(self.content.len());
             }
         }
         self.content.len()
@@ -630,6 +672,7 @@ struct FieldText {
 }
 
 struct Prepaint {
+    offsets: Offsets,
     lines: Vec<(usize, WrappedLine, Pixels)>,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
@@ -641,7 +684,9 @@ fn shape(
     width: Option<Pixels>,
     window: &mut Window,
     marked: Option<Range<usize>>,
-) -> (Vec<(usize, WrappedLine, Pixels)>, Pixels) {
+    markdown: bool,
+    caret: Option<usize>,
+) -> (Vec<(usize, WrappedLine, Pixels)>, Pixels, Offsets) {
     let style = window.text_style();
     let font_size = style.font_size.to_pixels(window.rem_size());
     let line_height = window.line_height();
@@ -661,8 +706,17 @@ fn shape(
     let mut out = vec![];
     let mut top = px(0.);
     let mut start = 0;
+    let projection =
+        (markdown && !placeholder && marked.is_none()).then(|| live::project(text, caret));
+    let (text, runs) = if let Some(view) = &projection {
+        (view.text.as_str(), view.runs.as_slice())
+    } else {
+        (text, &[][..])
+    };
+    let mut spans = runs.iter().peekable();
     for para in text.split('\n') {
         let mut runs = vec![];
+        let mut heading = 0;
         match marked.clone() {
             Some(m) if m.start >= start && m.end <= start + para.len() => {
                 runs.push(run(m.start - start));
@@ -676,9 +730,38 @@ fn shape(
                 });
                 runs.push(run(start + para.len() - m.end));
             }
+            _ if markdown && !placeholder => {
+                let mut at = start;
+                let end = start + para.len();
+                while let Some((range, style)) = spans.peek() {
+                    if range.start >= end {
+                        break;
+                    }
+                    if range.end > at {
+                        let from = range.start.max(at);
+                        runs.push(run(from - at));
+                        at = end.min(range.end);
+                        let mut part = run(at - from);
+                        heading = heading.max(style.heading);
+                        style.apply(&mut part);
+                        runs.push(part);
+                    }
+                    if range.end > end {
+                        break;
+                    }
+                    spans.next();
+                }
+                runs.push(run(end - at));
+            }
             _ => runs.push(run(para.len())),
         }
         let runs: Vec<_> = runs.into_iter().filter(|r| r.len > 0).collect();
+        let font_size = match heading {
+            0 => font_size,
+            1 => px(23.),
+            2 => px(20.),
+            _ => px(18.),
+        };
         let line = window
             .text_system()
             .shape_text(para.to_owned().into(), font_size, &runs, width, None)
@@ -690,7 +773,11 @@ fn shape(
         top += height;
         start += para.len() + 1;
     }
-    (out, top.max(line_height))
+    (
+        out,
+        top.max(line_height),
+        projection.map(|p| p.offsets).unwrap_or_default(),
+    )
 }
 
 impl Element for FieldText {
@@ -722,12 +809,23 @@ impl Element for FieldText {
             input.content.clone()
         };
         let placeholder = input.content.is_empty();
+        let markdown = input.markdown;
+        let caret = Some(input.cursor());
+        let marked = input.marked.clone();
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 gpui::AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
-            let (_, height) = shape(&text, placeholder, width, window, None);
+            let (_, height, _) = shape(
+                &text,
+                placeholder,
+                width,
+                window,
+                marked.clone(),
+                markdown,
+                caret,
+            );
             size(width.unwrap_or(px(0.)), height)
         });
         (layout, ())
@@ -749,17 +847,20 @@ impl Element for FieldText {
             input.content.clone()
         };
         let multiline = input.multiline;
-        let (lines, _) = shape(
+        let (lines, _, offsets) = shape(
             &text,
             placeholder,
             multiline.then_some(bounds.size.width),
             window,
             input.marked.clone(),
+            input.markdown,
+            Some(input.cursor()),
         );
         let line_height = window.line_height();
         let selected = input.selected.clone();
         let cursor = input.cursor();
         let pos = |offset: usize, scroll: Pixels| -> Point<Pixels> {
+            let offset = offsets.display(offset);
             lines
                 .iter()
                 .rev()
@@ -847,6 +948,7 @@ impl Element for FieldText {
             }
         });
         Prepaint {
+            offsets,
             lines,
             selection,
             caret,
@@ -878,6 +980,18 @@ impl Element for FieldText {
                 ),
             }),
             |window| {
+                if self.input.read(cx).markdown {
+                    for (_, line, top) in &prepaint.lines {
+                        let _ = line.paint_background(
+                            bounds.origin + point(-scroll, *top),
+                            line_height,
+                            gpui::TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                }
                 for q in prepaint.selection.drain(..) {
                     window.paint_quad(q)
                 }
@@ -899,10 +1013,26 @@ impl Element for FieldText {
             },
         );
         let lines = std::mem::take(&mut prepaint.lines);
-        self.input.update(cx, |f, _| {
+        self.input.update(cx, |f, cx| {
+            f.offsets = std::mem::take(&mut prepaint.offsets);
             f.layout = lines;
             f.line_height = line_height;
             f.bounds = Some(bounds);
+            if f.markdown {
+                let anchor = f.position(f.selected.start).and_then(|start| {
+                    let end = f.position(f.selected.end).unwrap_or(start);
+                    popup_anchor(
+                        f.vertical.bounds(),
+                        bounds.origin + start,
+                        bounds.origin + end,
+                        line_height,
+                    )
+                });
+                if anchor != f.popup_bounds {
+                    f.popup_bounds = anchor;
+                    cx.notify();
+                }
+            }
         });
         // Dragging a selection or the resize handle keeps working outside the field.
         let input = self.input.clone();
@@ -927,11 +1057,49 @@ impl Element for FieldText {
         let input = self.input.clone();
         window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble {
-                input.update(cx, |f, _| {
+                input.update(cx, |f, cx| {
+                    if f.markdown && f.selecting {
+                        cx.notify();
+                    }
                     f.selecting = false;
                     f.resizing = None;
                 })
             }
         });
     }
+}
+
+// Text positions already include wrapping. The painted origin accounts for scrolling.
+fn popup_anchor(
+    view: Bounds<Pixels>,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    height: Pixels,
+) -> Option<Bounds<Pixels>> {
+    if end.y + height <= view.top() || start.y >= view.bottom() {
+        return None;
+    }
+    let mut origin = start;
+    if start.y == end.y {
+        origin.x += (end.x - start.x) * 0.5;
+    } else if start.y < view.top() {
+        origin = if end.y + height <= view.bottom() {
+            end
+        } else {
+            view.origin
+        };
+    }
+    Some(Bounds::new(origin, size(px(1.), height)))
+}
+
+#[test]
+fn editor_popups_follow_caret_and_visible_selection() {
+    let p = |x, y| point(px(x), px(y));
+    let view = Bounds::new(p(70., 120.), size(px(600.), px(300.)));
+    let anchor = |a, b| popup_anchor(view, a, b, px(26.)).map(|r| r.origin);
+    assert_eq!(anchor(p(345., 302.), p(345., 302.)), Some(p(345., 302.)));
+    assert_eq!(anchor(p(100., 180.), p(260., 180.)), Some(p(180., 180.)));
+    assert_eq!(anchor(p(100., 40.), p(300., 250.)), Some(p(300., 250.)));
+    assert_eq!(anchor(p(245., 60.), p(245., 60.)), None);
+    assert_eq!(anchor(p(245., 440.), p(245., 440.)), None);
 }

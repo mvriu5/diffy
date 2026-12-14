@@ -752,6 +752,11 @@ impl Board {
             );
             body=body.child(manage).child(label("Disconnecting leaves the CLI signed in. If you disconnect the default, the remaining provider becomes the default.",MUTED,12.).whitespace_normal());
         }
+        body = body.child(col().flex_none().gap(px(4.))
+            .child(preferences::pref_row("Full access by default in Agent mode")
+                .child(self.preference_toggle("agent-full-access".into(), self.preferences.agent_full_access,
+                    |p| p.agent_full_access = !p.agent_full_access, cx)))
+            .child(label("Applies to all chats and providers. Agents can run commands outside the worktree, access credentials and the network, and publish Git changes. The chat shield is hidden while enabled.", MUTED, 12.).whitespace_normal()));
         if let Some(e) = self.error {
             body = body.child(div().text_size(px(13.)).text_color(rgb(RED)).child(e))
         }

@@ -369,7 +369,13 @@ impl Tree {
         )?;
         Ok(head)
     }
-    pub fn draft(&self, api: &api::Backend, title: &str, sha: &str) -> Result<String> {
+    pub fn draft(
+        &self,
+        api: &api::Backend,
+        title: &str,
+        sha: &str,
+        issue: Option<u64>,
+    ) -> Result<String> {
         self.check()?;
         if title.trim().is_empty()
             || sha != git(&self.path, &["rev-parse", "HEAD"])?
@@ -385,10 +391,11 @@ impl Tree {
         if branch["object"]["sha"] != sha {
             return Err("Remote branch has changed.");
         }
-        let pr = api.json(
-            &format!("/repos/{name}/pulls"),
-            Some(json!({"title":title,"head":self.branch,"base":self.base,"draft":true})),
-        )?;
+        let mut payload = json!({"title":title,"head":self.branch,"base":self.base,"draft":true});
+        if let Some(number) = issue {
+            payload["body"] = json!(format!("Refs #{number}"));
+        }
+        let pr = api.json(&format!("/repos/{name}/pulls"), Some(payload))?;
         pr["html_url"]
             .as_str()
             .map(str::to_owned)

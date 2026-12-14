@@ -389,7 +389,12 @@ impl Board {
                         .child(bone(120., 12.)),
                 ));
             }
-            Some(Err(e)) => return body.child(label(*e, RED, 13.)),
+            Some(Err(e)) => {
+                return body.child(retry_row("retry-jobs", *e, cx, |b, cx| {
+                    b.jobs.list = None;
+                    b.sync_jobs(cx)
+                }));
+            }
             Some(Ok(v)) if v.is_empty() => {
                 return body.child(label("No jobs yet.", MUTED, 13.));
             }
@@ -470,7 +475,7 @@ impl Board {
                     {
                         steps = steps.child(self.failure_panel(
                             insights::Failure::Job {
-                                repo: job_repo,
+                                repo: job_repo.clone(),
                                 id,
                                 name: text(job, "name").to_owned(),
                                 run: run.clone(),
@@ -480,7 +485,15 @@ impl Board {
                     }
                     let log = match self.jobs.logs.get(&id) {
                         Some(Ok(s)) => s.as_str(),
-                        Some(Err(e)) => e,
+                        Some(Err(e)) => {
+                            let name = job_repo;
+                            steps = steps.child(retry_row("retry-log", *e, cx, move |b, cx| {
+                                b.jobs.logs.remove(&id);
+                                b.fetch_log(name.clone(), id, cx);
+                            }));
+                            list = list.child(div().id(("steps", i)).child(steps));
+                            continue;
+                        }
                         None => "Loading log …",
                     };
                     let loaded = matches!(self.jobs.logs.get(&id), Some(Ok(_)));
@@ -554,7 +567,7 @@ impl Board {
                 .or_insert_with(Vec::new)
                 .push(run);
         }
-        let mut area = col().gap(px(20.));
+        let mut area = col().gap(px(20.)).child(self.feed_header(cx));
         for ((done, std::cmp::Reverse(date)), runs) in groups {
             let title = if done {
                 day(date, now.date())
@@ -713,7 +726,7 @@ impl Board {
             }
             area = area.child(col().gap(px(CONTROL_GAP)).child(head).child(list))
         }
-        if self.runs.is_empty() {
+        if self.runs.is_empty() && self.feed.complete() {
             area = area.child(label("No recent workflows", MUTED, 13.))
         }
         area

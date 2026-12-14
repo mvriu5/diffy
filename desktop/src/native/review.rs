@@ -12,8 +12,10 @@ pub(super) struct Line {
 pub(super) struct ReviewState {
     pub files: Vec<V>,
     pub file: usize,
-    pub diff_scroll: gpui::ScrollHandle,
+    pub diff_scroll: gpui::UniformListScrollHandle,
+    pub patch: PatchCache,
     pub jump: Option<String>,
+    pub load_error: Option<&'static str>,
     pub warning: Option<&'static str>,
     pub close_blocked: bool,
     pub folded: HashSet<String>,
@@ -94,93 +96,115 @@ pub(super) fn comments(api: &api::Backend, item: &V) -> Result<Vec<V>> {
 // Both tabs use the same diff layout. Only the review workspace attaches selection handlers.
 // Lines picked for a review comment turn blue over the page background, so added and
 // removed lines no longer show their green or red through.
-fn diff_rows<'a>(
-    f: &'a V,
-    selected: impl Fn(Line) -> bool + 'a,
-) -> impl Iterator<Item = (usize, Option<Line>, Div)> + 'a {
-    let mut old = 0usize;
-    let longest = text(f, "patch")
-        .lines()
-        .map(|line| {
-            line.chars()
-                .map(|c| if c == '\t' { 4 } else { 1 })
-                .sum::<usize>()
-        })
-        .max()
-        .unwrap_or(0);
-    let line_width = px(102. + longest as f32 * 7.2);
-
-    patch_lines(text(f, "patch"))
-        .enumerate()
-        .map(move |(i, (line, position))| {
-            let (bg, gutter) = match line.chars().next() {
-                Some('+') => (0x102114, 0x1f4d28),
-                Some('-') => (0x231211, 0x521f1d),
-                Some('@') => {
+#[derive(Default)]
+pub(super) struct PatchCache(std::cell::RefCell<Option<Arc<Patch>>>);
+struct Patch {
+    source: String,
+    rows: Vec<(std::ops::Range<usize>, Option<Line>, Option<usize>)>,
+    width: f32,
+}
+impl PatchCache {
+    fn get(&self, source: &str) -> Arc<Patch> {
+        let mut cache = self.0.borrow_mut();
+        if let Some(patch) = cache.as_ref().filter(|p| p.source == source) {
+            return patch.clone();
+        }
+        let mut old = 0;
+        let mut longest = 0;
+        let rows = patch_lines(source)
+            .map(|(line, position)| {
+                longest = longest.max(
+                    line.chars()
+                        .map(|c| if c == '\t' { 4 } else { 1 })
+                        .sum::<usize>(),
+                );
+                if line.starts_with("@@ ") {
                     old = line
                         .split_whitespace()
                         .nth(1)
                         .and_then(|n| n.trim_start_matches('-').split(',').next()?.parse().ok())
                         .unwrap_or_default();
-                    (0x0f1723, 0x1c4072)
                 }
-                _ => (BG, BG),
-            };
-            let picked = position.is_some_and(&selected);
-            let (bg, gutter, number) = if picked {
-                (0x142131, 0x1b314d, 0x4493f8)
-            } else {
-                (bg, gutter, 0xe6edf3)
-            };
-            let mut left = String::new();
-            let mut right = String::new();
-            if let Some(pos) = position {
-                if !line.starts_with('+') {
-                    left = old.to_string();
-                    old += 1
-                }
-                if !pos.left {
-                    right = pos.number.to_string()
-                }
-            }
-
-            let entry = row()
-                .flex_none()
-                .min_w_full()
-                .w(line_width)
-                .relative()
-                .h(px(20.))
-                .bg(rgb(bg))
-                .children([left, right].map(|n| {
-                    label(n, number, 12.)
-                        .bg(rgb(gutter))
-                        .h_full()
-                        .w(px(40.))
-                        .pr(px(8.))
-                        .text_right()
-                        .flex_none()
-                }))
-                .child(
-                    div()
-                        .pl(px(4.))
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(rgb(0xe6edf3))
-                        .child(code_line(line)),
-                );
-
-            (i, position, entry)
-        })
+                let left = (position.is_some() && !line.starts_with('+')).then(|| {
+                    old += 1;
+                    old - 1
+                });
+                let start = line.as_ptr() as usize - source.as_ptr() as usize;
+                (start..start + line.len(), position, left)
+            })
+            .collect();
+        let patch = Arc::new(Patch {
+            source: source.into(),
+            rows,
+            width: 102. + longest as f32 * 7.2,
+        });
+        *cache = Some(patch.clone());
+        patch
+    }
 }
-pub(super) fn preview(f: &V) -> Div {
-    let mut view = col().font_family("Geist Mono").text_size(px(12.));
-    if text(f, "patch").is_empty() {
+impl Patch {
+    fn render(&self, i: usize, selected: impl Fn(Line) -> bool) -> Div {
+        let (span, position, old) = &self.rows[i];
+        let line = &self.source[span.clone()];
+        let left = old.map(|n| n.to_string()).unwrap_or_default();
+        let right = position
+            .filter(|p| !p.left)
+            .map(|p| p.number.to_string())
+            .unwrap_or_default();
+        let line_width = px(self.width);
+        let (bg, gutter) = match line.chars().next() {
+            Some('+') => (0x102114, 0x1f4d28),
+            Some('-') => (0x231211, 0x521f1d),
+            Some('@') => (0x0f1723, 0x1c4072),
+            _ => (BG, BG),
+        };
+        let picked = position.is_some_and(&selected);
+        let (bg, gutter, number) = if picked {
+            (0x142131, 0x1b314d, 0x4493f8)
+        } else {
+            (bg, gutter, 0xe6edf3)
+        };
+        row()
+            .flex_none()
+            .min_w_full()
+            .w(line_width)
+            .relative()
+            .h(px(20.))
+            .bg(rgb(bg))
+            .children([left, right].map(|n| {
+                label(n, number, 12.)
+                    .bg(rgb(gutter))
+                    .h_full()
+                    .w(px(40.))
+                    .pr(px(8.))
+                    .text_right()
+                    .flex_none()
+            }))
+            .child(
+                div()
+                    .pl(px(4.))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_color(rgb(0xe6edf3))
+                    .child(code_line(line)),
+            )
+    }
+}
+pub(super) fn preview(f: &V, i: usize, cache: &PatchCache) -> Div {
+    let patch = cache.get(text(f, "patch"));
+    let count = patch.rows.len();
+    let view = col().font_family("Geist Mono").text_size(px(12.));
+    if count == 0 {
         return view.child(label("No text diff available.", MUTED, 13.).p(px(12.)));
     }
-    for (_, _, line) in diff_rows(f, |_| false) {
-        view = view.child(line)
-    }
-    view
+    view.child(
+        gpui::uniform_list(("preview", i), count, move |range, _, _| {
+            range.map(|index| patch.render(index, |_| false)).collect()
+        })
+        .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+        .w_full()
+        .h(px(20. * count.min(24) as f32)),
+    )
 }
 impl ReviewState {
     pub fn unsaved(&self) -> bool {
@@ -197,17 +221,23 @@ impl ReviewState {
             self.reveal_file();
             self.selected = None;
             self.dragging = false;
-            self.diff_scroll.set_offset(Default::default());
+            self.diff_scroll = Default::default();
         }
     }
 }
 impl Board {
     pub(super) fn diff(&self, f: &V, cx: &mut Context<Self>) -> Div {
-        let mut lines = col()
-            .id(("diff", self.tabs.review().file))
-            .overflow_scroll()
-            .track_scroll(&self.tabs.review().diff_scroll)
-            .min_h_0();
+        let patch = self.tabs.review().patch.get(text(f, "patch"));
+        let count = patch.rows.len();
+        let scroll = self
+            .tabs
+            .review()
+            .diff_scroll
+            .0
+            .borrow()
+            .base_handle
+            .clone();
+        let mut lines = col().flex_1().min_h_0();
         let range = self.tabs.review().selected;
         let picked = move |p: Line| {
             range.is_some_and(|(a, b)| {
@@ -216,54 +246,73 @@ impl Board {
                     && (a.number.min(b.number)..=a.number.max(b.number)).contains(&p.number)
             })
         };
-        for (i, position, entry) in diff_rows(f, picked) {
-            let mut entry = entry.id(("line", i)).group("diff-row");
-            if let Some(pos) = position
-                && self.tabs.changes_id().is_none()
-            {
-                entry = entry
-                    .cursor_pointer()
-                    .child(
-                        row()
-                            .absolute()
-                            .left(px(70.))
-                            .top_0()
-                            .size(px(19.))
-                            .rounded(px(SMALL_RADIUS))
-                            .bg(rgb(self.accent.base))
-                            .justify_center()
-                            .invisible()
-                            .group_hover("diff-row", |s| s.visible())
-                            .child("+"),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |b, _, _, cx| {
-                            if !b.tabs.review().note.trim().is_empty() || b.tabs.review().sending {
-                                return;
-                            }
-                            b.tabs.review_mut().selected = Some((pos, pos));
-                            b.tabs.review_mut().dragging = true;
-                            b.autofocus = Some(Field::Note);
-                            cx.notify()
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |b, e: &gpui::MouseMoveEvent, _, cx| {
-                        if b.tabs.review().dragging
-                            && e.pressed_button == Some(MouseButton::Left)
-                            && let Some((a, last)) = b.tabs.review().selected
-                            && a.left == pos.left
-                            && a.hunk == pos.hunk
-                            && pos != last
+        let list = gpui::uniform_list(
+            ("diff", self.tabs.review().file),
+            count,
+            cx.processor(move |board, indices: std::ops::Range<usize>, _, cx| {
+                indices
+                    .map(|i| {
+                        let position = patch.rows[i].1;
+                        let entry = patch.render(i, picked);
+                        let mut entry = entry.id(("line", i)).group("diff-row");
+                        if let Some(pos) = position
+                            && board.tabs.changes_id().is_none()
                         {
-                            b.tabs.review_mut().selected = Some((a, pos));
-                            cx.notify()
+                            entry = entry
+                                .cursor_pointer()
+                                .child(
+                                    row()
+                                        .absolute()
+                                        .left(px(70.))
+                                        .top_0()
+                                        .size(px(19.))
+                                        .rounded(px(SMALL_RADIUS))
+                                        .bg(rgb(board.accent.base))
+                                        .justify_center()
+                                        .invisible()
+                                        .group_hover("diff-row", |s| s.visible())
+                                        .child("+"),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |b, _, _, cx| {
+                                        if !b.tabs.review().note.trim().is_empty()
+                                            || b.tabs.review().sending
+                                        {
+                                            return;
+                                        }
+                                        b.tabs.review_mut().selected = Some((pos, pos));
+                                        b.tabs.review_mut().dragging = true;
+                                        b.autofocus = Some(Field::Note);
+                                        cx.notify()
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    move |b, e: &gpui::MouseMoveEvent, _, cx| {
+                                        if b.tabs.review().dragging
+                                            && e.pressed_button == Some(MouseButton::Left)
+                                            && let Some((a, last)) = b.tabs.review().selected
+                                            && a.left == pos.left
+                                            && a.hunk == pos.hunk
+                                            && pos != last
+                                        {
+                                            b.tabs.review_mut().selected = Some((a, pos));
+                                            cx.notify()
+                                        }
+                                    },
+                                ));
                         }
-                    }));
-            }
-            lines = lines.child(entry);
-        }
-        if text(f, "patch").is_empty() {
+                        entry
+                    })
+                    .collect()
+            }),
+        )
+        .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+        .track_scroll(&self.tabs.review().diff_scroll)
+        .size_full();
+        if count > 0 {
+            lines = lines.child(list)
+        } else {
             lines = lines.child(label("No text diff available.", MUTED, 13.).p(px(12.)))
         }
         let path = text(f, "filename");
@@ -292,6 +341,7 @@ impl Board {
             });
         col().flex_1().min_w_0().min_h_0().child(
             col()
+                .flex_1()
                 .min_h_0()
                 .border_1()
                 .border_color(rgb(LINE))
@@ -301,21 +351,12 @@ impl Board {
                 .child(
                     col()
                         .relative()
+                        .flex_1()
                         .min_h_0()
                         .child(lines.font_family("Geist Mono").text_size(px(12.)))
-                        .child(workspace::scroll_track(
-                            &self.tabs.review().diff_scroll,
-                            false,
-                            "diff-y",
-                            cx,
-                        )),
+                        .child(workspace::scroll_track(&scroll, false, "diff-y", cx)),
                 )
-                .child(workspace::scroll_track(
-                    &self.tabs.review().diff_scroll,
-                    true,
-                    "diff-x",
-                    cx,
-                )),
+                .child(workspace::scroll_track(&scroll, true, "diff-x", cx)),
         )
     }
 
@@ -724,4 +765,18 @@ pub(super) fn code_line(line: &str) -> gpui::StyledText {
         ));
     }
     gpui::StyledText::new(code).with_highlights(ranges)
+}
+
+#[test]
+fn virtual_rows_keep_line_numbers_across_hunks_and_reuse_the_index() {
+    let cache = PatchCache::default();
+    let text = "@@ -21,2 +90,2 @@\r\n-old\r\n+new\r\n context\r\n@@ -77 +4 @@\n-Ü\n+🙂";
+    let p = cache.get(text);
+    assert_eq!(p.rows[3].2, Some(22));
+    assert_eq!(p.rows[3].1.unwrap().number, 91);
+    assert_eq!(p.rows[5].2, Some(77));
+    assert_eq!(&p.source[p.rows[6].0.clone()], "+🙂");
+    assert_eq!(p.rows[6].1.unwrap().number, 4);
+    assert!(Arc::ptr_eq(&p, &cache.get(text)));
+    assert!(cache.get("").rows.is_empty());
 }

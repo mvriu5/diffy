@@ -10,6 +10,7 @@ mod changes;
 mod context;
 mod editor;
 mod interface;
+mod manager;
 mod picker;
 mod projects;
 mod repositories;
@@ -40,10 +41,16 @@ pub(super) struct Thread {
     pinned: bool,
     turns: Vec<Turn>,
     links: Vec<String>,
+    origin_issue: String,
+    #[serde(skip)]
+    needs_attention: bool,
     project: Option<Project>,
     tree: Option<Tree>,
     generation: u64,
     mode: Mode,
+    full_access: bool,
+    #[serde(skip)]
+    shake: Option<std::time::Instant>,
     provider: String,
     model: String,
     pushed: String,
@@ -79,6 +86,11 @@ pub(super) struct Thread {
     #[serde(skip)]
     cancel: Option<Arc<AtomicBool>>,
 }
+impl Thread {
+    fn has_full_access(&self, global: bool) -> bool {
+        self.mode == Mode::Agent && (global || self.full_access)
+    }
+}
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
@@ -112,6 +124,40 @@ impl Drop for State {
     }
 }
 impl State {
+    fn matching_projects<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Project> {
+        self.store
+            .projects
+            .iter()
+            .filter(move |p| p.name.eq_ignore_ascii_case(name))
+    }
+
+    pub(super) fn repo_folders<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Path> {
+        self.matching_projects(name).map(|p| p.path.as_path())
+    }
+
+    fn project_for_link(&self, link: &str) -> Option<Project> {
+        let (name, _) = context::parse(link)?;
+        let mut candidates = self.matching_projects(&name);
+        let first = candidates.next()?;
+        candidates.next().is_none().then(|| first.clone())
+    }
+
+    fn issue_thread(&self, url: &str, issue_title: &str) -> Option<Thread> {
+        let (repo, tail) = context::parse(url)?;
+        let number = tail.strip_prefix("issues/")?;
+        Some(Thread {
+            title: title(&format!("#{number} {issue_title}")),
+            links: vec![url.to_owned()],
+            origin_issue: url.to_owned(),
+            project: self.project_for_link(url),
+            mode: Mode::Agent,
+            prompt: format!(
+                "Implement the requirements of the linked issue {repo}#{number} in this repository. Add or update tests, run relevant checks and summarize the changes and results. Ask for clarification if essential details are missing."
+            ),
+            ..Thread::default()
+        })
+    }
+
     pub fn load(file: PathBuf) -> Self {
         let mut state = Self::default();
         state.editors = editor::detect();
@@ -155,6 +201,10 @@ impl State {
         }
         self.completed.remove(&id);
         Ok(true)
+    }
+    pub(super) fn working(&self, id: u64) -> bool {
+        self.get(id)
+            .is_some_and(|thread| thread.busy && thread.cancel.is_some())
     }
     fn get(&self, id: u64) -> Option<&Thread> {
         self.store.threads.iter().find(|t| t.id == id)
@@ -230,16 +280,7 @@ impl Board {
             .unwrap_or(&self.chat.draft)
     }
     fn attach(&mut self, link: String, cx: &mut Context<Self>) {
-        let local = context::parse(&link).and_then(|(name, _)| {
-            let mut candidates = self
-                .chat
-                .store
-                .projects
-                .iter()
-                .filter(|p| p.name.eq_ignore_ascii_case(&name));
-            let first = candidates.next()?;
-            candidates.next().is_none().then(|| first.clone())
-        });
+        let local = self.chat.project_for_link(&link);
         let t = self.chat_mut();
         if t.links.len() + t.files.len() + t.pending_files >= 8 {
             t.notice = "Attach up to eight sources per chat.".into();
@@ -267,6 +308,28 @@ impl Board {
         }
         self.attach(url.to_owned(), cx)
     }
+    fn start_thread(&mut self, mut thread: Thread) {
+        thread.id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64;
+        self.tabs.chat(thread.id, thread.title.clone());
+        self.chat.store.threads.insert(0, thread);
+    }
+
+    pub(super) fn build_issue(&mut self, url: &str, issue_title: &str, cx: &mut Context<Self>) {
+        let Some(thread) = self.chat.issue_thread(url, issue_title) else {
+            self.error = Some("Cannot start Build without a valid GitHub issue link.");
+            cx.notify();
+            return;
+        };
+        self.panel.clear();
+        self.options_open = false;
+        self.start_thread(thread);
+        self.autofocus = Some(Field::Prompt);
+        self.send_chat(cx);
+    }
+
     fn open_chat(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(t) = self.chat.get(id) {
             self.tabs.chat(id, t.title.clone());
@@ -274,25 +337,37 @@ impl Board {
         }
         cx.notify()
     }
-    pub(super) fn send_chat(&mut self, full: bool, cx: &mut Context<Self>) {
-        if full {
-            if self.panel != "full-access"
-                || self.chat.target_id != self.conversation().id
-                || self.conversation().mode != Mode::Agent
-            {
-                return;
-            }
-            self.panel.clear();
-            cx.notify();
+    fn allow_chat_access(&mut self, cx: &mut Context<Self>) {
+        if self.panel != "full-access"
+            || self.chat.target_id != self.conversation().id
+            || self.conversation().mode != Mode::Agent
+            || self.preferences.agent_full_access
+        {
+            return;
         }
+        self.chat_mut().full_access = true;
+        self.save_chat();
+        self.panel.clear();
+        self.autofocus = Some(Field::Prompt);
+        cx.notify();
+    }
+    pub(super) fn send_chat(&mut self, cx: &mut Context<Self>) {
+        let t = self.conversation();
+        if t.busy || t.pending_files > 0 {
+            return;
+        }
+        if t.prompt.trim().is_empty() {
+            self.chat_mut().shake = Some(std::time::Instant::now());
+            self.autofocus = Some(Field::Prompt);
+            cx.notify();
+            return;
+        }
+        let full = t.has_full_access(self.preferences.agent_full_access);
         let Some(api) = self.api.clone() else {
             return;
         };
         let active = text(&self.settings, "active").to_owned();
         let t = self.conversation();
-        if t.busy || t.pending_files > 0 {
-            return;
-        }
         let prompt = t.prompt.trim().to_owned();
         let provider = if t.provider.is_empty() {
             active.clone()
@@ -310,8 +385,8 @@ impl Board {
             cx.notify();
             return;
         }
-        if prompt.is_empty() || prompt.chars().count() > 16000 {
-            self.chat_mut().notice = "Enter a message up to 16,000 characters.".into();
+        if prompt.chars().count() > 16000 {
+            self.chat_mut().notice = "Message exceeds the 16,000 character limit.".into();
             cx.notify();
             return;
         }
@@ -336,14 +411,8 @@ impl Board {
         };
         if t.id == 0 {
             let mut t = std::mem::take(&mut self.chat.draft);
-            t.id = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_micros() as u64;
             t.title = title(&prompt);
-
-            self.tabs.chat(t.id, t.title.clone());
-            self.chat.store.threads.insert(0, t);
+            self.start_thread(t);
         }
         if let Some(id) = self.tabs.chat_id() {
             self.chat.completed.remove(&id);
@@ -356,6 +425,7 @@ impl Board {
         t.partial = Default::default();
         t.notice.clear();
         t.menu = "";
+        t.needs_attention = false;
         t.busy = true;
         t.reading_done = false;
         t.live.confirm = None;
@@ -381,6 +451,7 @@ impl Board {
             let t = self.chat_mut();
             t.busy = false;
             t.cancel = None;
+            t.needs_attention = true;
             t.notice =
                 "Could not save this message. Check the configuration directory before retrying."
                     .into();
@@ -476,15 +547,20 @@ impl Board {
                                             notifications::sound();
                                         }
                                     }
-                                    Err(e) => t.notice = e.into(),
+                                    Err(e) => {
+                                        t.needs_attention = true;
+                                        t.notice = e.into();
+                                    }
                                 }
                             }
                         }
                         if persist {
                             b.save_chat();
-                            if b.chat.get(id).is_some_and(|t| !t.busy) && b.usage_loading.is_empty()
-                            {
-                                b.load_usage(cx);
+                            if b.chat.get(id).is_some_and(|t| !t.busy) {
+                                if b.usage_loading.is_empty() {
+                                    b.load_usage(cx);
+                                }
+                                b.refresh_background_tree(id, cx);
                             }
                         }
                         cx.notify();
@@ -523,7 +599,9 @@ impl Board {
             t.message.clone()
         };
         let pushed = t.pushed.clone();
+        let issue = t.issue_number(&tree.project.name);
         let preview = t.diff.clone();
+        t.needs_attention = false;
         t.busy = true;
         t.notice.clear();
         t.live.confirm = None;
@@ -532,7 +610,7 @@ impl Board {
             match action {
                 Action::Commit => tree.commit(&message, &preview),
                 Action::Push => tree.push(),
-                Action::Pr => tree.draft(&api, &message, &pushed),
+                Action::Pr => tree.draft(&api, &message, &pushed, issue),
                 Action::Remove => tree.remove().map(|_| String::new()),
             }
         });
@@ -547,7 +625,10 @@ impl Board {
                 };
                 t.busy = false;
                 match result {
-                    Err(e) => t.notice = e.into(),
+                    Err(e) => {
+                        t.needs_attention = true;
+                        t.notice = e.into();
+                    }
                     Ok(s) => match action {
                         Action::Commit => {
                             t.message = t
@@ -601,6 +682,56 @@ impl Board {
 mod tests {
     use super::*;
     #[test]
+    fn repo_folders_match_owner_and_name_and_include_all_checkouts() {
+        let mut state = State::default();
+        for (name, path) in [
+            ("Org/App", "one"),
+            ("other/app", "two"),
+            ("org/app", "three"),
+        ] {
+            state.store.projects.push(Project {
+                name: name.into(),
+                path: path.into(),
+            });
+        }
+        assert_eq!(
+            state.repo_folders("org/app").collect::<Vec<_>>(),
+            [Path::new("one"), Path::new("three")]
+        );
+        assert!(state.repo_folders("org/missing").next().is_none());
+    }
+
+    #[test]
+    fn build_uses_only_the_issue_and_a_unique_matching_checkout() {
+        let mut state = State::default();
+        state.draft.prompt = "Unsent question".into();
+        state.draft.mode = Mode::Ask;
+        state.draft.links.push("Dashboard".into());
+        state.draft.full_access = true;
+        let url = "https://github.com/org/app/issues/42";
+        assert!(state.issue_thread("org/app/pull/42", "PR").is_none());
+        assert!(state.issue_thread(url, "Fix").unwrap().project.is_none());
+        let project = Project {
+            name: "Org/App".into(),
+            path: "checkout".into(),
+        };
+        state.store.projects.push(project.clone());
+        let thread = state.issue_thread(url, "Fix login").unwrap();
+        assert_eq!(thread.title, "#42 Fix login");
+        assert_eq!(thread.mode, Mode::Agent);
+        assert_eq!(thread.links, [url]);
+        assert_eq!(thread.project, Some(project.clone()));
+        assert!(thread.prompt.contains("org/app#42"));
+        assert!(!thread.full_access);
+        assert_eq!(state.draft.prompt, "Unsent question");
+        state.store.projects.push(Project {
+            path: "other".into(),
+            ..project
+        });
+        assert!(state.issue_thread(url, "Fix").unwrap().project.is_none());
+    }
+
+    #[test]
     fn new_chats_default_to_agent_and_saved_modes_survive() {
         assert_eq!(State::default().draft.mode, Mode::Agent);
         for mode in [Mode::Ask, Mode::Plan, Mode::Agent] {
@@ -613,7 +744,21 @@ mod tests {
         }
     }
     #[test]
-    fn restart_restores_chat_tab_and_history_but_not_runtime_grants() {
+    fn full_access_is_scoped_to_agent_chats() {
+        let mut t: Thread = serde_json::from_str("{}").unwrap();
+        assert!(!t.has_full_access(false));
+        assert!(t.has_full_access(true));
+        t.full_access = true;
+        assert!(t.has_full_access(false));
+        assert!(!Thread::default().has_full_access(false));
+        for mode in [Mode::Ask, Mode::Plan] {
+            t.mode = mode;
+            assert!(!t.has_full_access(true));
+            assert!(!t.has_full_access(false));
+        }
+    }
+    #[test]
+    fn restart_restores_chat_access_and_history_but_not_runtime_state() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("chat.json");
         let mut state = State::load(file.clone());
@@ -621,6 +766,7 @@ mod tests {
             id: 42,
             title: "Demo".into(),
             pinned: true,
+            full_access: true,
             mode: Mode::Agent,
             turns: vec![Turn {
                 steps: vec![],
@@ -642,6 +788,7 @@ mod tests {
         let next = State::load(file);
         let t = next.get(42).unwrap();
         assert!(t.pinned);
+        assert!(t.has_full_access(false));
         assert_eq!(t.turns[0].text, "question");
         assert_eq!(t.links.len(), 1);
         assert!(!t.busy && t.partial.steps.is_empty() && t.menu.is_empty());

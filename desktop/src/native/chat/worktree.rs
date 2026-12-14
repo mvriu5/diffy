@@ -9,6 +9,9 @@ pub(super) struct Live {
     pub(super) loaded: bool,
 }
 impl Live {
+    pub(super) fn file_count(&self) -> usize {
+        self.files.len()
+    }
     pub(super) fn local_message(&self) -> String {
         let Some(first) = self.files.first() else {
             return String::new();
@@ -151,6 +154,55 @@ impl Change {
     }
 }
 impl Board {
+    // Refresh a background agent once when it stops. Only the visible worktree needs a watcher.
+    pub(super) fn refresh_background_tree(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.tabs.thread_id() == Some(id) {
+            return;
+        }
+        let Some(t) = self.chat.get(id) else { return };
+        let Some(tree) = t
+            .tree
+            .clone()
+            .filter(|tree| self.chat.store.projects.contains(&tree.project))
+        else {
+            return;
+        };
+        let generation = t.generation;
+        let task = cx.background_spawn(async move {
+            let (names, patch) = tree.live_patch()?;
+            parse(&names, &patch).map(|files| (files, patch))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |b, cx| {
+                if b.tabs.thread_id() == Some(id) {
+                    return;
+                }
+                let Some(t) = b.chat.get_mut(id) else { return };
+                if t.generation != generation || t.busy || t.tree.is_none() {
+                    return;
+                }
+                match result {
+                    Ok((files, patch)) => {
+                        if patch != t.diff
+                            && !matches!(t.commit_state, changes::CommitState::Edited)
+                        {
+                            t.reset_commit_message();
+                        }
+                        t.live.files = files;
+                        t.live.loaded = true;
+                        t.live.error = None;
+                        t.live.confirm = None;
+                        t.diff = patch;
+                    }
+                    Err(e) => t.live.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn sync_worktree(&mut self, cx: &mut Context<Self>) {
         let Some(t) = self
             .tabs
@@ -456,7 +508,7 @@ impl Board {
         self.populate_changes(file);
         cx.notify();
     }
-    fn populate_changes(&mut self, focus: Option<&str>) {
+    pub(super) fn populate_changes(&mut self, focus: Option<&str>) {
         let Some(t) = self.tabs.changes_id().and_then(|id| self.chat.get(id)) else {
             return;
         };
@@ -476,7 +528,7 @@ impl Board {
         if focus.is_some()
             || state.files.get(index).map(|f| text(f, "filename")) != before.as_deref()
         {
-            state.diff_scroll.set_offset(Default::default());
+            state.diff_scroll = Default::default();
         }
         state.file = index;
         if focus.is_some() || !state.loaded {

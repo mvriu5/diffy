@@ -1,0 +1,297 @@
+//! Progressive Actions feed. Bound concurrency and retain previous results on partial failures.
+use super::*;
+use std::time::Instant;
+
+const PAGE: usize = 20;
+#[derive(Default)]
+pub(super) struct Feed {
+    pub loading: bool,
+    pub error: Option<&'static str>,
+    failed: Vec<String>,
+    pages: usize,
+    requested: usize,
+    more: bool,
+    last: Option<Instant>,
+    checked: Option<Instant>,
+    total: usize,
+    done: usize,
+    repos: HashSet<String>,
+}
+impl Feed {
+    pub fn complete(&self) -> bool {
+        !self.loading && self.error.is_none() && self.failed.is_empty()
+    }
+    pub fn due(&self) -> bool {
+        self.last.is_none_or(|t| {
+            t.elapsed().as_secs()
+                >= if self.complete() {
+                    60 * self.pages.max(1) as u64
+                } else {
+                    180 * self.pages.max(1) as u64
+                }
+        })
+    }
+}
+enum Update {
+    Catalog(HashSet<String>, usize, bool, usize),
+    Runs(String, Result<Vec<V>>),
+    Error(&'static str),
+}
+fn catalog(api: &api::Backend, pages: usize) -> Result<(Vec<String>, bool)> {
+    let mut repos = Vec::new();
+    let mut seen = HashSet::new();
+    let mut more = false;
+    for page in 1..=pages {
+        let path = format!(
+            "/user/repos?sort=pushed&per_page={PAGE}&page={page}&affiliation=owner,collaborator,organization_member"
+        );
+        let data = api.json(&path, None)?;
+        let rows = data.as_array().ok_or("Missing repository list.")?;
+        more = rows.len() == PAGE;
+        for r in rows {
+            let name = text(r, "full_name");
+            if r["archived"] != true && !name.is_empty() && seen.insert(name.to_owned()) {
+                repos.push(name.to_owned());
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    Ok((repos, more))
+}
+fn fetch(
+    api: &api::Backend,
+    login: &str,
+    pages: usize,
+    subset: Option<Vec<String>>,
+    known: HashSet<String>,
+    tx: async_channel::Sender<Update>,
+) {
+    let repos = if let Some(names) = subset {
+        names
+    } else {
+        let (names, more) = match catalog(api, pages) {
+            Ok(reply) => reply,
+            Err(e) => {
+                let _ = tx.send_blocking(Update::Error(e));
+                return;
+            }
+        };
+        let all = names.iter().cloned().collect();
+        let pending: Vec<_> = names.into_iter().filter(|n| !known.contains(n)).collect();
+        let _ = tx.send_blocking(Update::Catalog(all, pages, more, pending.len()));
+        pending
+    };
+    let queue = std::sync::Mutex::new(repos.into_iter());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let Some(name) = queue.lock().unwrap().next() else {
+                        break;
+                    };
+                    if tx.is_closed() {
+                        break;
+                    }
+                    let result = api
+                        .json(
+                            &format!("/repos/{name}/actions/runs?actor={login}&per_page=10"),
+                            None,
+                        )
+                        .and_then(|v| {
+                            v["workflow_runs"]
+                                .as_array()
+                                .cloned()
+                                .ok_or("Missing workflow runs.")
+                        });
+                    if tx.send_blocking(Update::Runs(name, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+}
+fn replace(runs: &mut Vec<V>, name: &str, items: Vec<V>) {
+    runs.retain(|r| text(&r["repository"], "full_name") != name);
+    runs.extend(items);
+    runs.sort_by(|a, b| text(b, "created_at").cmp(text(a, "created_at")));
+}
+impl Board {
+    pub(super) fn load_runs(&mut self, cx: &mut Context<Self>) {
+        self.fetch_runs(self.feed.pages.max(1), None, cx)
+    }
+    pub(super) fn poll_runs(&mut self, cx: &mut Context<Self>) {
+        if self.feed.due() {
+            return self.load_runs(cx);
+        }
+        if self.feed.error.is_some()
+            || self.feed.loading
+            || self
+                .feed
+                .checked
+                .is_some_and(|t| t.elapsed().as_secs() < 15)
+        {
+            return;
+        }
+        let active: HashSet<_> = self
+            .runs
+            .iter()
+            .filter(|r| r["status"] != "completed")
+            .map(|r| text(&r["repository"], "full_name").to_owned())
+            .filter(|n| !self.feed.failed.contains(n))
+            .collect();
+        if !active.is_empty() {
+            self.fetch_runs(0, Some(active.into_iter().collect()), cx)
+        }
+    }
+    fn fetch_runs(&mut self, pages: usize, subset: Option<Vec<String>>, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        if self.feed.loading {
+            return;
+        }
+        let login = text(&self.data.viewer, "login").to_owned();
+        self.feed.loading = true;
+        self.feed.done = 0;
+        self.feed.total = subset.as_ref().map_or(0, Vec::len);
+        self.feed.checked = Some(Instant::now());
+        if subset.is_none() {
+            self.feed.last = Some(Instant::now());
+            self.feed.error = None;
+        }
+        cx.notify();
+        let (tx, rx) = async_channel::unbounded();
+        let owner = api.clone();
+        let known = if pages > self.feed.pages {
+            self.feed
+                .repos
+                .iter()
+                .filter(|n| !self.feed.failed.contains(n))
+                .cloned()
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        if subset.is_none() {
+            self.feed.requested = pages;
+        }
+        cx.background_spawn(async move { fetch(&api, &login, pages, subset, known, tx) })
+            .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(update) = rx.recv().await {
+                if this
+                    .update(cx, |b, cx| {
+                        if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
+                            return false;
+                        }
+                        let feed = &mut b.feed;
+                        match update {
+                            Update::Error(e) => feed.error = Some(e),
+                            Update::Catalog(names, pages, more, count) => {
+                                feed.total = count;
+                                feed.pages = pages;
+                                feed.more = more;
+                                feed.failed.clear();
+                                b.runs.retain(|r| {
+                                    names.contains(text(&r["repository"], "full_name"))
+                                });
+                                feed.repos = names;
+                            }
+                            Update::Runs(name, reply) => {
+                                feed.done += 1;
+                                feed.failed.retain(|r| r != &name);
+                                match reply {
+                                    Ok(items) => replace(&mut b.runs, &name, items),
+                                    Err(_) => feed.failed.push(name),
+                                }
+                            }
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |b, cx| {
+                if b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
+                    b.feed.loading = false;
+                    b.sync_jobs(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    pub(super) fn feed_header(&self, cx: &mut Context<Self>) -> Div {
+        let feed = &self.feed;
+        let mut head = row()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(label("My workflow runs", FG, 15.).font_weight(FontWeight::SEMIBOLD));
+        if feed.loading {
+            return head.child(motion::loading(label(
+                if feed.total == 0 {
+                    "Loading repositories...".to_owned()
+                } else {
+                    format!("Refreshing {}/{}", feed.done, feed.total)
+                },
+                MUTED,
+                13.,
+            )));
+        }
+        head = head
+            .child(label(
+                format!("{} repositories", feed.repos.len()),
+                MUTED,
+                13.,
+            ))
+            .child(div().flex_1());
+        if feed.more {
+            head = head.child(
+                button("Load more repositories")
+                    .id("more-repos")
+                    .on_click(cx.listener(|b, _, _, cx| b.fetch_runs(b.feed.pages + 1, None, cx))),
+            );
+        }
+        let mut view = col().gap(px(8.)).child(
+            head.child(
+                button("Refresh")
+                    .id("refresh-runs")
+                    .on_click(cx.listener(|b, _, _, cx| b.load_runs(cx))),
+            ),
+        );
+        if let Some(e) = feed.error {
+            view = view.child(retry_row("retry-feed", e, cx, |b, cx| {
+                b.fetch_runs(b.feed.requested, None, cx)
+            }));
+        } else if !feed.failed.is_empty() {
+            view = view.child(retry_row(
+                "retry-runs",
+                format!(
+                    "Could not refresh {}. Results may be outdated.",
+                    feed.failed.join(", ")
+                ),
+                cx,
+                |b, cx| b.fetch_runs(0, Some(b.feed.failed.clone()), cx),
+            ));
+        }
+        view
+    }
+}
+
+#[test]
+fn partial_refresh_replaces_only_the_successful_repository() {
+    let run = |repo: &str, id: usize| json!({"repository":{"full_name":repo},"id":id,"created_at":format!("2026-01-0{id}")});
+    let mut runs = vec![run("a/x", 1), run("b/y", 2)];
+    replace(&mut runs, "a/x", vec![run("a/x", 3)]);
+    assert_eq!(runs, vec![run("a/x", 3), run("b/y", 2)]);
+    replace(&mut runs, "a/x", Vec::new());
+    assert_eq!(runs, vec![run("b/y", 2)]);
+    let mut feed = Feed::default();
+    feed.failed.push("b/y".into());
+    assert!(!feed.complete());
+}

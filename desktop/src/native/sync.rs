@@ -1,0 +1,303 @@
+use super::*;
+use std::time::{Duration, Instant};
+#[derive(Default)]
+pub(super) struct Polling {
+    last: Option<Instant>,
+    inactive: bool,
+    failures: u32,
+    pub error: Option<&'static str>,
+}
+impl Polling {
+    pub fn begin(&mut self) {
+        self.last = Some(Instant::now());
+        self.error = None;
+    }
+    pub fn complete(&mut self, error: Option<&'static str>) {
+        self.error = error;
+        self.failures = if error.is_none() {
+            0
+        } else {
+            (self.failures + 1).min(3)
+        };
+    }
+    fn interval(&self) -> u64 {
+        (if self.inactive { 300 } else { 60 }).max(60 << self.failures)
+    }
+}
+impl Board {
+    pub(super) fn start_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.polling.inactive = !window.is_window_active();
+        cx.observe_window_activation(window, |b, window, cx| {
+            b.polling.inactive = !window.is_window_active();
+            if !b.polling.inactive {
+                b.poll(cx);
+            }
+        })
+        .detach();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut ticks = 0;
+            loop {
+                executor.timer(Duration::from_secs(15)).await;
+                ticks += 1;
+                if this
+                    .update(cx, |b, cx| {
+                        if ticks % 20 == 0
+                            && b.usage_loading.is_empty()
+                            && b.api.is_some()
+                            && b.settings["active"].is_string()
+                        {
+                            b.load_usage(cx);
+                        }
+                        b.poll(cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    pub(super) fn manual_refresh(&mut self, cx: &mut Context<Self>) {
+        self.lookups = Default::default();
+        self.refresh(cx)
+    }
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.signed_out || self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.polling.begin();
+        let seq = self.edits.seq;
+        cx.notify();
+        let current = self.api.clone();
+        let previous = self.data.clone();
+        let started = std::time::Instant::now();
+        let (sender, receiver) = async_channel::bounded::<(Arc<api::Backend>, Arc<Overview>)>(1);
+        let preview = cx.spawn(async move |this, cx| {
+            let Ok((api, snapshot)) = receiver.recv().await else {
+                return;
+            };
+            let check = cx.background_spawn(async move {
+                snapshot.validate(&api).then(|| {
+                    let avatar = cached_viewer_avatar(&api, &snapshot);
+                    (api, snapshot, avatar)
+                })
+            });
+            if let Some((api, data, avatar)) = check.await {
+                let _ = this.update(cx, |b, cx| {
+                    if b.busy && b.api.is_none() {
+                        if std::env::var_os("GITBOARD_TIMINGS").is_some() {
+                            eprintln!("Gitboard: validated preview {:?}", started.elapsed());
+                        }
+                        b.api = Some(api);
+                        b.avatars.extend(avatar);
+                        b.data = data;
+                        b.restore_tabs();
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        let task = cx.background_spawn(async move {
+            let Some(token) = github::token()? else {
+                return Ok(None);
+            };
+            let (api, previous, new_session) = match current {
+                Some(api) if api.uses_token(&token) => (api, Some(previous), false),
+                _ => {
+                    let api = Arc::new(api::Backend::new(token)?);
+                    let snapshot = Overview::cached(&api).map(Arc::new);
+                    if current.is_none()
+                        && let Some(data) = &snapshot
+                    {
+                        let _ = sender.try_send((api.clone(), data.clone()));
+                    }
+                    (api, snapshot, true)
+                }
+            };
+            drop(sender);
+            let ready = started.elapsed();
+            let data = overview(&api, previous.as_deref())?;
+            if std::env::var_os("GITBOARD_TIMINGS").is_some() {
+                eprintln!(
+                    "Gitboard: auth/client {:?}, overview {:?}, total {:?}",
+                    ready,
+                    started.elapsed() - ready,
+                    started.elapsed()
+                );
+            }
+            let avatar = if new_session {
+                cached_viewer_avatar(&api, &data)
+            } else {
+                None
+            };
+            Ok::<_, &'static str>(Some((api, data, avatar)))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            drop(preview);
+            let _ = this.update(cx, |b, cx| {
+                b.busy = false;
+                b.polling.complete(result.as_ref().err().copied());
+                match result {
+                    Ok(None) => {
+                        // Missing credentials are a normal first launch, not an error.
+                        b.api = None;
+                        b.tabs = Default::default();
+                        b.chat = Default::default();
+                        b.notes = Default::default();
+                        b.feed = Default::default();
+                        b.dashboard = Default::default();
+                        b.runs.clear();
+                        b.jobs = Default::default();
+                        b.reset_notifications();
+                        b.insights = Default::default();
+                        b.reset_media(cx);
+                        b.profile = Default::default();
+                        b.data = Default::default();
+                        b.tab = 0;
+                        b.panel.clear();
+                        b.details.clear();
+                        b.avatars.clear();
+                        b.open_row = None;
+                    }
+                    Ok(Some((api, mut data, avatar))) => {
+                        if b.api.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &api)) {
+                            b.tabs = Default::default();
+                            b.chat = Default::default();
+                            b.notes = Default::default();
+                            b.feed = Default::default();
+                            b.dashboard = Default::default();
+                            b.runs.clear();
+                            b.jobs = Default::default();
+                            b.reset_notifications();
+                            b.insights = Default::default();
+                            b.reset_media(cx);
+                            b.lookups = Default::default();
+                            b.profile = Default::default();
+                            b.meta_generation += 1;
+                            b.edits = Default::default();
+                            b.pending_pulls = Default::default();
+                            b.avatars.clear();
+                            b.details.clear();
+                            b.open_row = None;
+                            b.form = Default::default();
+                            b.panel.clear();
+                        }
+                        if !data.unchanged(&b.data) {
+                            let snapshot = data.clone();
+                            let cache_api = api.clone();
+                            cx.background_spawn(async move { snapshot.save(&cache_api) })
+                                .detach();
+                        }
+                        if let Some((url, image)) = avatar {
+                            b.avatars.entry(url).or_insert(image);
+                        }
+                        b.observe_pulls(&data);
+                        b.pending_pulls.reconcile(&mut data);
+                        b.api = Some(api.clone());
+                        b.refresh_notifications(cx);
+                        b.load_pushes(cx);
+                        let data = if data.unchanged(&b.data) {
+                            b.data.clone()
+                        } else {
+                            Arc::new(data)
+                        };
+                        b.data = data.clone();
+                        b.restore_tabs();
+                        b.edits.settle(seq);
+                        b.sync_details(cx);
+                        b.reload_page(cx);
+                        let viewer_url = avatar_url(&data.viewer).to_owned();
+                        let known = b.avatars.keys().cloned().collect();
+                        cx.spawn(async move |this, cx| {
+                            let urls = cx
+                                .background_spawn(async move { avatar_urls(&data, known) })
+                                .await;
+                            // Show a newly downloaded profile picture without waiting for other users.
+                            let first = usize::from(urls.first() == Some(&viewer_url));
+                            let (viewer, others) = urls.split_at(first);
+                            for chunk in viewer.chunks(1).chain(others.chunks(12)) {
+                                let owner = api.clone();
+                                let batch = chunk.to_vec();
+                                let images = cx
+                                    .background_spawn(async move {
+                                        load_avatars(&owner, batch.iter().map(String::as_str))
+                                    })
+                                    .await;
+                                if !this
+                                    .update(cx, |b, cx| {
+                                        if !b
+                                            .api
+                                            .as_ref()
+                                            .is_some_and(|current| Arc::ptr_eq(current, &api))
+                                        {
+                                            return false;
+                                        }
+                                        if !images.is_empty() {
+                                            b.avatars.extend(images);
+                                            cx.notify();
+                                        }
+                                        true
+                                    })
+                                    .unwrap_or(false)
+                                {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                        if b.tab == 2 && b.tabs.current().is_none() && b.feed.due() {
+                            b.load_runs(cx)
+                        }
+                    }
+                    Err(e) => {
+                        if b.api.is_none() {
+                            b.error = Some(e)
+                        }
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        if !self.panel.is_empty() || self.api.is_none() || self.busy || self.tabs.review().sending {
+            return;
+        }
+        let due = self
+            .polling
+            .last
+            .is_none_or(|t| t.elapsed().as_secs() >= self.polling.interval());
+        if self.tab == 2 && self.tabs.current().is_none() && !self.polling.inactive {
+            self.poll_runs(cx);
+        }
+        if due {
+            if self.tabs.review_item().is_some() {
+                self.polling.last = Some(Instant::now());
+                self.refresh_notifications(cx);
+            } else {
+                self.refresh(cx);
+            }
+        }
+    }
+}
+
+#[test]
+fn background_and_failure_intervals_recover() {
+    let mut p = Polling::default();
+    assert_eq!(p.interval(), 60);
+    p.inactive = true;
+    assert_eq!(p.interval(), 300);
+    p.inactive = false;
+    for _ in 0..10 {
+        p.complete(Some("offline"));
+    }
+    assert_eq!(p.interval(), 480);
+    p.complete(None);
+    assert_eq!(p.interval(), 60);
+}

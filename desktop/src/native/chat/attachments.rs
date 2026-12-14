@@ -1,0 +1,183 @@
+use super::*;
+use std::io::{Cursor, Read};
+
+#[derive(Clone)]
+pub(super) enum Data {
+    Text(Arc<String>),
+    Picture(Arc<gpui::Image>),
+}
+#[derive(Clone)]
+pub(super) struct Attachment {
+    pub name: String,
+    pub data: Data,
+}
+pub(super) enum Source {
+    File(PathBuf),
+    Clipboard(Vec<u8>),
+}
+const MAX: usize = 16 * 1024 * 1024;
+const INVALID: &str = "Choose a UTF-8 text file or a PNG, JPEG, GIF, BMP or WebP image.";
+impl Source {
+    fn read(self) -> Result<Attachment> {
+        let (name, bytes) = match self {
+            Self::Clipboard(bytes) => ("Clipboard.png".to_string(), bytes),
+            Self::File(path) => {
+                if !path
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() <= MAX as u64)
+                {
+                    return Err("Choose a regular file up to 16 MiB.");
+                }
+                let mut bytes = Vec::new();
+                std::fs::File::open(&path)
+                    .and_then(|f| f.take(MAX as u64 + 1).read_to_end(&mut bytes))
+                    .map_err(|_| "Could not read the file.")?;
+                (
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    bytes,
+                )
+            }
+        };
+        if bytes.len() > MAX {
+            return Err("Image exceeds 16 MiB.");
+        }
+        let data = if let Ok(format) = image::guess_format(&bytes) {
+            use image::ImageFormat::*;
+            if !matches!(format, Png | Jpeg | WebP | Gif | Bmp) {
+                return Err(INVALID);
+            }
+            let (w, h) = image::ImageReader::with_format(Cursor::new(&bytes), format)
+                .into_dimensions()
+                .map_err(|_| INVALID)?;
+            if w == 0 || h == 0 || w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 16_000_000
+            {
+                return Err("Image resolution too large (maximum 16 megapixels).");
+            }
+            let image = image::load_from_memory_with_format(&bytes, format).map_err(|_| INVALID)?;
+            let image = if w > 2048 || h > 2048 {
+                image.thumbnail(2048, 2048)
+            } else {
+                image
+            };
+            let mut out = Cursor::new(Vec::new());
+            image.write_to(&mut out, Png).map_err(|_| INVALID)?;
+            if out.get_ref().len() > 5 * 1024 * 1024 {
+                return Err("Image exceeds 5 MiB after conversion. Choose a smaller image.");
+            }
+            Data::Picture(Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                out.into_inner(),
+            )))
+        } else {
+            if bytes.contains(&0) {
+                return Err(INVALID);
+            }
+            if bytes.len() > 512000 {
+                return Err("Choose a text file up to 500 KiB.");
+            }
+            Data::Text(Arc::new(String::from_utf8(bytes).map_err(|_| INVALID)?))
+        };
+        Ok(Attachment { name, data })
+    }
+}
+impl Board {
+    pub(super) fn paste_files(
+        &mut self,
+        _: &textfield::Paste,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = cx.read_from_clipboard() else {
+            cx.propagate();
+            return;
+        };
+        let mut files = vec![];
+        let mut pictures = vec![];
+        for entry in item.into_entries() {
+            match entry {
+                gpui::ClipboardEntry::ExternalPaths(paths) => {
+                    files.extend(paths.0.into_iter().map(Source::File))
+                }
+                gpui::ClipboardEntry::Image(img) => pictures.push(Source::Clipboard(img.bytes)),
+                _ => {}
+            }
+        }
+        if files.is_empty() {
+            files = pictures;
+        }
+        if files.is_empty() {
+            cx.propagate();
+            return;
+        }
+        cx.stop_propagation();
+        self.attach_files(files, cx)
+    }
+    pub(super) fn attach_files(&mut self, files: Vec<Source>, cx: &mut Context<Self>) {
+        let owner = self.chat.file.clone();
+        let t = self.chat_mut();
+        if t.busy {
+            return;
+        }
+        let id = t.id;
+        let remaining = 8usize.saturating_sub(t.links.len() + t.files.len() + t.pending_files);
+        if files.len() > remaining {
+            t.notice = "Attach up to eight sources per message.".into();
+            cx.notify();
+            return;
+        }
+        t.pending_files += files.len();
+        t.notice.clear();
+        t.menu = "";
+        self.autofocus = Some(Field::Prompt);
+        let work =
+            cx.background_spawn(
+                async move { files.into_iter().map(Source::read).collect::<Vec<_>>() },
+            );
+        cx.spawn(async move |this, cx| {
+            let results = work.await;
+            let _ = this.update(cx, |b, cx| {
+                if b.chat.file != owner {
+                    return;
+                }
+                let t = if id == 0 {
+                    &mut b.chat.draft
+                } else if let Some(t) = b.chat.get_mut(id) {
+                    t
+                } else {
+                    return;
+                };
+                if t.pending_files < results.len() {
+                    return;
+                }
+                t.pending_files -= results.len();
+                for result in results {
+                    match result {
+                        Ok(file) => t.files.push(file),
+                        Err(e) => t.notice = e.into(),
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+#[test]
+fn files_and_screenshots_are_prepared_for_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.md");
+    std::fs::write(&path, "content").unwrap();
+    assert!(matches!(Source::File(path).read().unwrap().data,Data::Text(s) if *s=="content"));
+    assert!(Source::Clipboard(vec![0, 255, 1]).read().is_err());
+    let mut bytes = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(24, 16)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    assert!(
+        matches!(Source::Clipboard(bytes.into_inner()).read().unwrap().data, Data::Picture(pic) if pic.bytes.starts_with(b"\x89PNG"))
+    );
+}

@@ -6,6 +6,22 @@ use std::collections::BTreeSet;
 mod tests {
     use super::*;
     #[test]
+    fn picker_skips_duplicates_and_inherited_exclusions() {
+        let mut prefs = Preferences::default();
+        prefs.excluded.extend(["org".into(), "other/app".into()]);
+        let repos = ["ORG/lib", "Other/app", "Other/Test", "other/test", ""];
+        assert_eq!(
+            prefs.exclusion_choices(repos.into_iter()),
+            BTreeSet::from(["other".into(), "other/test".into()])
+        );
+        prefs.excluded.remove("org");
+        assert!(
+            prefs
+                .exclusion_choices(repos.into_iter())
+                .contains("org/lib")
+        );
+    }
+    #[test]
     fn drag_sections_preserves_neighbor_order_and_visibility() {
         use Section::*;
         let mut prefs = Preferences::default();
@@ -161,6 +177,7 @@ pub(super) struct Preferences {
     sort: Sort,
     pub muted: HashSet<String>,
     pub sounds: HashSet<String>,
+    pub chat_sound: bool,
     pub github_images: bool,
     pub external_images: bool,
     pub animate_gifs: bool,
@@ -182,6 +199,7 @@ impl Default for Preferences {
             sort: Default::default(),
             muted: Default::default(),
             sounds: Default::default(),
+            chat_sound: true,
             github_images: true,
             external_images: false,
             animate_gifs: false,
@@ -232,6 +250,22 @@ impl Preferences {
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(tmp, path)
+    }
+    fn exclusion_choices<'a>(&'a self, repos: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+        let mut choices = BTreeSet::new();
+        for name in repos.chain(self.excluded.iter().map(String::as_str)) {
+            let Some((owner, project)) = name.split_once('/') else {
+                continue;
+            };
+            if owner.is_empty() || project.is_empty() || self.excludes(owner) {
+                continue;
+            }
+            choices.insert(owner.to_ascii_lowercase());
+            if !self.excludes(name) {
+                choices.insert(name.to_ascii_lowercase());
+            }
+        }
+        choices
     }
     pub fn excludes(&self, name: &str) -> bool {
         let key = name.to_ascii_lowercase();
@@ -414,8 +448,105 @@ impl Board {
                     )),
             );
         }
+        list = list.child(
+            pref_row("Chat response complete")
+                .child(self.preference_toggle(
+                    "show-chat-done".into(),
+                    !self.preferences.muted.contains("chat-done"),
+                    |p| toggle(&mut p.muted, "chat-done"),
+                    cx,
+                ))
+                .child(self.preference_toggle(
+                    "sound-chat-done".into(),
+                    self.preferences.chat_sound,
+                    |p| p.chat_sound = !p.chat_sound,
+                    cx,
+                )),
+        );
         list=list.child(label("Show controls the inbox and badge. Sound plays independently for new events while Gitboard is running.",MUTED,12.).whitespace_normal().mt(px(10.)));
         scroll_settings("event-settings", list)
+    }
+    fn exclusion_picker(&self, cx: &mut Context<Self>) -> Div {
+        let open = self.options_open;
+        let mut field = col().flex_none().child(
+            select_box("exclude-picker", open, false)
+                .child(label("Add repository or organization", MUTED, 13.))
+                .child(motion::dropdown(open))
+                .on_click(cx.listener(|b, _, _, cx| {
+                    if !b.just_closed("exclude-picker") {
+                        b.options_open = !b.options_open;
+                        cx.notify()
+                    }
+                })),
+        );
+        if open {
+            let names = self.preferences.exclusion_choices(
+                self.data
+                    .assigned
+                    .iter()
+                    .chain(&self.data.reviews)
+                    .chain(self.tabs.items())
+                    .map(|i| repo(i))
+                    .chain(self.pushes.iter().map(|p| p.repo.as_str())),
+            );
+            let mut options = col()
+                .id("exclude-options")
+                .max_h(px(224.))
+                .overflow_y_scroll();
+            if names.is_empty() {
+                options =
+                    options.child(label("No more repositories available.", MUTED, 13.).p(px(8.)));
+            }
+            for (idx, name) in names.into_iter().enumerate() {
+                options = options.child(
+                    select_option(("exclude", idx), false)
+                        .child(
+                            label(exclusion_title(&name), FG, 13.)
+                                .min_w_0()
+                                .flex_1()
+                                .truncate(),
+                        )
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            b.options_open = false;
+                            b.apply_preference(
+                                |p| {
+                                    p.excluded.insert(name.clone());
+                                },
+                                cx,
+                            );
+                        })),
+                );
+            }
+            let popup = select_list("exclusions", 524.)
+                .child(options)
+                .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                    if b.options_open {
+                        b.options_open = false;
+                        b.note_closed("exclude-picker".into());
+                        cx.notify();
+                    }
+                }));
+            field = field.child(
+                div().relative().h(px(0.)).child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .position_mode(gpui::AnchoredPositionMode::Local)
+                            .attach(
+                                Bounds::new(
+                                    gpui::point(px(0.), px(-INPUT_HEIGHT)),
+                                    size(px(0.), px(INPUT_HEIGHT)),
+                                ),
+                                gpui::Anchor::BottomLeft,
+                            )
+                            .offset(gpui::point(px(0.), px(4.)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(motion::dialog(popup, true)),
+                    )
+                    .with_priority(2),
+                ),
+            );
+        }
+        field
     }
     pub(super) fn dashboard_settings(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.preferences;
@@ -531,50 +662,41 @@ impl Board {
             .child(pref_heading("Dependabot & Renovate"))
             .child(bots)
             .child(pref_heading("Exclude from dashboard"));
-        let mut names = BTreeSet::new();
-        for name in self
-            .data
-            .assigned
+        list = list.child(self.exclusion_picker(cx));
+        for (index, name) in p
+            .excluded
             .iter()
-            .chain(&self.data.reviews)
-            .map(|i| repo(i))
-            .chain(self.pushes.iter().map(|p| p.repo.as_str()))
-            .chain(p.excluded.iter().map(String::as_str))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
         {
-            if let Some((owner, _)) = name.split_once('/') {
-                names.insert(owner.to_ascii_lowercase());
-            }
-            names.insert(name.to_ascii_lowercase());
-        }
-        if names.is_empty() {
-            list = list.child(label(
-                "Organizations and repositories appear after sync.",
-                MUTED,
-                12.,
-            ));
-        }
-        for name in names {
-            let title = if name.contains('/') {
-                name.clone()
-            } else {
-                format!("{name} (all repositories)")
-            };
-            let excluded = p.excluded.contains(&name);
-            let inherited = name
-                .split_once('/')
-                .is_some_and(|(owner, _)| p.excluded.contains(owner));
-            if inherited {
-                list = list.child(pref_row(&title).child(label("Excluded via owner", DIM, 12.)));
-                continue;
-            }
-            list = list.child(pref_row(&title).child(self.preference_toggle(
-                format!("exclude-{name}"),
-                excluded,
-                move |p| toggle(&mut p.excluded, &name),
-                cx,
-            )));
+            let name = name.clone();
+            list = list.child(
+                pref_row(&exclusion_title(&name)).child(
+                    dismiss()
+                        .id(("remove-exclusion", index))
+                        .side_tip(format!("remove-exclusion-{index}"), self, cx, || {
+                            tooltip_label("Remove exclusion", FG)
+                        })
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            b.apply_preference(
+                                |prefs| {
+                                    prefs.excluded.remove(&name);
+                                },
+                                cx,
+                            );
+                        })),
+                ),
+            );
         }
         scroll_settings("dashboard-settings", list)
+    }
+}
+fn exclusion_title(name: &str) -> String {
+    if name.contains('/') {
+        name.to_owned()
+    } else {
+        format!("{name} (all repositories)")
     }
 }
 struct SectionPreview(Section);

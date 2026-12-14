@@ -9,6 +9,12 @@ struct Target {
 }
 impl Target {
     fn parse(url: &str) -> Option<Self> {
+        if let Some(id) = url.strip_prefix("changes:") {
+            return Some(Self::changes(id.parse().ok()?));
+        }
+        if let Some(id) = url.strip_prefix("chat:") {
+            return Some(Self::chat(id.parse().ok()?));
+        }
         let path = url
             .strip_prefix("https://github.com/")?
             .split(['#', '?'])
@@ -26,7 +32,33 @@ impl Target {
             pull,
         })
     }
+    fn chat(id: u64) -> Self {
+        Self {
+            path: format!("chat:{id}"),
+            number: None,
+            pull: false,
+        }
+    }
+    fn changes(id: u64) -> Self {
+        Self {
+            path: format!("changes:{id}"),
+            number: None,
+            pull: false,
+        }
+    }
+    fn changes_id(&self) -> Option<u64> {
+        self.path.strip_prefix("changes:")?.parse().ok()
+    }
+    fn local(&self) -> bool {
+        self.chat_id().is_some() || self.changes_id().is_some()
+    }
+    fn chat_id(&self) -> Option<u64> {
+        self.path.strip_prefix("chat:")?.parse().ok()
+    }
     fn url(&self) -> String {
+        if self.local() {
+            return self.path.clone();
+        }
         let mut url = format!("https://github.com/{}", self.path);
         if let Some(n) = self.number {
             url += &format!("/{}/{n}", if self.pull { "pull" } else { "issues" });
@@ -67,7 +99,6 @@ pub(super) struct Tabs {
     back: Vec<Option<usize>>,
     forward: Vec<Option<usize>>,
     next: usize,
-    strip: gpui::ScrollHandle,
 }
 
 pub(super) struct Page {
@@ -91,6 +122,12 @@ impl Page {
             .unwrap_or(&self.saved_title)
     }
     fn title(&self) -> String {
+        if self.target.changes_id().is_some() {
+            return format!("Changes · {}", self.saved_title);
+        }
+        if self.target.chat_id().is_some() {
+            return self.saved_title.clone();
+        }
         let Some(n) = self.target.number else {
             return self.target.path.clone();
         };
@@ -122,7 +159,7 @@ impl Tabs {
                 let Some(target) = Target::parse(&saved.url) else {
                     continue;
                 };
-                if saved.review && !target.pull {
+                if saved.review && !target.pull && target.changes_id().is_none() {
                     continue;
                 }
                 if let Some(id) = tabs.push(target, None, saved.review) {
@@ -137,7 +174,7 @@ impl Tabs {
                 tabs.back.push(None);
             }
             tabs.activate(active);
-            if session.sidebar < 4 {
+            if session.sidebar < 5 {
                 tabs.sidebar = session.sidebar;
             }
         }
@@ -173,6 +210,50 @@ impl Tabs {
         serde_json::to_writer(tmp.as_file(), &session)?;
         tmp.persist(path)?;
         Ok(())
+    }
+    pub fn chat_id(&self) -> Option<u64> {
+        self.current()?.target.chat_id()
+    }
+    pub fn changes_id(&self) -> Option<u64> {
+        self.current()?.target.changes_id()
+    }
+    pub fn thread_id(&self) -> Option<u64> {
+        self.chat_id().or_else(|| self.changes_id())
+    }
+    pub fn changes(&mut self, id: u64, repo: String) {
+        self.push(Target::changes(id), None, true);
+        self.current_mut().unwrap().saved_title = repo;
+        self.dirty = true;
+    }
+    pub fn close_changes(&mut self, id: u64) {
+        if let Some(page) = self
+            .pages
+            .iter()
+            .find(|p| p.target.changes_id() == Some(id))
+        {
+            self.close(page.id);
+        }
+    }
+    pub fn chat(&mut self, id: u64, title: String) {
+        self.push(Target::chat(id), None, false);
+        self.current_mut().unwrap().saved_title = title;
+        self.dirty = true;
+    }
+    pub fn rename_chat(&mut self, id: u64, title: String) {
+        if let Some(page) = self
+            .pages
+            .iter_mut()
+            .find(|p| p.target.chat_id() == Some(id))
+        {
+            page.saved_title = title;
+            self.dirty = true;
+        }
+    }
+    pub fn close_chat(&mut self, id: u64) {
+        self.close_changes(id);
+        if let Some(p) = self.pages.iter().find(|p| p.target.chat_id() == Some(id)) {
+            self.close(p.id);
+        }
     }
     pub fn height(&self) -> f32 {
         if self.pages.is_empty() { 0. } else { 42. }
@@ -220,9 +301,6 @@ impl Tabs {
     fn activate(&mut self, id: Option<usize>) {
         self.dirty = true;
         self.active = id;
-        if let Some(i) = self.pages.iter().position(|p| Some(p.id) == id) {
-            self.strip.scroll_to_item(i);
-        }
     }
     pub fn visit(&mut self, id: Option<usize>) {
         if self.active == id {
@@ -253,7 +331,6 @@ impl Tabs {
         let page = self.pages.remove(src);
         self.pages.insert(dest, page);
         self.dirty = true;
-        self.strip.scroll_to_item(dest);
     }
     fn push(&mut self, target: Target, value: Option<Arc<V>>, review: bool) -> Option<usize> {
         if let Some(page) = self.pages.iter().find(|p| {
@@ -311,8 +388,27 @@ impl Tabs {
         self.activate(self.active);
     }
 }
+// The navigation controls take 16 px of padding, two 25 px buttons and two 3 px gaps.
+fn tab_geometry(viewport: f32, count: usize) -> (f32, f32) {
+    let available = (viewport - 72.).max(0.);
+    let n = count.max(1) as f32;
+    let gap = (available / n * 0.06).min(5.);
+    let width = ((available - gap * (n - 1.)) / n).min(222.);
+    (width, gap)
+}
+#[test]
+fn tabs_fit_without_horizontal_scrolling() {
+    for viewport in [540., 900., 1160., 1920.] {
+        for n in 1..=200 {
+            let (w, gap) = tab_geometry(viewport, n);
+            assert!(w > 0. && w <= 222.);
+            assert!(w * n as f32 + gap * (n - 1) as f32 <= viewport - 72. + 0.01);
+        }
+    }
+}
 #[derive(Clone)]
 struct TabDrag {
+    width: f32,
     id: usize,
     title: String,
     glyph: &'static str,
@@ -321,7 +417,8 @@ struct TabDrag {
 impl Render for TabDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         row()
-            .w(px(222.))
+            .w(px(self.width))
+            .overflow_hidden()
             .h(px(30.))
             .px(px(10.))
             .gap(px(8.))
@@ -351,17 +448,16 @@ impl Board {
         if let Some(dir) = dirs::config_dir() {
             self.tabs = Tabs::load(dir.join("Gitboard").join(format!("tabs-{login}.json")));
             self.tab = self.tabs.sidebar;
+            self.chat = chat::State::load(dir.join("Gitboard").join(format!("chat-{login}.json")));
         }
     }
     pub(super) fn sync_tabs(&mut self, cx: &mut Context<Self>) {
         if self.tabs.save(self.tab).is_err() {
             self.error = Some("Could not save open tabs.");
         }
-        if self
-            .tabs
-            .current()
-            .is_some_and(|p| p.value.is_none() && !p.loading && p.error.is_none())
-        {
+        if self.tabs.current().is_some_and(|p| {
+            !p.target.local() && p.value.is_none() && !p.loading && p.error.is_none()
+        }) {
             self.reload_page(cx);
         }
     }
@@ -486,7 +582,7 @@ impl Board {
         let (Some(api), Some(page)) = (self.api.clone(), self.tabs.current_mut()) else {
             return;
         };
-        if (page.review.is_some() && page.value.is_some()) || page.loading {
+        if page.target.local() || (page.review.is_some() && page.value.is_some()) || page.loading {
             return;
         }
         page.loading = true;
@@ -564,7 +660,7 @@ impl Board {
         cx.notify();
         true
     }
-    pub(super) fn tab_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn tab_strip(&self, viewport: f32, cx: &mut Context<Self>) -> Option<Div> {
         let tabs = &self.tabs;
         if tabs.pages.is_empty() {
             return None;
@@ -592,40 +688,59 @@ impl Board {
                     })),
             );
         }
+        let (width, gap) = tab_geometry(viewport, tabs.pages.len());
         let mut list = row()
             .flex_1()
             .min_w_0()
-            .gap(px(5.))
+            .gap(px(gap))
             .id("tabs")
-            .overflow_x_scroll()
-            .track_scroll(&tabs.strip);
+            .overflow_hidden()
+            .on_drag_move(
+                cx.listener(move |b, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
+                    if !event.bounds.contains(&event.event.position) {
+                        return;
+                    }
+                    let x = f32::from(event.event.position.x - event.bounds.origin.x);
+                    let slot = ((x + gap / 2.) / (width + gap)) as usize;
+                    if let Some(target) = b
+                        .tabs
+                        .pages
+                        .get(slot.min(b.tabs.pages.len().saturating_sub(1)))
+                    {
+                        let id = event.drag(cx).id;
+                        if id != target.id {
+                            b.tabs.reorder(id, target.id);
+                            cx.notify();
+                        }
+                    }
+                }),
+            )
+            .on_drop(|_: &TabDrag, _, _| {});
         for page in &tabs.pages {
             let id = page.id;
             let active = tabs.active == Some(id);
-            let (glyph, tint) = if page.review.is_some() {
+            let (glyph, tint) = if page.target.chat_id().is_some() {
+                ("discussion", self.accent.light)
+            } else if page.review.is_some() {
                 ("review-tab", self.accent.light)
             } else {
                 page.target.symbol()
             };
             let title = page.title();
-            let accent = self.accent.light;
+            let compact = width < 112.;
+            let show_close = width >= 86. || (active && width >= 50.);
+            let show_title = width >= 64. && (!show_close || width >= 86.);
+            let done = page
+                .target
+                .chat_id()
+                .is_some_and(|id| self.chat.completed.contains(&id));
             list = list.child(
                 row()
                     .id(("tab", id))
-                    .drag_over(move |s, drag: &TabDrag, _, _| {
-                        if drag.id != id {
-                            s.border_color(rgb(accent)).bg(rgb(ACTIVE))
-                        } else {
-                            s
-                        }
-                    })
-                    .on_drop(cx.listener(move |b, drag: &TabDrag, _, cx| {
-                        b.tabs.reorder(drag.id, id);
-                        cx.notify()
-                    }))
                     .on_drag(
                         TabDrag {
                             id,
+                            width,
                             title: title.clone(),
                             glyph,
                             tint,
@@ -633,33 +748,70 @@ impl Board {
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
                     .h(px(30.))
-                    .w(px(222.))
-                    .flex_none()
-                    .pl(px(10.))
-                    .pr(px(4.))
-                    .gap(px(8.))
+                    .w(px(width))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .px(px(if width < 50. {
+                        0.
+                    } else if compact {
+                        3.
+                    } else {
+                        6.
+                    }))
+                    .gap(px(if compact { 3. } else { 6. }))
+                    .justify_center()
                     .rounded(px(7.))
                     .bg(rgb(if active { ACTIVE } else { BG }))
-                    .border_1()
-                    .border_color(rgb(if active { CONTROL_LINE } else { LINE }))
+                    .when(width >= 6., |el| {
+                        el.border_1()
+                            .border_color(rgb(if active { CONTROL_LINE } else { LINE }))
+                    })
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(CONTROL_LINE)))
-                    .child(icon(glyph, tint).size(px(14.)))
-                    .child(
-                        label(title.clone(), if active { FG } else { MUTED }, 13.)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(
-                        dismiss()
-                            .size(px(20.))
-                            .id(("close-tab", id))
-                            .on_click(cx.listener(move |b, _, _, cx| {
+                    .relative()
+                    .when(done && width >= 18., |el| {
+                        el.child(
+                            dot(0x54a7ff)
+                                .absolute()
+                                .top(px(2.))
+                                .right(px(2.))
+                                .size(px(7.)),
+                        )
+                    })
+                    .when(width >= 18., |el| el.child(icon(glyph, tint).size(px(14.))))
+                    .when(width < 18., |el| {
+                        el.bg(rgb(if done {
+                            0x54a7ff
+                        } else if active {
+                            self.accent.light
+                        } else {
+                            CONTROL_LINE
+                        }))
+                    })
+                    .when(show_title, |el| {
+                        el.child(
+                            label(title, if active { FG } else { MUTED }, 13.)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                    })
+                    .when(show_close, |el| {
+                        el.child(dismiss().size(px(20.)).id(("close-tab", id)).on_click(
+                            cx.listener(move |b, _, _, cx| {
                                 cx.stop_propagation();
                                 b.tabs.close(id);
                                 cx.notify()
-                            })),
+                            }),
+                        ))
+                    })
+                    .on_mouse_down(
+                        gpui::MouseButton::Middle,
+                        cx.listener(move |b, _, _, cx| {
+                            cx.stop_propagation();
+                            b.tabs.close(id);
+                            cx.notify()
+                        }),
                     )
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.tabs.visit(Some(id));
@@ -697,8 +849,14 @@ impl Board {
         } else {
             head = head.child(label("Repository", MUTED, 13.));
         }
+        let chat_url = url.clone();
         head = head
             .child(div().flex_1())
+            .child(
+                button("Ask AI")
+                    .id("ask-ai")
+                    .on_click(cx.listener(move |b, _, _, cx| b.ask_about(&chat_url, cx))),
+            )
             .when(page.loading, |el| el.child(motion::loading(dot(tint))))
             .child(
                 ghost()
@@ -976,6 +1134,22 @@ mod tests {
         assert_eq!(board.matches().map(number).collect::<Vec<_>>(), [7]);
     }
     #[test]
+    fn chat_tabs_restore_without_github_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        let mut tabs = Tabs::load(file.clone());
+        tabs.chat(42, "First".into());
+        tabs.chat(42, "First".into());
+        tabs.rename_chat(42, "Updated".into());
+        tabs.save(4).unwrap();
+        let mut restored = Tabs::load(file);
+        assert_eq!(restored.chat_id(), Some(42));
+        assert_eq!(restored.current().unwrap().title(), "Updated");
+        assert_eq!(restored.sidebar, 4);
+        restored.close_chat(42);
+        assert!(restored.pages.is_empty());
+    }
+    #[test]
     fn links_route_by_resource() {
         for path in [
             "org/project",
@@ -1090,4 +1264,23 @@ fn section_header(title: &'static str, count: usize) -> Div {
         .gap(px(8.))
         .child(label(title, FG, 13.).font_weight(FontWeight::SEMIBOLD))
         .child(badge(&count.to_string(), MUTED))
+}
+
+#[test]
+fn changes_tabs_are_distinct_reused_and_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tabs.json");
+    let mut tabs = Tabs::load(file.clone());
+    tabs.chat(7, "Chat".into());
+    tabs.changes(7, "owner/repo".into());
+    tabs.changes(7, "owner/repo".into());
+    assert_eq!(tabs.pages.len(), 2);
+    tabs.save(4).unwrap();
+    let mut tabs = Tabs::load(file);
+    assert_eq!(tabs.changes_id(), Some(7));
+    assert_eq!(tabs.chat_id(), None);
+    assert!(tabs.current().unwrap().review.is_some());
+    assert_eq!(tabs.current().unwrap().title(), "Changes · owner/repo");
+    tabs.close_chat(7);
+    assert!(tabs.pages.is_empty());
 }

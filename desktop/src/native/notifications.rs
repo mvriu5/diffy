@@ -55,22 +55,34 @@ pub(super) const EVENTS: [(&str, &str); 9] = [
     ("other", "Other GitHub notifications"),
 ];
 
-fn sound() {
+static DUSK_SAMT: &[u8] = include_bytes!("../../assets/dusk-samt.wav");
+
+pub(super) fn sound() {
     #[cfg(windows)]
     {
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn MessageBeep(kind: u32) -> i32;
-        }
-        // Standard Windows notification sound, played asynchronously.
+        use windows_sys::Win32::Media::Audio::{
+            PlaySoundA, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_NOSTOP,
+        };
+        // SAFETY: SND_MEMORY reads a complete WAV that stays alive for the entire process.
         unsafe {
-            MessageBeep(0x40);
+            PlaySoundA(
+                DUSK_SAMT.as_ptr(),
+                std::ptr::null_mut(),
+                SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP,
+            );
         }
     }
     #[cfg(target_os = "macos")]
     std::thread::spawn(|| {
+        use std::io::Write;
+        let Ok(mut file) = tempfile::Builder::new().suffix(".wav").tempfile() else {
+            return;
+        };
+        if file.write_all(DUSK_SAMT).is_err() {
+            return;
+        }
         let _ = std::process::Command::new("/usr/bin/afplay")
-            .arg("/System/Library/Sounds/Glass.aiff")
+            .arg(file.path())
             .status();
     });
 }
@@ -386,10 +398,7 @@ impl Board {
                 .px_0()
                 .justify_center()
                 .child(icon("refresh", MUTED))
-                .tooltip(|_, cx| {
-                    cx.new(|_| ReviewTip("Refresh".into(), String::new(), FG))
-                        .into()
-                })
+                .side_tip("refresh-notices", self, cx, || tooltip_label("Refresh", FG))
                 .on_click(cx.listener(|b, _, _, cx| b.refresh_notifications(cx))),
         );
         let mut list = card().p(px(6.)).gap(px(3.));
@@ -468,7 +477,7 @@ impl Board {
                         .child(info),
                 )
                 .on_click(cx.listener(move |b, _, _, cx| {
-                    b.open_target(&target,cx);
+                    b.open_target(&target, cx);
                     b.mark_notification(Some(thread.clone()), cx)
                 }));
             list = list.child(

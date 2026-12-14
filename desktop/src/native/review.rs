@@ -218,7 +218,9 @@ impl Board {
         };
         for (i, position, entry) in diff_rows(f, picked) {
             let mut entry = entry.id(("line", i)).group("diff-row");
-            if let Some(pos) = position {
+            if let Some(pos) = position
+                && self.tabs.changes_id().is_none()
+            {
                 entry = entry
                     .cursor_pointer()
                     .child(
@@ -285,7 +287,9 @@ impl Board {
             )
             .child(label(format!("+{}", f["additions"]), GREEN, 12.).font_family("Geist Mono"))
             .child(label(format!("−{}", f["deletions"]), RED, 12.).font_family("Geist Mono"))
-            .child(details::open_button(&url, "blob"));
+            .when(!url.is_empty(), |el| {
+                el.child(details::open_button(&url, "blob"))
+            });
         col().flex_1().min_w_0().min_h_0().child(
             col()
                 .min_h_0()

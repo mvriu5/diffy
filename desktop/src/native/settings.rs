@@ -84,6 +84,7 @@ pub(super) enum Tab {
     Appearance,
     Dashboard,
     Notifications,
+    Repositories,
     Ai,
 }
 
@@ -104,11 +105,29 @@ fn usage_arc(left: bool, percent: f64, color: u32) -> gpui::Svg {
     let path = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="3.2" d="M{x:.3} {y:.3} A9.5 9.5 0 0 {sweep} {end_x:.3} {end_y:.3}"/></svg>"#
     );
+    ring_svg(path, color)
+}
+fn full_ring(percent: f64, color: u32) -> gpui::Svg {
+    let length = std::f64::consts::TAU * 9.5;
+    let used = length * percent.clamp(0., 100.) / 100.;
+    let dash = if percent >= 100. {
+        String::new()
+    } else {
+        format!(r#"stroke-dasharray="{used} {length}""#)
+    };
+    ring_svg(
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" transform="rotate(-90 12 12)" fill="none" stroke="black" stroke-width="3.2" {dash}/></svg>"#
+        ),
+        color,
+    )
+}
+fn ring_svg(path: String, color: u32) -> gpui::Svg {
     svg()
         .absolute()
         .top_0()
         .left_0()
-        .size(px(22.))
+        .size(px(26.))
         .text_color(rgb(color))
         .data(path.as_bytes())
 }
@@ -121,6 +140,119 @@ fn usage_arcs_follow_opposite_sides_of_the_ring() {
         assert!((y - 12.).abs() < 1e-8);
         assert_eq!(x, if left { 2.5 } else { 21.5 });
     }
+}
+pub(crate) fn limit_color(used: f64, base: u32) -> u32 {
+    if used >= 95. {
+        RED
+    } else if used >= 80. {
+        GOLD
+    } else {
+        base
+    }
+}
+pub(crate) fn percent(used: f64) -> String {
+    format!("{:.0}%", used.clamp(0., 100.).floor())
+}
+fn provider_mark(id: &str) -> gpui::Svg {
+    let claude = id == "claude";
+    let paths = if claude {
+        (0..12)
+            .map(|i| {
+                format!(
+                    r#"<path transform="rotate({} 12 12)" d="M10.9 12 10 1.4 13 1 13 12Z"/>"#,
+                    i * 30
+                )
+            })
+            .collect::<String>()
+    } else {
+        (0..6).map(|i|format!(r#"<path transform="rotate({} 12 12)" d="M8.2 14.2V7.4a5.5 5.5 0 0 1 10.1-3M8.2 9.8l5.9-3.4" stroke="black" stroke-width="1.85" fill="none" stroke-linecap="round"/>"#,i*60)).collect::<String>()
+    };
+    svg().size(px(14.)).text_color(rgb(if claude{0xed916c}else{FG})).data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">{paths}</svg>"#).as_bytes())
+}
+struct UsageTooltip {
+    id: &'static str,
+    windows: ai::usage::Usage,
+    loading: bool,
+    accent: u32,
+}
+impl UsageTooltip {
+    fn panel(self) -> Div {
+        tooltip_panel()
+            .w(px(288.))
+            .line_height(px(18.))
+            .p(px(14.))
+            .gap(px(10.))
+            .child(
+                row().gap(px(7.)).child(provider_mark(self.id)).child(
+                    label(
+                        if self.id == "claude" {
+                            "Claude"
+                        } else {
+                            "OpenAI · Codex"
+                        },
+                        FG,
+                        14.,
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
+                ),
+            )
+            .child(usage_bars(self.windows, self.loading, self.accent))
+    }
+}
+fn usage_bars(windows: ai::usage::Usage, loading: bool, accent: u32) -> Div {
+    let mut list = col().gap(px(10.));
+    if windows.iter().all(Option::is_none) {
+        return list.child(
+            label(
+                if loading {
+                    "Loading usage…"
+                } else {
+                    "Usage unavailable. Check your CLI sign-in and connection."
+                },
+                MUTED,
+                12.,
+            )
+            .whitespace_normal(),
+        );
+    }
+    for (w, name) in windows.into_iter().zip(["5 hours", "Weekly"]) {
+        let line = row().justify_between().child(label(name, FG, 13.));
+        if let Some(w) = w {
+            let mut section = col()
+                .gap(px(4.))
+                .child(line.child(label(
+                    format!("{} used", percent(w.used)),
+                    limit_color(w.used, FG),
+                    12.,
+                )))
+                .child(
+                    div().h(px(5.)).rounded_full().bg(rgb(CONTROL_LINE)).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .w(gpui::relative((w.used / 100.).clamp(0., 1.) as f32))
+                            .bg(rgb(limit_color(w.used, accent))),
+                    ),
+                );
+            if let Some(reset) = w.reset {
+                let local = reset.to_zoned(jiff::tz::TimeZone::system());
+                section = section.child(label(
+                    format!("Resets {}", local.strftime("%a %d %b, %H:%M")),
+                    MUTED,
+                    12.,
+                ));
+            }
+            list = list.child(section);
+        }
+    }
+    list
+}
+#[test]
+fn usage_thresholds() {
+    assert_eq!(limit_color(79.9, FG), FG);
+    assert_eq!(limit_color(80., FG), GOLD);
+    assert_eq!(limit_color(95., FG), RED);
+    assert_eq!(percent(99.9), "99%");
 }
 impl Board {
     fn color_picker(&self, cx: &mut Context<Self>) -> Div {
@@ -226,6 +358,7 @@ impl Board {
             (Tab::Appearance, "Appearance"),
             (Tab::Dashboard, "Dashboard"),
             (Tab::Notifications, "Notifications"),
+            (Tab::Repositories, "Repositories"),
             (Tab::Ai, "AI"),
         ] {
             let active = self.settings_tab == tab;
@@ -263,10 +396,11 @@ impl Board {
             ),
             Tab::Dashboard => self.dashboard_settings(cx),
             Tab::Notifications => self.notification_settings(cx),
+            Tab::Repositories => self.repositories(cx),
             Tab::Ai => self.ai_settings(cx),
         };
         let panel = col()
-            .w(px(460.))
+            .w(px(570.))
             .max_w_full()
             .h_full()
             .bg(rgb(BG))
@@ -309,57 +443,81 @@ impl Board {
         })
         .detach()
     }
-    pub(super) fn usage_circle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let windows = self
-            .usage
-            .as_ref()
+    pub(crate) fn connected(&self, id: &str) -> bool {
+        nodes(&self.settings["connected"]).iter().any(|v| v == id)
+    }
+    pub(crate) fn limits(&self, id: &str) -> ai::usage::Usage {
+        self.usage
+            .get(id)
             .and_then(|v| v.as_ref().ok())
             .copied()
-            .unwrap_or_default();
-        let mut ring = div().relative().size(px(22.)).flex_none();
-        let mut tips = vec![];
+            .unwrap_or_default()
+    }
+    pub(crate) fn usage_summary(&self, id: &str) -> Div {
+        let mut line = row().gap(px(8.));
+        for (window, name) in self.limits(id).into_iter().zip(["5h", "7d"]) {
+            let Some(w) = window else { continue };
+            let (amount, color) = (percent(w.used), limit_color(w.used, MUTED));
+            line = line.child(label(format!("{name} {amount}"), color, 11.));
+        }
+        line
+    }
+    pub(super) fn usage_circle(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let windows = self.limits(id);
+        let mut ring = row()
+            .relative()
+            .justify_center()
+            .size(px(26.))
+            .flex_none()
+            .child(provider_mark(id));
+        let single = windows.iter().flatten().count() == 1;
         for (i, w) in windows.into_iter().enumerate() {
-            let name = if i == 0 { "5h" } else { "Weekly" };
-            let used = w.map(|w| w.used.clamp(0., 100.));
-            tips.push(format!(
-                "{name}  {}",
-                used.map_or_else(|| "—".into(), |v| format!("{v:.0}%"))
-            ));
-            let amount = used.unwrap_or(0.);
-            let color = if amount >= 90. {
-                GOLD
-            } else if i == 0 {
-                self.accent.light
-            } else {
-                0x79baff
+            if single && w.is_none() {
+                continue;
+            }
+            let arc = |percent, color| {
+                if single {
+                    full_ring(percent, color)
+                } else {
+                    usage_arc(i == 0, percent, color)
+                }
             };
-            ring = ring.child(usage_arc(i == 0, 100., CONTROL_LINE));
-            if amount > 0. {
-                ring = ring.child(usage_arc(i == 0, amount, color));
+            ring = ring.child(arc(100., CONTROL_LINE));
+            if let Some(w) = w
+                && w.used > 0.
+            {
+                let base = if i == 0 { self.accent.light } else { 0x79baff };
+                ring = ring.child(arc(w.used, limit_color(w.used, base)));
             }
         }
-        let title = match self.settings["active"].as_str() {
-            Some("claude") => "Claude usage",
-            Some("codex") => "Codex usage",
-            _ => "AI usage",
-        };
-        let info = if self.usage_loading && self.usage.is_none() {
-            "Loading limits …".to_owned()
-        } else {
-            tips.join("    ·    ")
-        };
+        let loading = self.usage_loading.contains(id);
+        let accent = self.accent.base;
         row()
-            .id("usage-circle")
+            .id(gpui::SharedString::from(format!("usage-{id}")))
             .cursor_pointer()
             .justify_center()
             .size(px(32.))
             .rounded(px(BUTTON_RADIUS))
             .hover(|s| s.bg(rgb(ACTIVE)))
             .child(ring)
-            .tooltip(move |_, cx| cx.new(|_| ReviewTip(title.into(), info.clone(), FG)).into())
-            .on_click(cx.listener(|b, _, _, cx| {
+            .side_tip(id, self, cx, || {
+                UsageTooltip {
+                    id,
+                    windows,
+                    loading,
+                    accent,
+                }
+                .panel()
+            })
+            .on_click(cx.listener(move |b, _, _, cx| {
+                b.hover_tip(id, false, cx);
                 b.action("settings", cx);
                 b.settings_tab = Tab::Ai;
+                b.provider = id.into();
                 b.settings_loaded = true;
                 b.setting_request(json!({"action":"settings"}), cx);
             }))
@@ -367,87 +525,53 @@ impl Board {
     pub(super) fn load_usage(&mut self, cx: &mut Context<Self>) {
         self.usage_request += 1;
         let seq = self.usage_request;
-        if self.settings["active"].is_null() {
-            self.usage = None;
+        self.usage_loading.clear();
+        for id in ["codex", "claude"] {
+            if !self.connected(id) {
+                self.usage.remove(id);
+                continue;
+            }
+            self.usage_loading.insert(id.into());
+            let task = cx.background_spawn(async move { ai::usage::read(id) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |b, cx| {
+                    if seq == b.usage_request {
+                        b.usage_loading.remove(id);
+                        b.usage.insert(id.into(), result);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
-        self.usage_loading = false;
-        let Some(active) = self.settings["active"].as_str().map(str::to_owned) else {
-            return;
-        };
-        self.usage_loading = true;
         cx.notify();
-        let task = cx.background_spawn(async move { ai::usage::read(&active) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |b, cx| {
-                if seq == b.usage_request {
-                    b.usage_loading = false;
-                    b.usage = Some(result);
-                    cx.notify()
-                }
-            });
-        })
-        .detach();
     }
     fn usage_view(&self, cx: &mut Context<Self>) -> Div {
+        let pending = self.usage_loading.contains(&self.provider);
         let control = ghost()
             .id("refresh-usage")
             .w(px(BUTTON_HEIGHT))
             .px_0()
-            .justify_center()
-            .when(self.usage_loading, |el| {
-                el.child(motion::spin(icon("refresh", MUTED)))
-            })
-            .when(!self.usage_loading, |el| {
+            .when(pending, |el| el.child(motion::spin(icon("refresh", MUTED))))
+            .when(!pending, |el| {
                 el.child(icon("refresh", MUTED))
                     .on_click(cx.listener(|b, _, _, cx| b.load_usage(cx)))
             });
-        let mut area = col().flex_none().gap(px(9.)).child(
-            row()
-                .justify_between()
-                .child(label("Subscription usage", FG, 14.).font_weight(FontWeight::SEMIBOLD))
-                .child(control),
-        );
-        let windows = match &self.usage {
-            None => return area.child(label("Loading limits …", MUTED, 12.)),
-            Some(Err(e)) => return area.child(label(*e, MUTED, 12.).whitespace_normal()),
-            Some(Ok(v)) => v,
-        };
-        for (window, title) in windows.iter().zip(["5 hours", "Weekly"]) {
-            let mut line = row().gap(px(8.)).child(label(title, FG, 13.));
-            if let Some(w) = window {
-                if let Some(reset) = w.reset {
-                    let local = reset.to_zoned(jiff::tz::TimeZone::system());
-                    line = line.child(label(
-                        format!("Resets {}", local.strftime("%a %d %b, %H:%M")),
-                        MUTED,
-                        12.,
-                    ));
-                }
-                area = area
-                    .child(line.child(div().flex_1()).child(label(
-                        format!("{:.0}% used", w.used),
-                        FG,
-                        12.,
-                    )))
-                    .child(
-                        div().h(px(5.)).rounded_full().bg(rgb(LINE)).child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .w(gpui::relative((w.used / 100.).clamp(0., 1.) as f32))
-                                .bg(rgb(if w.used >= 90. {
-                                    GOLD
-                                } else {
-                                    self.accent.base
-                                })),
-                        ),
-                    );
-            } else {
-                area = area.child(line.child(label("Unavailable", MUTED, 12.)));
-            }
-        }
-        area
+        col()
+            .flex_none()
+            .gap(px(8.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("Subscription usage", FG, 14.).font_weight(FontWeight::SEMIBOLD))
+                    .child(control),
+            )
+            .child(usage_bars(
+                self.limits(&self.provider),
+                pending,
+                self.accent.base,
+            ))
     }
     fn ai_settings(&self, cx: &mut Context<Self>) -> Div {
         let pending = self.settings_pending;
@@ -476,13 +600,25 @@ impl Board {
                             .child(label(format!("Via {agent}"), MUTED, 12.).line_height(px(18.))),
                     )
                     .child(div().flex_1())
+                    .when(self.connected(id), |el| el.child(self.usage_summary(id)))
                     .when(self.settings["active"] == id, |el| {
                         el.child(
-                            label("Active", self.accent.light, 11.)
+                            label("Default", self.accent.light, 11.)
                                 .px(px(8.))
                                 .rounded_full()
                                 .bg(rgb(self.accent.dark)),
                         )
+                    })
+                    .when(self.settings["active"] != id, |el| {
+                        el.child(label(
+                            if self.connected(id) {
+                                "Connected"
+                            } else {
+                                "Not connected"
+                            },
+                            MUTED,
+                            11.,
+                        ))
                     })
                     .when(!pending, |el| {
                         el.cursor_pointer()
@@ -581,18 +717,47 @@ impl Board {
                 )));
         }
         let mut body=col().id("settings-body").overflow_y_scroll().min_h_0().flex_1().p(px(24.)).gap(px(18.))
- .child(col().flex_none().gap(px(4.)).child(label("Provider",FG,14.).font_weight(FontWeight::SEMIBOLD).line_height(px(21.))).child(label("Which subscription should Gitboard use?",MUTED,13.)))
+ .child(col().flex_none().gap(px(4.)).child(label("Provider",FG,14.).font_weight(FontWeight::SEMIBOLD).line_height(px(21.))).child(label("Connect subscriptions and choose a default for new chats and AI actions.",MUTED,13.).whitespace_normal()))
  .child(choices)
- .when(self.settings["active"]==self.provider,|el|el.child(self.usage_view(cx)))
+ .when(self.connected(&self.provider),|el|el.child(self.usage_view(cx)))
  .child(col().flex_none().gap(px(7.)).child(label("Model",FG,13.).font_weight(FontWeight::SEMIBOLD)).child(model_field).when(!loading && !self.model.is_empty(),|el|el.child(label(self.model.clone(),MUTED,11.).line_height(px(16.)))))
+ .when(!self.connected(&self.provider), |el| el
  .child(div().flex_none().text_size(px(META)).line_height(px(19.)).text_color(rgb(MUTED)).child(format!("Gitboard uses your local {service} sign-in. AI actions send relevant drafts, filtered changes or log excerpts to the provider. Filters can miss secrets. Your subscription's usage limits apply.")))
- .child(button(if claude{"Sign in with Claude"}else{"Sign in with ChatGPT"}).id("login").when(pending,|el|el.tab_stop(false).opacity(0.45).cursor_default()).when(!pending,|el|el.cursor_pointer().hover(|s|s.bg(rgb(LINE))).on_click(cx.listener(|b,_,_,cx|b.setting_request(json!({"action":"login","provider":b.provider}),cx)))));
+ .child(button(if claude{"Sign in with Claude"}else{"Sign in with ChatGPT"}).id("login").when(pending,|el|el.tab_stop(false).opacity(0.45).cursor_default()).when(!pending,|el|el.cursor_pointer().hover(|s|s.bg(rgb(LINE))).on_click(cx.listener(|b,_,_,cx|b.setting_request(json!({"action":"login","provider":b.provider}),cx))))));
+        if self.connected(&self.provider) {
+            let mut manage = row().flex_wrap().gap(px(8.));
+            if self.settings["active"] != self.provider {
+                manage = manage.child(button("Make default").id("default-provider").when(
+                    !pending,
+                    |el| {
+                        el.on_click(cx.listener(|b, _, _, cx| {
+                            b.setting_request(json!({"action":"default","provider":b.provider}), cx)
+                        }))
+                    },
+                ));
+            }
+            manage = manage.child(
+                ghost()
+                    .child("Disconnect")
+                    .text_color(rgb(RED))
+                    .id("disconnect-provider")
+                    .when(!pending, |el| {
+                        el.on_click(cx.listener(|b, _, _, cx| {
+                            b.setting_request(
+                                json!({"action":"disconnect","provider":b.provider}),
+                                cx,
+                            )
+                        }))
+                    }),
+            );
+            body=body.child(manage).child(label("Disconnecting leaves the CLI signed in. If you disconnect the default, the remaining provider becomes the default.",MUTED,12.).whitespace_normal());
+        }
         if let Some(e) = self.error {
             body = body.child(div().text_size(px(13.)).text_color(rgb(RED)).child(e))
         }
         let title = if self.saved {
             "Saved ✓"
-        } else if self.settings["active"] != self.provider {
+        } else if !self.connected(&self.provider) {
             "Check and enable"
         } else if text(&self.settings["models"], &self.provider) != self.model {
             "Save model"

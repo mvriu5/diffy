@@ -478,9 +478,10 @@ impl Board {
                                 .size_full()
                                 .max_w(px(p.width)),
                         )
-                        .tooltip(move |_, cx| {
-                            cx.new(|_| ReviewTip("Open image".into(), title.clone(), FG))
-                                .into()
+                        .side_tip(format!("image-{id}"), self, cx, || {
+                            tooltip_label("Open image", FG).when(!title.is_empty(), |el| {
+                                el.child(label(title, MUTED, 12.).whitespace_normal())
+                            })
                         })
                         .on_click(cx.listener(move |b, _, _, cx| {
                             b.media.viewer = Some(Viewer::new(gallery.clone(), index));

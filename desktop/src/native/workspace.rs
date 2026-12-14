@@ -238,7 +238,7 @@ impl review::ReviewState {
     }
 }
 impl Board {
-    fn file_list(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn file_list(&self, cx: &mut Context<Self>) -> Div {
         let n = self.tabs.review().files.len();
         let mut head = row().gap(px(ICON_GAP)).pr(px(10.)).flex_none().child(
             label(
@@ -351,6 +351,7 @@ impl Board {
     pub(super) fn workspace(&self, item: &V, width: f32, cx: &mut Context<Self>) -> Div {
         let narrow = width < 980.;
         let target = item.clone();
+        let chat_url = text(item, "url").to_owned();
         let n = self.tabs.review().files.len();
         let total = |key: &str| {
             self.tabs
@@ -360,39 +361,46 @@ impl Board {
                 .filter_map(|f| f[key].as_u64())
                 .sum::<u64>()
         };
-        let mut page = col()
-            .h_full()
-            .child(
-                row()
-                    .flex_none()
-                    .child(ghost().child("Back").id("back").on_click(cx.listener(
-                        |b, _, _, cx| {
-                            b.tabs.navigate(false);
-                            cx.notify()
-                        },
-                    ))),
-            )
-            .child(
-                self.repo_link(repo(item), MUTED, 12., cx)
-                    .mt(px(20.))
-                    .line_height(px(18.)),
-            )
-            .child(
-                label(
-                    format!("{} #{}", text(item, "title"), number(item)),
-                    FG,
-                    HEADING,
+        let mut page =
+            col()
+                .h_full()
+                .child(
+                    row()
+                        .flex_none()
+                        .child(ghost().child("Back").id("back").on_click(cx.listener(
+                            |b, _, _, cx| {
+                                b.tabs.navigate(false);
+                                cx.notify()
+                            },
+                        )))
+                        .child(div().flex_1())
+                        .child(
+                            button("Ask AI").id("ask-review").on_click(
+                                cx.listener(move |b, _, _, cx| b.ask_about(&chat_url, cx)),
+                            ),
+                        ),
                 )
-                .id("review-link")
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .on_click(cx.listener(move |b, _, _, cx| b.open_item(&target, cx)))
-                .mt(px(3.))
-                .line_height(px(27.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .truncate()
-                .flex_none(),
-            );
+                .child(
+                    self.repo_link(repo(item), MUTED, 12., cx)
+                        .mt(px(20.))
+                        .line_height(px(18.)),
+                )
+                .child(
+                    label(
+                        format!("{} #{}", text(item, "title"), number(item)),
+                        FG,
+                        HEADING,
+                    )
+                    .id("review-link")
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(cx.listener(move |b, _, _, cx| b.open_item(&target, cx)))
+                    .mt(px(3.))
+                    .line_height(px(27.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .flex_none(),
+                );
         if !self.tabs.review().loaded {
             return page.child(motion::loading(review_skeleton(width, narrow)));
         }

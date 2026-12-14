@@ -588,7 +588,7 @@ impl Render for TextField {
                     .when_some(self.max_height, |el, max| el.max_h(max).overflow_y_scroll().track_scroll(&self.vertical))
                     .child(FieldText { input: me }),
             )
-            .when(multiline, |el| {
+            .when(multiline && !self.plain, |el| {
                 el.child(
                     div()
                         .id("resize")

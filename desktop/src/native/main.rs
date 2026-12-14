@@ -6,6 +6,7 @@ mod ambient;
 mod api;
 #[path = "../cache.rs"]
 mod cache;
+mod chat;
 mod compose;
 mod data;
 mod details;
@@ -28,6 +29,7 @@ mod settings;
 mod tabs;
 mod textfield;
 mod tips;
+use tips::SideTip;
 mod ui;
 use ui::*;
 mod workflows;
@@ -158,6 +160,9 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
         "review" => {
             "M5 3h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z M9 7l-4 4 4 4 1.4-1.4L7.8 11l2.6-2.6Z M15 7l4 4-4 4-1.4-1.4 2.6-2.6-2.6-2.6Z"
         }
+        "chat" => {
+            "M5 3h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z M6 8v2h12V8Z M6 12v2h8v-2Z"
+        }
         "notifications" => {
             "M12 1a2 2 0 0 1 2 2v.35A7 7 0 0 1 19 10v3.2l2.1 3.2A1.35 1.35 0 0 1 20 18.5H4a1.35 1.35 0 0 1-1.1-2.1L5 13.2V10a7 7 0 0 1 5-6.65V3a2 2 0 0 1 2-2ZM9 20a3 3 0 0 0 6 0Z"
         }
@@ -179,6 +184,19 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "workflow" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M6.5 5.5l4 2.5-4 2.5Z"/>"#,
         "release" => r#"<path d="M2.5 8.5l6-6h5v5l-6 6Z"/><circle cx="10.75" cy="5.25" r=".75"/>"#,
         "discussion" => r#"<path d="M2.5 3.5h8v6h-5l-3 2.5Z M10.5 6h3v6l-2-1.5h-4.5"/>"#,
+        "pencil" => {
+            r#"<path d="M2 14l3.5-.8L14 4.7a1.2 1.2 0 0 0 0-1.7l-1-1a1.2 1.2 0 0 0-1.7 0l-8.5 8.5L2 14ZM10 3.5l2.5 2.5"/>"#
+        }
+        "trash" => {
+            r#"<path d="M2 4h12M6 4V2h4v2M3.5 4l.7 9q0 1 1 1h5.6q1 0 1-1l.7-9M6.5 7v4M9.5 7v4"/>"#
+        }
+        "shield" => {
+            r#"<path d="M8 1.5l5.5 2v4Q13.5 12 8 14.5 2.5 12 2.5 7.5v-4zM5.5 7.5l2 2 3-3.5"/>"#
+        }
+        "microphone" => {
+            r#"<rect x="5.5" y="1" width="5" height="9" rx="2.5"/><path d="M3 7a5 5 0 0 0 10 0M8 12v3M5.5 15h5"/>"#
+        }
+        "send" => r#"<path d="M8 14V2M2.5 7.5 8 2l5.5 5.5" stroke-width="2"/>"#,
         "review-tab" => {
             r#"<path d="M3 2h10q1.5 0 1.5 1.5v7Q14.5 12 13 12H7l-3.5 2.5V12H3q-1.5 0-1.5-1.5v-7Q1.5 2 3 2Z M6 5 4 7l2 2 M10 5l2 2-2 2"/>"#
         }
@@ -190,9 +208,17 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
             r#"<circle cx="4" cy="3" r="1.7"/><circle cx="4" cy="13" r="1.7"/><circle cx="12" cy="13" r="1.7"/><path d="M4 5v6M12 11V6q0-3-3-3H8m2-2L8 3l2 2"/>"#
         }
         "right" => r#"<path d="m6 4 4 4-4 4"/>"#,
+        "arrow-down" => r#"<path d="M8 2v12M2.5 8.5 8 14l5.5-5.5"/>"#,
         "down" => r#"<path d="m4 6 4 4 4-4"/>"#,
         "left" => r#"<path d="m10 4-4 4 4 4"/>"#,
         "close" => r#"<path d="M4 4l8 8m0-8-8 8"/>"#,
+        "pin" => r#"<path d="m8 2 6 6M9 3 5 7l-3 1 6 6 1-3 4-4M2 14l3-3"/>"#,
+        "paperclip" => {
+            r#"<path d="m13.5 7.5-6 6a3.75 3.75 0 0 1-5.3-5.3l6.3-6.3a2.5 2.5 0 0 1 3.54 3.54l-6.3 6.3a1.25 1.25 0 0 1-1.77-1.77l5.8-5.8"/>"#
+        }
+        "unlink" => {
+            r#"<path d="M9 3.5l.8-.8a2.5 2.5 0 0 1 3.54 3.54l-.8.8M7 12.5l-.8.8a2.5 2.5 0 0 1-3.54-3.54l.8-.8M5 1.5v3H2M11 14.5v-3h3"/>"#
+        }
         "plus" => r#"<path d="M2 8h12M8 2v12"/>"#,
         "refresh" => r#"<path d="M14 8a6 6 0 1 1-2-4l1 1M13 1v4H9"/>"#,
         "package" => {
@@ -237,8 +263,30 @@ enum Field {
     Query,
     Blocker,
     IssueBlocker,
+    Prompt,
+    ChatSearch,
+    ChatTitle,
+    GitMessage,
+    CommitMessage,
+    BaseBranch,
+    RepoName,
 }
-const FIELDS: [(Field, &str, bool); 8] = [
+const FIELDS: [(Field, &str, bool); 15] = [
+    (
+        Field::Prompt,
+        "Ask about your work...  @ to attach context",
+        true,
+    ),
+    (Field::ChatTitle, "Chat name", false),
+    (Field::ChatSearch, "Search...", false),
+    (Field::GitMessage, "Pull request title", false),
+    (Field::CommitMessage, "Write a commit message…", true),
+    (
+        Field::BaseBranch,
+        "Base branch (default: current local branch)",
+        false,
+    ),
+    (Field::RepoName, "owner/repository", false),
     (Field::Title, "Title", false),
     (Field::Body, "Description · Markdown", true),
     (Field::Comment, "Write a comment … · Markdown", true),
@@ -251,6 +299,7 @@ const FIELDS: [(Field, &str, bool); 8] = [
 
 #[derive(Default)]
 struct Board {
+    chat: chat::State,
     tabs: tabs::Tabs,
     lookups: lookups::Lookups,
     meta_generation: usize,
@@ -292,9 +341,9 @@ struct Board {
     item_action: item_action::Action,
     open_row: Option<String>,
     hover_task: Option<gpui::Task<()>>,
-    sidebar_hover: Option<(usize, gpui::Task<()>)>,
-    sidebar_tip: Option<usize>,
-    page_scroll: [std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>; 4],
+    tip_hover: Option<(String, gpui::Task<()>)>,
+    active_tip: Option<String>,
+    page_scroll: [std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>; 5],
     unread: Option<HashMap<String, String>>,
     bell_time: Option<std::time::Instant>,
     notification_request: usize,
@@ -308,12 +357,12 @@ struct Board {
     settings_pending: bool,
     settings_tab: settings::Tab,
     settings_loaded: bool,
-    usage: Option<Result<ai::usage::Usage>>,
+    usage: HashMap<String, Result<ai::usage::Usage>>,
     media: media::State,
     usage_request: usize,
-    usage_loading: bool,
+    usage_loading: HashSet<String>,
     saved: bool,
-    scroll: [gpui::ScrollHandle; 4],
+    scroll: [gpui::ScrollHandle; 5],
     error: Option<&'static str>,
     tab: usize,
     filter: usize,
@@ -365,29 +414,40 @@ fn linked_rows_share_one_editable_status_across_filters() {
     assert_eq!(board.status_sources()["P"], Some(&issue));
 }
 
+fn tooltip_panel() -> Div {
+    col()
+        .bg(rgb(SURFACE))
+        .border_1()
+        .border_color(rgb(CONTROL_LINE))
+        .rounded(px(BUTTON_RADIUS))
+        .shadow_md()
+        .font_family("Geist")
+        .line_height(px(20.))
+        .px(px(10.))
+        .py(px(4.))
+}
+fn tooltip_label(title: impl Into<gpui::SharedString>, color: u32) -> Div {
+    tooltip_panel().child(label(title, color, 13.).line_height(px(20.)))
+}
 struct ReviewTip(String, String, u32);
 impl Render for ReviewTip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
         let width = (f32::from(size.width) - 36.).min(420.);
         let height = (f32::from(size.height) * 0.45).min(380.);
-        let panel = card()
-            .p(px(12.))
-            .gap(px(7.))
-            .shadow_lg()
-            .bg(rgb(SURFACE))
-            .border_color(rgb(CONTROL_LINE))
-            .font_family("Geist")
-            .when(!self.1.is_empty(), |el| el.w(px(width)))
-            .child(
-                label(self.0.clone(), self.2, 13.)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .whitespace_normal()
-                    .line_height(px(19.)),
-            );
         if self.1.is_empty() {
-            return panel;
+            return tooltip_panel().max_w(px(width)).child(
+                label(self.0.clone(), self.2, 13.)
+                    .whitespace_normal()
+                    .line_height(px(20.)),
+            );
         }
+        let panel = tooltip_panel().gap(px(7.)).w(px(width)).child(
+            label(self.0.clone(), self.2, 13.)
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_normal()
+                .line_height(px(19.)),
+        );
         panel.child(
             col()
                 .w_full()
@@ -532,7 +592,7 @@ impl Board {
                     .update(cx, |b, cx| {
                         ticks += 1;
                         if ticks % 5 == 0
-                            && !b.usage_loading
+                            && b.usage_loading.is_empty()
                             && b.api.is_some()
                             && b.settings["active"].is_string()
                         {
@@ -689,6 +749,7 @@ impl Board {
                         // Missing credentials are a normal first launch, not an error.
                         b.api = None;
                         b.tabs = Default::default();
+                        b.chat = Default::default();
                         b.reset_notifications();
                         b.insights = Default::default();
                         b.reset_media(cx);
@@ -703,6 +764,7 @@ impl Board {
                     Ok(Some((api, mut data, avatar))) => {
                         if b.api.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &api)) {
                             b.tabs = Default::default();
+                            b.chat = Default::default();
                             b.reset_notifications();
                             b.insights = Default::default();
                             b.reset_media(cx);
@@ -827,32 +889,6 @@ impl Board {
         }
         view
     }
-    fn sidebar_hover(&mut self, index: usize, inside: bool, cx: &mut Context<Self>) {
-        if !inside && self.sidebar_hover.as_ref().map(|(i, _)| *i) != Some(index) {
-            return;
-        }
-        self.sidebar_hover = None;
-        self.sidebar_tip = None;
-        if inside {
-            let timer = cx
-                .background_executor()
-                .timer(std::time::Duration::from_millis(500));
-            let task = cx.spawn(async move |this, cx| {
-                timer.await;
-                let _ = this.update(cx, |b, cx| {
-                    if b.panel.is_empty()
-                        && b.sidebar_hover.as_ref().is_some_and(|(i, _)| *i == index)
-                    {
-                        b.sidebar_tip = Some(index);
-                        cx.notify();
-                    }
-                });
-            });
-            self.sidebar_hover = Some((index, task));
-        }
-        cx.notify();
-    }
-
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let mut rail = col()
             .absolute()
@@ -866,19 +902,23 @@ impl Board {
             .gap(px(6.))
             .bg(rgb(SURFACE));
         let count = nodes(&self.notifications.items).len();
-        for (index, (name, title)) in [
-            ("home", "Home"),
-            ("review", "Review"),
-            ("actions", "Actions"),
-            ("notifications", "Notifications"),
-            ("settings", "Settings"),
-            ("profile", "Profile"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if name == "settings" {
-                rail = rail.child(div().flex_1()).child(self.usage_circle(cx));
+        // Page IDs also index scroll state and keyboard navigation.
+        for (index, name, title) in [
+            (0, "home", "Home"),
+            (1, "review", "Review"),
+            (2, "actions", "Actions"),
+            (4, "chat", "Chat"),
+            (3, "notifications", "Notifications"),
+            (5, "settings", "Settings"),
+            (6, "profile", "Profile"),
+        ] {
+            if name == "notifications" {
+                rail = rail.child(div().flex_1());
+                for provider in ["codex", "claude"] {
+                    if self.connected(provider) {
+                        rail = rail.child(self.usage_circle(provider, cx));
+                    }
+                }
             }
             let active = self.tabs.current().is_none() && self.tab == index;
             let control = row()
@@ -935,31 +975,10 @@ impl Board {
                         .bg(rgb(0x4493f8)),
                     )
                 })
-                .on_hover(
-                    cx.listener(move |b, inside: &bool, _, cx| b.sidebar_hover(index, *inside, cx)),
-                )
-                .when(
-                    self.sidebar_tip == Some(index) && self.panel.is_empty(),
-                    |el| {
-                        el.child(
-                            label(title, FG, 13.)
-                                .absolute()
-                                .left(px(48.))
-                                .top(px(1.))
-                                .line_height(px(20.))
-                                .px(px(10.))
-                                .py(px(4.))
-                                .bg(rgb(SURFACE))
-                                .border_1()
-                                .border_color(rgb(CONTROL_LINE))
-                                .rounded(px(BUTTON_RADIUS))
-                                .shadow_md(),
-                        )
-                    },
-                )
+                .side_tip(name, self, cx, || tooltip_label(title, FG))
                 .on_click(cx.listener(move |b, _, _, cx| {
-                    b.sidebar_hover(index, false, cx);
-                    if index < 4 {
+                    b.hover_tip(name, false, cx);
+                    if index < 5 {
                         b.tabs.visit(None);
                         b.tab = index;
                         b.panel.clear();
@@ -1441,10 +1460,7 @@ impl Board {
             .w(px(BUTTON_HEIGHT))
             .px_0()
             .justify_center()
-            .tooltip(|_, cx| {
-                cx.new(|_| ReviewTip("Refresh".into(), String::new(), FG))
-                    .into()
-            })
+            .side_tip("refresh", self, cx, || tooltip_label("Refresh", FG))
             .when(!reloading && self.api.is_some(), |el| {
                 el.on_click(cx.listener(|b, _, _, cx| b.action("refresh", cx)))
             });
@@ -1739,9 +1755,8 @@ impl Board {
                 match result {
                     Ok(v) if v.is_array() => b.settings["options"]["claude"] = v,
                     Ok(v) if v.get("active").is_some() => {
-                        b.provider = v["active"].as_str().unwrap_or("codex").into();
-                        if b.settings["active"] != v["active"] {
-                            b.usage = None;
+                        if b.provider.is_empty() {
+                            b.provider = v["active"].as_str().unwrap_or("codex").into();
                         }
                         b.settings = v;
                         b.load_usage(cx);
@@ -1765,6 +1780,15 @@ impl Board {
         if self.panel == "insight" {
             return self.insight_drawer(cx);
         }
+        if self.panel == "full-access" {
+            return self.full_access_panel(cx);
+        }
+        if self.panel == "rename-chat" {
+            return self.rename_chat_panel(cx);
+        }
+        if self.panel == "delete-chat" {
+            return self.delete_chat_panel(cx);
+        }
         if self.panel == "item-action" {
             return self.item_action_panel(cx);
         }
@@ -1787,11 +1811,13 @@ impl Board {
         for (field, placeholder, multiline) in FIELDS {
             let entity = cx.new(|cx| {
                 let mut t = textfield::TextField::new(placeholder, multiline, cx);
-                t.plain = field == Field::Query;
-                t.max_height = (field == Field::Body).then_some(px(200.));
+                t.plain = matches!(field, Field::Query | Field::Prompt);
+                t.max_height = matches!(field, Field::Body | Field::Prompt | Field::CommitMessage)
+                    .then_some(px(200.));
                 t.min_height = match field {
-                    Field::Body | Field::Comment => 120.,
+                    Field::Body | Field::Comment | Field::CommitMessage => 120.,
                     Field::Summary => 96.,
+                    Field::Prompt => chat::PROMPT_HEIGHT,
                     _ => 72.,
                 };
                 t
@@ -1810,6 +1836,13 @@ impl Board {
     }
     fn slot(&mut self, field: Field) -> &mut String {
         match field {
+            Field::Prompt => &mut self.chat_mut().prompt,
+            Field::ChatTitle => &mut self.chat.rename,
+            Field::ChatSearch => &mut self.chat_mut().search,
+            Field::CommitMessage => &mut self.chat_mut().commit_message,
+            Field::GitMessage => &mut self.chat_mut().message,
+            Field::BaseBranch => &mut self.chat_mut().base,
+            Field::RepoName => &mut self.chat.repo_name,
             Field::Title => &mut self.form.title,
             Field::Body => &mut self.form.body,
             Field::Comment => &mut self.comment.body,
@@ -1825,6 +1858,13 @@ impl Board {
     }
     fn field_changed(&mut self, field: Field, cx: &mut Context<Self>) {
         match field {
+            Field::CommitMessage => self.chat_mut().edit_commit_message(),
+            Field::Prompt if self.chat_mut().prompt.ends_with('@') => {
+                self.chat_mut().prompt.pop();
+                self.chat_mut().search.clear();
+                self.chat_mut().menu = "context";
+                self.autofocus = Some(Field::ChatSearch);
+            }
             Field::Query => {
                 self.search_active = true;
                 self.result_index = 0
@@ -2051,6 +2091,19 @@ impl Board {
                 return;
             }
         }
+        if k.key == "escape" && self.dismiss_chat_popup(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if typing == Some(Field::Prompt)
+            && self.panel.is_empty()
+            && k.key == "enter"
+            && (k.modifiers.control || k.modifiers.platform)
+        {
+            self.send_chat(false, cx);
+            cx.stop_propagation();
+            return;
+        }
         if typing.is_none() && self.panel.is_empty() && self.edits.open.is_none() {
             if self.tab_key(k, cx) {
                 cx.stop_propagation();
@@ -2089,13 +2142,30 @@ impl Board {
         }
         if !matches!(
             typing,
-            Some(Field::Body | Field::Comment | Field::Note | Field::Summary)
+            Some(
+                Field::Body
+                    | Field::Comment
+                    | Field::Note
+                    | Field::Summary
+                    | Field::Prompt
+                    | Field::ChatTitle
+                    | Field::ChatSearch
+                    | Field::CommitMessage
+                    | Field::GitMessage
+                    | Field::BaseBranch
+                    | Field::RepoName
+            )
         ) && self.nav_key(&e.keystroke.key, cx)
         {
             return;
         }
         if let Some(field) = typing {
             match (field, e.keystroke.key.as_str()) {
+                (Field::ChatTitle, "enter") if self.panel == "rename-chat" => {
+                    self.confirm_chat_name(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 (Field::Title, "tab" | "enter") => {
                     self.autofocus = Some(Field::Body);
                     cx.notify();
@@ -2185,6 +2255,7 @@ impl Board {
         if self.tabs.current().is_some()
             && self.panel.is_empty()
             && self.tabs.review_item().is_none()
+            && self.tabs.changes_id().is_none()
         {
             return;
         }
@@ -2236,7 +2307,7 @@ impl Board {
             cx.notify();
             return;
         }
-        if self.tabs.review_item().is_some() {
+        if self.tabs.review_item().is_some() || self.tabs.changes_id().is_some() {
             if matches!(k.key.as_str(), "left" | "right") {
                 self.action(&k.key, cx);
             }
@@ -2348,6 +2419,7 @@ impl Render for Board {
                 .child(self.login_screen(window, cx));
         }
         self.sync_tabs(cx);
+        self.sync_worktree(cx);
         self.media.next_frame();
         self.sync_fields(window, cx);
         {
@@ -2367,14 +2439,23 @@ impl Render for Board {
         if self.tabs.current().is_none() {
             self.follow_cursor(window);
         }
+        if window.is_window_active()
+            && let Some(id) = self.tabs.chat_id()
+        {
+            self.read_chat(id, cx);
+        }
         let closing = self.closing_layer(window, cx);
         let detail = self.tabs.current();
-        let page_id = detail.map_or(self.tab, |t| t.id + 4);
+        let page_id = detail.map_or(self.tab, |t| t.id + 5);
         let (scroll, fade) = detail.map_or(
             (&self.scroll[self.tab], self.page_scroll[self.tab].clone()),
             |t| (&t.scroll, t.fade.clone()),
         );
-        let wide = self.tabs.review_item().is_some();
+        if self.tabs.chat_id().is_some() && scroll.max_offset().y + scroll.offset().y <= px(1.) {
+            scroll.scroll_to_bottom();
+        }
+        let wide = self.tabs.review_item().is_some() || self.tabs.changes_id().is_some();
+        let chat_open = self.tabs.chat_id().is_some() || (detail.is_none() && self.tab == 4);
         let mut main = col()
             .w_full()
             .when(wide, |el| {
@@ -2393,7 +2474,9 @@ impl Render for Board {
         if let Some(e) = self.error {
             main = main.child(label(e, RED, 13.))
         }
-        if wide {
+        if self.tabs.changes_id().is_some() {
+            main = main.child(self.changes_page(content_width, cx));
+        } else if wide {
             let state = self.tabs.review();
             if state.close_blocked && (state.unsaved() || state.sending) {
                 main = main.child(label(
@@ -2406,6 +2489,8 @@ impl Render for Board {
                 main = main.child(label(msg, RED, 13.));
             }
             main = main.child(self.review_page(content_width, cx));
+        } else if chat_open {
+            main = main.child(self.chat_page(cx));
         } else if let Some(t) = detail {
             main = main.child(self.tab_page(t, cx));
         } else if self.tab == 2 && self.loading_runs && self.runs.is_empty() {
@@ -2442,6 +2527,9 @@ impl Render for Board {
                         .child(banners.w_full().max_w(px(912.)).mx_auto())
                 }))
             })
+            .when(self.tabs.chat_id().is_some(), |el| {
+                el.child(self.chat_header(cx))
+            })
             .child(
                 div()
                     .id(("page", page_id))
@@ -2453,10 +2541,16 @@ impl Render for Board {
                     .pr(px(if wide { 34. } else { 38. }))
                     .child(motion::page(main, page_id)),
             )
+            .when(chat_open, |el| {
+                el.child(self.chat_footer(
+                    f32::from(window.viewport_size().height) - self.tabs.height(),
+                    cx,
+                ))
+            })
             .when(detail.is_some() || self.tab != 1 || wide, |el| {
                 el.child(workspace::page_scroll_track(scroll, fade, cx))
             });
-        root.children(self.tab_strip(cx))
+        root.children(self.tab_strip(f32::from(window.viewport_size().width), cx))
             .child(
                 row()
                     .relative()

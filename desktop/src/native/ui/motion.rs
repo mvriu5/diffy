@@ -88,6 +88,21 @@ pub(crate) fn page(view: Div, tab: usize) -> impl IntoElement {
 pub(crate) fn reveal(view: Div) -> impl IntoElement {
     view.with_animation("reveal", ease(TAB_MS), |el, t| el.opacity(t))
 }
+pub(crate) fn stop_shimmer(button: gpui::Stateful<Div>) -> impl IntoElement {
+    button.with_animation(
+        "stop-shimmer",
+        Animation::new(Duration::from_millis(1700))
+            .repeat_synced()
+            .with_max_fps(30.),
+        |el, t| {
+            el.bg(gpui::linear_gradient(
+                t * 360.,
+                gpui::linear_color_stop(rgb(0x454549), 0.15),
+                gpui::linear_color_stop(rgb(0x929297), 0.85),
+            ))
+        },
+    )
+}
 pub(crate) fn loading(view: Div) -> impl IntoElement {
     view.with_animation(
         "shimmer",
@@ -229,4 +244,33 @@ pub(crate) fn tab_label(view: Div, active: bool) -> impl IntoElement {
             el.text_color(rgb(gray * 0x010101))
         },
     )
+}
+
+pub(crate) fn activity(text: &str) -> Div {
+    let count = text.chars().count().max(1) as f32;
+    let mut line = row().flex_none();
+    for (i, c) in text.chars().enumerate() {
+        line = line.child(
+            label(
+                if c == ' ' {
+                    "\u{a0}".into()
+                } else {
+                    c.to_string()
+                },
+                FG,
+                13.,
+            )
+            .with_animation(
+                ("activity", i),
+                Animation::new(Duration::from_millis(1550))
+                    .repeat_synced()
+                    .with_max_fps(30.),
+                move |el, t| {
+                    let distance = (i as f32 / count - 1.6 * t + 0.3).abs();
+                    el.opacity(0.52 + 0.48 * (1. - distance / 0.3).max(0.))
+                },
+            ),
+        );
+    }
+    line
 }

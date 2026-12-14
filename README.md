@@ -59,14 +59,16 @@ The interface is in English. Drafts are held in memory.
 ## Dashboard and notification preferences
 
 In **Settings → Dashboard**, drag to reorder reviews, assigned work and other
-issues. Recent pushes are always pinned above the list. Only the three sortable sections can be hidden. Exclude an owner or individual repository from the dashboard,
+issues. Under **Exclude from dashboard**, add a repository or owner from the dropdown. Only explicit exclusions are listed. Remove an entry with its × button. Recent pushes are always pinned above the list. Only the three sortable sections can be hidden. Exclude an owner or individual repository from the dashboard,
 hide drafts, group or hide dependency updates and move blocked issues to the bottom.
 Sorting applies within each group. Priority uses the first GitHub project's
 single-select `Priority` field (P0–P4 or common English priority names).
 Items without a recognized priority follow the ranked items.
 
 In **Settings → Notifications**, choose **Show** and **Sound** independently.
-Show controls the Notifications page and the unread badge in the sidebar. Sounds start disabled. Gitboard checks
+Show controls the Notifications page and the unread badge in the sidebar.
+All enabled alerts use the bundled **Dusk Samt** tone. Chat completion sounds
+are enabled by default and GitHub event sounds start disabled. Gitboard checks
 the latest 50 unread GitHub threads and compares successive dashboard refreshes
 for failed checks, approvals, change requests and merge readiness on your own
 assigned PRs. These local events last for the current session. The first sync
@@ -98,12 +100,94 @@ Eligible unauthenticated responses are cached in a separate unencrypted
 Expired entries are removed on cache access. **Clear cache** removes previews
 and cached image downloads. Authenticated downloads stay in memory.
 
+## Chat and local agents
+
+1. Enable a signed-in provider under **Settings → AI**.
+2. In **Settings → Repositories**, locate a trusted checkout, scan a parent
+   directory or clone an `owner/repository` into a selected folder. Gitboard
+   recognizes GitHub HTTPS and SSH origins. Git clone and push use the local
+   Git installation and its configured credentials. Multiple checkouts of
+   the same repository are supported.
+3. Open **Chat** or use **Ask AI** on an issue, pull request, repository or
+   review. Use the **PR** and **Issue** dropdowns to search your work or
+   paste a GitHub URL. The pickers include open items beyond your assignments
+   from the selected repository or recent repositories. Selected PRs and issues
+   stay in their respective dropdowns. Use `@` for other sources such as your dashboard,
+   a repository, commit or Actions run. Manage selected links in **Sources**.
+   Use **+** or paste into the prompt to attach UTF-8 files up to 500 KiB or
+   PNG, JPEG, GIF, BMP and WebP images. Images are sent as a single PNG frame
+   up to 2048 pixels per side and 5 MiB after conversion. New file attachments
+   are held in memory and cleared after a successful response.
+   The microphone button opens Windows voice typing (Win+H). Review the
+   dictated text before sending. Windows handles speech recognition.
+   You can attach up to eight sources. When a
+   source matches exactly one checkout, that folder is selected automatically.
+   Check the folder in **Repo** before sending. This dropdown lists local
+   checkouts connected in Settings. Select **Clear repository** to work with
+   attached context alone. The model dropdown groups models by provider.
+4. New chats default to **Agent** and require a connected repository in
+   that mode. Choose **Ask** or **Plan** in the mode dropdown for read-only
+   work without a checkout. Each conversation remembers its selected mode.
+5. Send with **Ctrl+Enter**. The first message opens a tab. Closing it keeps
+   the conversation in **Recent chats**. Right-click a conversation to rename,
+   delete, pin or unpin it. **Pinned** appears above **Recent chats** and
+   persists across restarts. Conversations can run concurrently.
+   Claude and Codex stream text and activity updates. Codex requires a CLI
+   with the app-server protocol. Hover over activity labels for available
+   command or file details during the session. These details are not saved.
+   Scroll up to pause automatic following and use the down arrow to resume.
+   **Settings → Notifications → Chat response complete** controls the tab dot and sound.
+   Stop requests interrupt the CLI. Inspect partial edits before retrying.
+
+**Ask** and **Plan** request read-only operation. **Agent** creates a linked
+Git worktree under the local application data directory in
+`Gitboard/worktrees`, on a dedicated `codex/gitboard-…` branch. Its starting
+point is the last commit of the selected local branch, or the current
+branch if the field is empty. Fetch changes yourself if needed. Other
+messages in that chat use the same worktree. Codex uses workspace-write
+for edits and tests. Claude's normal editing tool list excludes shell
+commands. **Full access** requires explicit approval for each message.
+It allows commands outside the checkout, including access to network
+services, credentials and Git publishing. A worktree separates files and
+branches and shares Git metadata with the original checkout. Only grant
+access to trusted projects and prompts.
+
+The chat header shows the worktree branch. Hover over it to see the base
+and folder. Click the editor icon to open the worktree. The dropdown
+remembers the last editor you used.
+
+**Changes** lists uncommitted files and line counts. Select a file or
+choose **Review & manage changes** to open the worktree's review tab.
+The read-only diff refreshes during agent runs and after local edits,
+including new non-ignored files. The preview shows up to 2,000 lines per
+file and shortens long lines and large patches. Commit includes all
+non-ignored changes. Commit, push and opening a draft PR have separate confirmation
+steps. Opening this tab automatically sends filtered diff excerpts to
+the active AI provider for an editable English commit message. Suggestions
+refresh when the diff changes until you edit the message. If generation
+fails, Gitboard builds a local summary from file names and change types.
+**Settings → Repositories** also lists active chat worktrees.
+Removing a clean worktree keeps the branch. Deleting a conversation leaves
+its worktree and branch on disk.
+
+Chat history, source references, local paths and worktree assignments
+are stored unencrypted in the Gitboard configuration directory in
+`chat-<login>.json`. Signing out leaves this data in place. Each request
+sends the prompt, a bounded recent history and excerpts of the attached
+sources to the chosen provider. Changing providers can therefore share
+previous messages with another provider. Sources are read again on each
+turn. Filtering cannot guarantee that secrets are removed. Check files
+and prompts before attaching or sending them.
+
 ## Optional AI features
 
-Select ChatGPT (Codex CLI) or Claude (Claude Code) in the settings drawer.
-Install the corresponding CLI and sign in with your subscription. If you are
-already signed in, choose **Check and enable** under **Settings → AI**. Gitboard stores only
-the provider choice and the selected model per provider in the OS credential store.
+Connect ChatGPT (Codex CLI), Claude (Claude Code) or both under **Settings → AI**.
+Install each CLI, sign in with your subscription and select **Check and enable**
+for each provider. **Make default** selects the provider for new chats and AI
+actions. Existing conversations keep their provider. Disconnecting leaves the
+CLI signed in. If the default is disconnected, the remaining provider becomes
+the default. Gitboard stores the connection choices, default provider and
+per-provider model selections in the OS credential store.
 Choose the CLI default or a visible model from the local Codex catalog or a specific version reported by Claude Code. Legacy credentials under
 Gitboard.AI / providers remain unused and can be removed manually.
 
@@ -123,10 +207,14 @@ Gitboard.AI / providers remain unused and can be removed manually.
   failing GitHub Actions runs and the PR comparison. Analyses are advisory
   and do not modify code or restart jobs.
 
-The usage ring above Settings has two arcs that grow from the bottom. Its left arc shows
-5-hour usage and its right arc shows weekly usage. Hover for percentages or
-click to open **Settings → AI** with local reset times. Gitboard checks the
-active provider on startup and every five minutes while connected. Refreshing
+Each connected provider has a usage ring above Settings. The left arc shows
+5-hour usage and the right arc shows weekly usage. When only one limit
+is available, it uses the full ring. Hover for percentages and
+local reset times or click to open the corresponding provider in **Settings → AI**.
+The model dropdown shows both limits. Usage turns yellow at 80% and red at 95%.
+Choose another connected provider manually in the model dropdown.
+Switching does not send anything until you submit a message. Gitboard checks the
+connected providers on startup, after chats finish and every five minutes. Refreshing
 limits queries the signed-in CLI without sending a model prompt. Older CLIs
 or unsupported plans may omit these values.
 

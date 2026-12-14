@@ -154,7 +154,7 @@ fn summary(api: &api::Backend, item: &V, refresh: bool) -> Result<Report> {
     Ok(report)
 }
 
-fn filtered(raw: &str) -> String {
+pub(super) fn filtered(raw: &str) -> String {
     let mut private = false;
     raw.lines()
         .map(|line| {
@@ -203,7 +203,7 @@ fn filtered(raw: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
-fn excerpt(raw: &str) -> String {
+pub(super) fn excerpt(raw: &str) -> String {
     let clean = filtered(raw);
     let lines: Vec<_> = clean.lines().collect();
     let mut selected = std::collections::BTreeSet::new();
@@ -541,9 +541,8 @@ impl Board {
             .px_0()
             .justify_center()
             .child(icon("refresh", MUTED))
-            .tooltip(|_, cx| {
-                cx.new(|_| ReviewTip("Regenerate".into(), String::new(), FG))
-                    .into()
+            .side_tip("refresh-insight", self, cx, || {
+                tooltip_label("Regenerate", FG)
             })
             .on_click(
                 cx.listener(move |b, _, _, cx| b.start_insight(run.clone(), (*action).clone(), cx)),

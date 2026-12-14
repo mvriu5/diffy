@@ -47,10 +47,7 @@ pub(super) fn indicator(tint: u32, id: &'static str) -> gpui::Stateful<Div> {
 
 impl Render for Tip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let panel = card()
-            .bg(rgb(SURFACE))
-            .border_color(rgb(CONTROL_LINE))
-            .shadow_lg()
+        let panel = tooltip_panel()
             .w(px(332.))
             .p(px(GROUP_GAP))
             .gap(px(CONTROL_GAP))

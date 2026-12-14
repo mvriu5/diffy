@@ -30,6 +30,7 @@ if (!$MakeAppx) { throw 'Install Windows SDK or supply -MakeAppx.' }
 $target = Join-Path $PSScriptRoot '../target/msix'
 $kind = if ($Store) { 'Store' } else { 'Preview' }
 $output = Join-Path $target "Gitboard-$kind-$Version-x64.msix"
+$null = New-Item -ItemType Directory -Path $target -Force
 $target = (Resolve-Path -LiteralPath $target).Path
 $workName = [guid]::NewGuid().ToString()
 $work = New-Item -ItemType Directory -Path (Join-Path $target $workName) -ErrorAction Stop

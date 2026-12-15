@@ -13,9 +13,13 @@ const METHODS: [(&str, &str); 3] = [
     ("REBASE", "rebaseMergeAllowed"),
 ];
 
+pub(super) fn conflicting(item: &V) -> bool {
+    item["mergeable"] == "CONFLICTING" || item["mergeStateStatus"] == "DIRTY"
+}
+
 pub(super) fn green(item: &V) -> bool {
     item["isDraft"] == false
-        && item["mergeable"] != "CONFLICTING"
+        && !conflicting(item)
         && matches!(text(item, "mergeStateStatus"), "CLEAN" | "HAS_HOOKS")
         && !matches!(
             text(item, "reviewDecision"),

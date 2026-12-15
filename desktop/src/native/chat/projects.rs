@@ -13,6 +13,83 @@ pub struct Tree {
     pub branch: String,
     pub base: String,
     pub start: String,
+    #[serde(default)]
+    pub merge: Option<PullMerge>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PullMerge {
+    url: String,
+    pub head: String,
+    base: String,
+    pub repo: String,
+    pub branch: String,
+    pub pending: bool,
+}
+
+impl PullMerge {
+    pub fn load(api: &api::Backend, project: &Project, url: &str) -> Result<Self> {
+        let (repo, tail) = context::parse(url).ok_or("Invalid pull request.")?;
+        if !repo.eq_ignore_ascii_case(&project.name) {
+            return Err("Select the local repository that owns this pull request.");
+        }
+        let number = tail
+            .strip_prefix("pull/")
+            .and_then(|n| n.parse::<u64>().ok())
+            .ok_or("Invalid pull request number.")?;
+        let pull = api.json(&format!("/repos/{repo}/pulls/{number}"), None)?;
+        let source = text(&pull["head"]["repo"], "full_name");
+        let branch = text(&pull["head"], "ref");
+        let head = text(&pull["head"], "sha");
+        let base = text(&pull["base"], "sha");
+        if pull["state"] != "open"
+            || !valid(source)
+            || ![head, base]
+                .iter()
+                .all(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("The pull request is closed or its branches are unavailable.");
+        }
+        git(
+            &project.path,
+            &["check-ref-format", &format!("refs/heads/{branch}")],
+        )?;
+        Ok(Self {
+            url: url.into(),
+            head: head.into(),
+            base: base.into(),
+            repo: source.into(),
+            branch: branch.into(),
+            pending: true,
+        })
+    }
+
+    fn begin(&self, path: &Path) -> Result<()> {
+        // A conflicted merge exits nonzero. Require both the expected parent and unmerged entries.
+        let result = git(
+            path,
+            &[
+                "-c",
+                "core.hooksPath=",
+                "-c",
+                "rerere.enabled=false",
+                "merge",
+                "--no-commit",
+                "--no-ff",
+                "--no-edit",
+                &self.base,
+            ],
+        );
+        if result.is_ok() {
+            return Err("This pull request no longer has merge conflicts. Refresh Gitboard.");
+        }
+        if git(path, &["rev-parse", "--verify", "MERGE_HEAD"])? != self.base
+            || git(path, &["ls-files", "-u"])?.is_empty()
+        {
+            return Err("Could not prepare the conflicting merge.");
+        }
+        Ok(())
+    }
 }
 pub fn valid(name: &str) -> bool {
     let parts = name.split('/').collect::<Vec<_>>();
@@ -98,8 +175,61 @@ impl Project {
         }
         Ok(())
     }
-    pub fn create(&self, id: u64, generation: u64, requested: &str) -> Result<Tree> {
+    pub fn create(
+        &self,
+        id: u64,
+        generation: u64,
+        requested: &str,
+        merge: Option<PullMerge>,
+    ) -> Result<Tree> {
         self.check()?;
+        let (base, start) = if let Some(m) = &merge {
+            git(
+                &self.path,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--recurse-submodules=no",
+                    "origin",
+                    &m.head,
+                    &m.base,
+                ],
+            )?;
+            (m.branch.clone(), m.head.clone())
+        } else {
+            self.local_start(requested)?
+        };
+        let id = format!("{id}-{generation}");
+        let branch = format!("codex/gitboard-{id}");
+        let path = dirs::data_local_dir()
+            .ok_or("Missing application directory.")?
+            .join("Gitboard/worktrees")
+            .join(&id);
+        let mut tree = self.create_at(path, base, branch, start)?;
+        if let Some(m) = merge {
+            if let Err(e) = m.begin(&tree.path) {
+                // Only discard the freshly created worktree before handing it to the agent.
+                git(
+                    &self.path,
+                    &["worktree", "remove", "--force", path_str(&tree.path)?],
+                )?;
+                git(
+                    &self.path,
+                    &[
+                        "update-ref",
+                        "-d",
+                        &format!("refs/heads/{}", tree.branch),
+                        &tree.start,
+                    ],
+                )?;
+                return Err(e);
+            }
+            tree.merge = Some(m);
+        }
+        Ok(tree)
+    }
+    fn local_start(&self, requested: &str) -> Result<(String, String)> {
         let base = if requested.is_empty() {
             git(&self.path, &["symbolic-ref", "--short", "HEAD"])?
         } else {
@@ -117,13 +247,7 @@ impl Project {
                 &format!("refs/heads/{base}^{{commit}}"),
             ],
         )?;
-        let id = format!("{id}-{generation}");
-        let branch = format!("codex/gitboard-{id}");
-        let path = dirs::data_local_dir()
-            .ok_or("Missing application directory.")?
-            .join("Gitboard/worktrees")
-            .join(&id);
-        self.create_at(path, base, branch, start)
+        Ok((base, start))
     }
     fn create_at(
         &self,
@@ -156,6 +280,7 @@ impl Project {
             branch,
             base,
             start,
+            merge: None,
         })
     }
 }
@@ -330,8 +455,28 @@ impl Tree {
         if msg.trim().is_empty() {
             return Err("Enter a commit message.");
         }
-        if preview.trim().is_empty() || self.diff()? != preview {
+        let pending = self.merge.as_ref().filter(|m| m.pending);
+        if (preview.trim().is_empty() && pending.is_none()) || self.diff()? != preview {
             return Err("Changes differ from preview. Refresh the diff first.");
+        }
+        if let Some(m) = pending {
+            if git(&self.path, &["rev-parse", "MERGE_HEAD"])? != m.base
+                || git(&self.path, &["rev-parse", "HEAD"])? != m.head
+            {
+                return Err("Merge parents changed. Review the worktree.");
+            }
+            git(
+                &self.path,
+                &[
+                    "-c",
+                    "core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab",
+                    "diff",
+                    "--check",
+                    "HEAD",
+                    "--",
+                ],
+            )
+            .map_err(|_| "Resolve all remaining conflict markers before committing.")?;
         }
         git(&self.path, &["add", "-A", "--", "."])?;
         if self.staged(None)? != preview {
@@ -340,7 +485,7 @@ impl Tree {
         git(&self.path, &["commit", "-m", msg])?;
         git(&self.path, &["rev-parse", "--short", "HEAD"])
     }
-    pub fn push(&self) -> Result<String> {
+    pub fn push(&self, api: &api::Backend) -> Result<String> {
         self.check()?;
         if !self.diff()?.is_empty() {
             return Err("Commit or resolve pending changes before pushing.");
@@ -356,6 +501,28 @@ impl Tree {
         if head == self.start {
             return Err("No new commits to push.");
         }
+        let mut destination = url;
+        let mut branch = &self.branch;
+        if let Some(m) = &self.merge {
+            let latest = PullMerge::load(api, &self.project, &m.url)?;
+            if latest.repo != m.repo
+                || latest.branch != m.branch
+                || latest.base != m.base
+                || latest.head != m.head
+                || m.pending
+            {
+                return Err(
+                    "Pull request changed or merge incomplete. Refresh and review before pushing.",
+                );
+            }
+            for parent in [&m.head, &m.base] {
+                git(&self.path, &["merge-base", "--is-ancestor", parent, &head])?;
+            }
+            branch = &m.branch;
+            if !m.repo.eq_ignore_ascii_case(&self.project.name) {
+                destination = format!("https://github.com/{}.git", m.repo);
+            }
+        }
         git(
             &self.path,
             &[
@@ -363,8 +530,8 @@ impl Tree {
                 "--no-follow-tags",
                 "--recurse-submodules=no",
                 "--",
-                &url,
-                &format!("{head}:refs/heads/{}", self.branch),
+                &destination,
+                &format!("{head}:refs/heads/{branch}"),
             ],
         )?;
         Ok(head)
@@ -416,6 +583,67 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn conflict_resolution_preserves_both_parents_and_the_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let run = |args: &[&str]| git(&root, args).unwrap();
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "fixture@example.invalid"]);
+        run(&["config", "user.name", "Gitboard Test"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        run(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/test.git",
+        ]);
+        let file = root.join("file.txt");
+        std::fs::write(&file, "common\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "initial"]);
+        run(&["branch", "feature"]);
+        std::fs::write(&file, "target\n").unwrap();
+        run(&["commit", "-am", "base"]);
+        let base = run(&["rev-parse", "HEAD"]);
+        run(&["switch", "feature"]);
+        std::fs::write(&file, "source\n").unwrap();
+        run(&["commit", "-am", "head"]);
+        let head = run(&["rev-parse", "HEAD"]);
+        std::fs::write(&file, "unsaved work").unwrap();
+        let mut tree = inspect(&root)
+            .unwrap()
+            .create_at(
+                tmp.path().join("agent"),
+                "feature".into(),
+                "codex/test".into(),
+                head.clone(),
+            )
+            .unwrap();
+        let merge = PullMerge {
+            url: "https://github.com/example/test/pull/42".into(),
+            repo: "example/test".into(),
+            branch: "feature".into(),
+            head: head.clone(),
+            base: base.clone(),
+            pending: true,
+        };
+        merge.begin(&tree.path).unwrap();
+        tree.merge = Some(merge);
+        let preview = tree.diff().unwrap();
+        assert!(preview.contains("<<<<<<<"));
+        assert!(tree.commit("unresolved", &preview).is_err());
+        std::fs::write(tree.path.join("file.txt"), "source and target\n").unwrap();
+        tree.commit("resolve", &tree.diff().unwrap()).unwrap();
+        assert_eq!(
+            git(&tree.path, &["show", "-s", "--format=%P"]).unwrap(),
+            format!("{head} {base}")
+        );
+        assert_eq!(run(&["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "unsaved work");
+    }
+
     #[test]
     fn isolated_repository_and_diff() {
         let tmp = tempfile::tempdir().unwrap();

@@ -780,6 +780,14 @@ impl Board {
             } else if item_action::green(item) {
                 actions = actions.child(label("Ready to merge", GREEN, 13.));
             }
+            if item_action::conflicting(item) {
+                let url = text(item, "url").to_owned();
+                actions = actions.child(
+                    button("Fix merge conflict")
+                        .id("fix-merge-conflict")
+                        .on_click(cx.listener(move |b, _, _, cx| b.fix_conflict(&url, cx))),
+                );
+            }
             actions = actions.child(
                 button("Start review")
                     .id("begin")

@@ -42,6 +42,7 @@ pub(super) struct Thread {
     turns: Vec<Turn>,
     links: Vec<String>,
     origin_issue: String,
+    conflict_pr: String,
     #[serde(skip)]
     needs_attention: bool,
     project: Option<Project>,
@@ -153,6 +154,22 @@ impl State {
             mode: Mode::Agent,
             prompt: format!(
                 "Implement the requirements of the linked issue {repo}#{number} in this repository. Add or update tests, run relevant checks and summarize the changes and results. Ask for clarification if essential details are missing."
+            ),
+            ..Thread::default()
+        })
+    }
+
+    fn conflict_thread(&self, url: &str) -> Option<Thread> {
+        let (repo, tail) = context::parse(url)?;
+        let number = tail.strip_prefix("pull/")?.parse::<u64>().ok()?;
+        Some(Thread {
+            title: title(&format!("Fix merge conflict · {repo}#{number}")),
+            links: vec![url.to_owned()],
+            conflict_pr: url.to_owned(),
+            project: self.project_for_link(url),
+            mode: Mode::Agent,
+            prompt: format!(
+                "Resolve the merge conflicts in {repo}#{number}. Gitboard has started merging the target branch into the PR head in this isolated worktree. Inspect git status and the unmerged index stages. Preserve the intent of both sides, resolve each conflict and remove all conflict markers. Leave the merge in progress for Gitboard to commit. Run relevant checks and summarize the resolutions, test results and any remaining blockers."
             ),
             ..Thread::default()
         })
@@ -323,6 +340,19 @@ impl Board {
             cx.notify();
             return;
         };
+        self.run_linked_task(thread, cx);
+    }
+
+    pub(super) fn fix_conflict(&mut self, url: &str, cx: &mut Context<Self>) {
+        let Some(thread) = self.chat.conflict_thread(url) else {
+            self.error = Some("Cannot resolve conflicts without a valid pull request link.");
+            cx.notify();
+            return;
+        };
+        self.run_linked_task(thread, cx);
+    }
+
+    fn run_linked_task(&mut self, thread: Thread, cx: &mut Context<Self>) {
         self.panel.clear();
         self.options_open = false;
         self.start_thread(thread);
@@ -443,6 +473,7 @@ impl Board {
         let mode = t.mode;
         let project = t.project.clone();
         let base = t.base.trim().to_owned();
+        let conflict_pr = t.conflict_pr.clone();
         let mut tree = t.tree.clone();
         let generation = t.generation;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -473,7 +504,13 @@ impl Board {
                     p.check()?;
                 }
                 if write && tree.is_none() {
-                    let new = project.as_ref().unwrap().create(id, generation, &base)?;
+                    let project = project.as_ref().unwrap();
+                    let merge = if conflict_pr.is_empty() {
+                        None
+                    } else {
+                        Some(projects::PullMerge::load(&client, project, &conflict_pr)?)
+                    };
+                    let new = project.create(id, generation, &base, merge)?;
                     tree = Some(new.clone());
                     tx.send_blocking(Event::Tree(new))
                         .map_err(|_| "Session closed.")?;
@@ -609,7 +646,7 @@ impl Board {
         let task = cx.background_spawn(async move {
             match action {
                 Action::Commit => tree.commit(&message, &preview),
-                Action::Push => tree.push(),
+                Action::Push => tree.push(&api),
                 Action::Pr => tree.draft(&api, &message, &pushed, issue),
                 Action::Remove => tree.remove().map(|_| String::new()),
             }
@@ -631,6 +668,9 @@ impl Board {
                     }
                     Ok(s) => match action {
                         Action::Commit => {
+                            if let Some(merge) = t.tree.as_mut().and_then(|w| w.merge.as_mut()) {
+                                merge.pending = false;
+                            }
                             t.message = t
                                 .commit_message
                                 .trim()
@@ -644,6 +684,10 @@ impl Board {
                             t.pushed.clear();
                         }
                         Action::Push => {
+                            if let Some(merge) = t.tree.as_mut().and_then(|w| w.merge.as_mut()) {
+                                merge.head = s.clone();
+                                t.pr = t.conflict_pr.clone();
+                            }
                             t.pushed = s;
                             t.notice = "Branch pushed.".into();
                         }
@@ -699,6 +743,26 @@ mod tests {
             [Path::new("one"), Path::new("three")]
         );
         assert!(state.repo_folders("org/missing").next().is_none());
+    }
+
+    #[test]
+    fn conflict_task_attaches_the_pull_and_preserves_the_draft() {
+        let mut state = State::default();
+        state.draft.prompt = "Unsent".into();
+        let url = "https://github.com/org/app/pull/42";
+        assert!(state.conflict_thread("org/app/issues/42").is_none());
+        assert!(state.conflict_thread(url).unwrap().project.is_none());
+        state.store.projects.push(Project {
+            name: "Org/App".into(),
+            path: "checkout".into(),
+        });
+        let t = state.conflict_thread(url).unwrap();
+        assert_eq!(t.mode, Mode::Agent);
+        assert_eq!(t.links, [url]);
+        assert_eq!(t.conflict_pr, url);
+        assert!(t.prompt.contains("org/app#42"));
+        assert_eq!(t.project.as_ref(), state.store.projects.first());
+        assert_eq!(state.draft.prompt, "Unsent");
     }
 
     #[test]

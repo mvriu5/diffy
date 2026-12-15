@@ -258,7 +258,7 @@ impl Board {
                     .w(px(if self.compact { 32. } else { 44. }))
                     .justify_end()
                     .gap(px(10.))
-                    .when(item["mergeable"] == "CONFLICTING", |el| {
+                    .when(item_action::conflicting(item), |el| {
                         el.child(self.conflict_badge(item, cx))
                     })
                     .when(!state.is_empty(), |el| {

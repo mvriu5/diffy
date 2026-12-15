@@ -195,7 +195,15 @@ impl Board {
                     .gap(px(8.))
                     .min_h(px(96.))
                     .child(icon("check", GREEN))
-                    .child(label("No uncommitted changes", MUTED, 14.)),
+                    .child(label(
+                        if tree.merge.as_ref().is_some_and(|m| m.pending) {
+                            "No file changes. Commit to finish the merge."
+                        } else {
+                            "No uncommitted changes"
+                        },
+                        MUTED,
+                        14.,
+                    )),
             );
         }
         if width < 980. {
@@ -228,7 +236,7 @@ impl Board {
                 "Running Git…"
             }));
         }
-        let dirty = !t.diff.is_empty();
+        let dirty = !t.diff.is_empty() || tree.merge.as_ref().is_some_and(|m| m.pending);
         let pushed = !t.pushed.is_empty();
         if dirty
             && self
@@ -254,7 +262,13 @@ impl Board {
                 ),
                 Action::Push => (
                     "Push",
-                    format!("Push {} to {}?", tree.branch, tree.project.name),
+                    match &tree.merge {
+                        Some(m) => format!(
+                            "Update the existing pull request by pushing to {} on {}?",
+                            m.branch, m.repo
+                        ),
+                        None => format!("Push {} to {}?", tree.branch, tree.project.name),
+                    },
                 ),
                 Action::Pr => (
                     "Create draft PR",

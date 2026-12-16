@@ -277,30 +277,25 @@ fn job_diff(api: &api::Backend, repo: &str, run: &V) -> Option<String> {
         compose::context(&v["files"])
     ))
 }
-fn analyze(api: &api::Backend, request: Failure) -> Result<Report> {
+fn failure_logs(api: &api::Backend, request: &Failure) -> Result<String> {
     let mut logs = Vec::new();
-    let diff = match request {
-        Failure::Job {
-            repo,
-            id,
-            name,
-            run,
-        } => {
-            let log = api.job_log(&repo, id)?;
+    match request {
+        Failure::Job { repo, id, name, .. } => {
+            let log = api.job_log(repo, *id)?;
             if log.trim().is_empty() {
                 return Err("Job log is empty.");
             }
-            logs.push(format!("Job {}\n{}", filtered(&name), excerpt(&log)));
-            job_diff(api, &repo, &run).unwrap_or_default()
+            logs.push(format!("Job {}\n{}", filtered(name), excerpt(&log)));
         }
         Failure::Pull { item, runs, .. } => {
-            for run in runs.into_iter().take(5) {
-                let Ok(jobs) = workflows::fetch_jobs(api, repo(&item), run) else {
+            for run in runs.iter().copied().take(5) {
+                let Ok(jobs) = workflows::fetch_jobs(api, repo(item), run) else {
                     continue;
                 };
                 for job in jobs.iter().filter(|j| workflows::color(j) == RED) {
                     if let Some(id) = job["id"].as_u64()
-                        && let Ok(log) = api.job_log(repo(&item), id)
+                        && let Ok(log) = api.job_log(repo(item), id)
+                        && !log.trim().is_empty()
                     {
                         logs.push(format!(
                             "Job {}\n{}",
@@ -316,6 +311,19 @@ fn analyze(api: &api::Backend, request: Failure) -> Result<Report> {
                     break;
                 }
             }
+        }
+    }
+    if logs.is_empty() {
+        return Err("No failed job logs available.");
+    }
+    Ok(logs.join("\n\n"))
+}
+
+fn analyze(api: &api::Backend, request: Failure) -> Result<Report> {
+    let logs = failure_logs(api, &request)?;
+    let diff = match request {
+        Failure::Job { repo, run, .. } => job_diff(api, &repo, &run).unwrap_or_default(),
+        Failure::Pull { item, .. } => {
             let pr = api.json(
                 &format!("/repos/{}/pulls/{}", repo(&item), number(&item)),
                 None,
@@ -336,13 +344,7 @@ fn analyze(api: &api::Backend, request: Failure) -> Result<Report> {
             .unwrap_or_default()
         }
     };
-    if logs.is_empty() {
-        return Err("No failed job logs available.");
-    }
-    let context = format!(
-        "Failed job excerpts:\n{}\nFiltered changes:\n{diff}",
-        logs.join("\n\n")
-    );
+    let context = format!("Failed job excerpts:\n{logs}\nFiltered changes:\n{diff}");
     let body = ai::suggest(ai::Task::Failure, context)?;
     Ok(Report {
         body,
@@ -388,14 +390,13 @@ impl Board {
         workspace: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let ready = self.insights.results.contains_key(&id) || self.insights.pending.contains(&id);
-        let (title, hint) = match &request {
-            Request::Summary(_) => ("✧  Show summary", "Uses PR details and filtered changes"),
-            Request::Failure(_) => (
-                "✧  Analyze failure",
-                "Sends filtered logs and changes to AI",
-            ),
+        let title = match &request {
+            Request::Summary(_) => "✧  Show summary",
+            Request::Failure(_) => "✧  Analyze failure",
         };
+        let show_hint = matches!(request, Request::Failure(_))
+            && !self.insights.results.contains_key(&id)
+            && !self.insights.pending.contains(&id);
         row()
             .flex_none()
             .gap(px(10.))
@@ -413,8 +414,12 @@ impl Board {
                         cx.notify()
                     })),
             )
-            .when(!ready, |el| {
-                el.child(label(hint, MUTED, 12.).min_w_0().truncate())
+            .when(show_hint, |el| {
+                el.child(
+                    label("Sends filtered logs and changes to AI", MUTED, 12.)
+                        .min_w_0()
+                        .truncate(),
+                )
             })
     }
     pub(super) fn insight_drawer(&self, cx: &mut Context<Self>) -> Div {
@@ -506,7 +511,49 @@ impl Board {
                 updated,
             } => format!("failure-{}-{runs:?}-{updated}", key(item)),
         };
-        self.insight_button(id, Request::Failure(f), false, cx)
+        let Failure::Pull { item, .. } = &f else {
+            return self.insight_button(id, Request::Failure(f), false, cx);
+        };
+        let url = text(item, "url").to_owned();
+        let name = format!("{} #{}", repo(item), number(item));
+        let key = format!("chat-{id}");
+        let loading = self.insights.pending.contains(&key);
+        row()
+            .gap(px(8.))
+            .flex_wrap()
+            .child(self.insight_button(id, Request::Failure(f.clone()), false, cx))
+            .child(
+                pending_button("Open in chat", loading)
+                    .id(gpui::SharedString::from(key.clone()))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        let Some(api) = b.api.clone() else { return };
+                        if !b.insights.pending.insert(key.clone()) {
+                            return;
+                        }
+                        let (url, name) = (url.clone(), name.clone());
+                        let backend = api.clone();
+                        let request = f.clone();
+                        let key = key.clone();
+                        let task =
+                            cx.background_spawn(async move { failure_logs(&backend, &request) });
+                        cx.spawn(async move |this, cx| {
+                            let result = task.await;
+                            let _ = this.update(cx, |b, cx| {
+                                if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &api)) {
+                                    return;
+                                }
+                                b.insights.pending.remove(&key);
+                                match result {
+                                    Ok(logs) => b.open_log_chat(url, name, logs),
+                                    Err(e) => b.error = Some(e),
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                        cx.notify();
+                    })),
+            )
     }
     fn insight_panel(
         &self,

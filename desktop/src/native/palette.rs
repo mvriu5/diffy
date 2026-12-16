@@ -1,0 +1,406 @@
+use super::*;
+
+#[derive(Clone, PartialEq)]
+enum Action {
+    Open(String),
+    Note(i64),
+    Chat(u64),
+    Section(usize),
+    NewNote,
+    Issue,
+    Review,
+    Settings,
+    Refresh,
+    Repositories,
+}
+struct Entry {
+    kind: &'static str,
+    title: String,
+    key: String,
+    body: String,
+    action: Action,
+}
+impl Entry {
+    fn new(kind: &'static str, title: impl Into<String>, action: Action) -> Self {
+        let title = title.into();
+        Self {
+            kind,
+            key: title.to_lowercase(),
+            title,
+            body: String::new(),
+            action,
+        }
+    }
+    fn with_body(mut self, body: &str) -> Self {
+        self.body = body.to_lowercase();
+        self
+    }
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub query: String,
+    entries: Vec<Entry>,
+    hits: Vec<usize>,
+    selected: usize,
+}
+impl State {
+    fn filter(&mut self) {
+        let query = self.query.trim().to_lowercase();
+        let commands = query.starts_with('>');
+        let q = query.trim_start_matches('>').trim();
+        let repos = q.starts_with("repo:");
+        let q = q.strip_prefix("repo:").unwrap_or(q).trim();
+        let words: Vec<_> = q.split_whitespace().collect();
+        let mut results = Vec::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            if repos && e.kind != "Repository" {
+                continue;
+            }
+            if commands && e.kind != "Command" {
+                continue;
+            }
+            let rank = if e.key.starts_with(q) {
+                0
+            } else if words.iter().all(|w| e.key.contains(w)) {
+                1
+            } else if words
+                .iter()
+                .all(|w| e.key.contains(w) || e.body.contains(w))
+            {
+                2
+            } else {
+                continue;
+            };
+            results.push((rank, i));
+        }
+        results.sort_unstable();
+        self.hits = results.into_iter().map(|(_, i)| i).collect();
+        self.selected = 0;
+    }
+    fn shift(&mut self, n: isize) {
+        self.selected = self
+            .selected
+            .saturating_add_signed(n)
+            .min(self.hits.len().saturating_sub(1));
+    }
+    fn current(&self) -> Option<&Entry> {
+        self.hits.get(self.selected).map(|i| &self.entries[*i])
+    }
+}
+impl Board {
+    pub(super) fn visit_section(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.tabs.visit(None);
+        self.tab = index;
+        self.panel.clear();
+        if index == 2 {
+            self.load_runs(cx)
+        }
+        if index == 4 {
+            self.autofocus = Some(Field::Prompt)
+        }
+        cx.notify()
+    }
+    pub(super) fn show_palette(&mut self, cx: &mut Context<Self>) {
+        if !self.panel.is_empty() || self.api.is_none() || self.edits.open.is_some() {
+            return;
+        }
+        self.close_notifications(cx);
+        self.dismiss_chat_popup(cx);
+        self.palette = State::default();
+        self.panel = "palette".into();
+        self.autofocus = Some(Field::Palette);
+        self.index_palette();
+        self.load_catalog(String::new(), cx);
+        cx.notify()
+    }
+    pub(super) fn index_palette(&mut self) {
+        let old = self.palette.current().map(|e| e.action.clone());
+        let mut entries = Vec::new();
+        for (name, action) in [
+            ("New note", Action::NewNote),
+            ("Create issue", Action::Issue),
+            ("New agent chat", Action::Section(4)),
+            ("Switch repository", Action::Repositories),
+            ("Review next PR", Action::Review),
+            ("Open settings", Action::Settings),
+            ("Refresh", Action::Refresh),
+            ("Dashboard", Action::Section(0)),
+            ("Actions", Action::Section(2)),
+            ("Notes", Action::Section(5)),
+            ("Review requests", Action::Section(1)),
+        ] {
+            entries.push(Entry::new("Command", name, action))
+        }
+        let mut urls = HashSet::new();
+        let mut repos = std::collections::BTreeSet::new();
+        for item in self.note_candidates() {
+            let url = text(item, "url");
+            let Some(target) = tabs::Target::parse(url) else {
+                continue;
+            };
+            if !url.starts_with("https://github.com/") || !urls.insert(url) {
+                continue;
+            }
+            repos.insert(target.path.clone());
+            if let Some(n) = target.number {
+                let title = format!("{} #{}  {}", target.path, n, text(item, "title"));
+                entries.push(
+                    Entry::new(
+                        if target.pull { "PR" } else { "Issue" },
+                        title,
+                        Action::Open(url.into()),
+                    )
+                    .with_body(&format!(
+                        "{}#{} {} {}",
+                        target.path,
+                        n,
+                        url,
+                        text(&item["author"], "login")
+                    )),
+                );
+            }
+        }
+        repos.extend(
+            self.chat
+                .project_names()
+                .filter(|n| n.contains('/'))
+                .map(str::to_owned),
+        );
+        for repo in repos {
+            entries.push(Entry::new(
+                "Repository",
+                &repo,
+                Action::Open(format!("https://github.com/{repo}")),
+            ))
+        }
+        for (id, title, body) in self.notes.searchable() {
+            entries.push(Entry::new("Note", title, Action::Note(id)).with_body(body))
+        }
+        for (id, title, body) in self.chat.searchable() {
+            entries.push(Entry::new("Chat", title, Action::Chat(id)).with_body(&body))
+        }
+        self.palette.entries = entries;
+        self.filter_palette();
+        if let Some(old) = old
+            && let Some(i) = self
+                .palette
+                .hits
+                .iter()
+                .position(|&i| self.palette.entries[i].action == old)
+        {
+            self.palette.selected = i;
+        }
+    }
+    pub(super) fn filter_palette(&mut self) {
+        self.palette.filter()
+    }
+    fn run_palette(&mut self, cx: &mut Context<Self>) {
+        if self.panel != "palette" {
+            return;
+        }
+        let Some(e) = self.palette.current() else {
+            return;
+        };
+        let action = e.action.clone();
+        let title = e.title.clone();
+        self.panel.clear();
+        self.palette = State::default();
+        match action {
+            Action::Open(url) => self.open_target(&url, cx),
+            Action::Note(id) => self.tabs.open_note(id, title),
+            Action::Chat(id) => self.open_chat(id, cx),
+            Action::Issue => self.action("plus", cx),
+            Action::NewNote => self.create_note(cx),
+            Action::Section(i) => self.visit_section(i, cx),
+            Action::Settings => self.action("settings", cx),
+            Action::Refresh => self.manual_refresh(cx),
+            Action::Repositories => {
+                self.panel = "palette".into();
+                self.autofocus = Some(Field::Palette);
+                self.palette.query = "repo: ".into();
+                self.index_palette()
+            }
+            Action::Review => {
+                if let Some(item) = self.review_matches("").next().cloned() {
+                    self.open_review(item, cx)
+                } else {
+                    self.visit_section(1, cx)
+                }
+            }
+        }
+        cx.notify()
+    }
+    pub(super) fn palette_key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let shortcut =
+            k.key == "k" && (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt;
+        if self.panel != "palette" {
+            if !shortcut || !self.panel.is_empty() {
+                return false;
+            }
+            self.show_palette(cx)
+        } else {
+            match k.key.as_str() {
+                "escape" => {
+                    self.panel.clear();
+                    self.palette = State::default();
+                }
+                "up" => self.palette.shift(-1),
+                "down" => self.palette.shift(1),
+                "pageup" => self.palette.shift(-6),
+                "pagedown" => self.palette.shift(6),
+                "enter" => self.run_palette(cx),
+                _ => return true,
+            }
+            cx.notify()
+        }
+        cx.stop_propagation();
+        true
+    }
+    pub(super) fn palette_panel(
+        &self,
+        viewport: gpui::Size<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let s = &self.palette;
+        let count = s.hits.len();
+        let limit = ((f32::from(viewport.height) - 210.) / 38.).clamp(2., 9.) as usize;
+        let start = (s.selected / limit) * limit;
+        let mut list = col().gap(px(2.));
+        for (i, &id) in s.hits.iter().enumerate().skip(start).take(limit) {
+            let e = &s.entries[id];
+            list = list.child(
+                row()
+                    .id(("palette-result", i))
+                    .h(px(36.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .gap(px(8.))
+                    .when(i == s.selected, |el| el.bg(rgb(self.accent.dark)))
+                    .hover(|el| el.bg(rgb(ACTIVE)))
+                    .child(label(e.kind, self.accent.light, 12.).w(px(76.)).flex_none())
+                    .child(
+                        label(e.title.clone(), FG, 13.)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        b.palette.selected = i;
+                        b.run_palette(cx)
+                    })),
+            );
+        }
+        if count == 0 {
+            list = list.child(label("No matches", MUTED, 13.).p(px(12.)))
+        }
+        let status = self.chat.catalog_status();
+        let panel = dialog_card()
+            .w(px(620.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(heading("Search and commands"))
+                    .child(
+                        ghost()
+                            .child("Esc")
+                            .id("palette-close")
+                            .on_click(cx.listener(|b, _, _, cx| {
+                                b.panel.clear();
+                                b.palette = State::default();
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .child(self.input(Field::Palette))
+            .child(list)
+            .when(status == Ok(true), |el| {
+                el.child(label("Loading recent GitHub items…", MUTED, 12.))
+            })
+            .when_some(status.err(), |el, msg| {
+                el.child(retry_row("catalog-retry", msg, cx, |b, cx| {
+                    b.autofocus = Some(Field::Palette);
+                    b.load_catalog(String::new(), cx)
+                }))
+            })
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(label(
+                        "↑ ↓  Select     Enter  Open     >  Commands",
+                        MUTED,
+                        12.,
+                    ))
+                    .child(div().flex_1())
+                    .child(label(
+                        format!("{} / {}", (s.selected + 1).min(count), count),
+                        MUTED,
+                        12.,
+                    ))
+                    .child(ghost().child("‹").id("palette-prev").on_click(cx.listener(
+                        move |b, _, _, cx| {
+                            b.palette.shift(-(limit as isize));
+                            cx.notify()
+                        },
+                    )))
+                    .child(ghost().child("›").id("palette-next").on_click(cx.listener(
+                        move |b, _, _, cx| {
+                            b.palette.shift(limit as isize);
+                            cx.notify()
+                        },
+                    ))),
+            );
+        centered_dialog(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_ranks_titles_and_limits_commands() {
+        let mut s = State {
+            entries: vec![
+                Entry::new("Command", "New note", Action::NewNote),
+                Entry::new("Chat", "Debug", Action::Chat(1)).with_body("New note"),
+                Entry::new("Note", "Note", Action::Note(1)),
+            ],
+            query: "NOTE".into(),
+            ..Default::default()
+        };
+        s.filter();
+        assert_eq!(s.hits, [2, 0, 1]);
+        s.shift(9);
+        assert_eq!(s.selected, 2);
+        s.query = "> note".into();
+        s.filter();
+        assert_eq!(s.hits, [0]);
+        assert_eq!(s.selected, 0);
+        s.query = "absent".into();
+        s.filter();
+        s.shift(-1);
+        assert!(s.current().is_none());
+    }
+    #[test]
+    fn repositories_and_duplicate_github_items() {
+        let item =
+            Arc::new(json!({"url":"https://github.com/org/app/pull/42","title":"Fix login"}));
+        let mut b = Board {
+            data: Arc::new(Overview {
+                assigned: vec![item.clone()],
+                reviews: vec![item],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        b.palette.query = "login #42".into();
+        b.index_palette();
+        assert_eq!(b.palette.hits.len(), 1);
+        assert_eq!(b.palette.current().unwrap().kind, "PR");
+        b.palette.query = "repo: app".into();
+        b.filter_palette();
+        assert_eq!(b.palette.hits.len(), 1);
+        assert_eq!(b.palette.current().unwrap().title, "org/app");
+    }
+}

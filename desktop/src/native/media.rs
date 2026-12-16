@@ -29,7 +29,7 @@ mod tests {
         let mut bytes = Vec::new();
         let frame = Frame::new(image::RgbaImage::new(4, 4));
         image::codecs::gif::GifEncoder::new(&mut bytes)
-            .encode_frames([frame.clone(), frame].into_iter())
+            .encode_frames([frame.clone(), frame])
             .unwrap();
         let data = encoded(bytes).unwrap();
         assert_eq!(
@@ -102,7 +102,7 @@ fn decode(original: Arc<gpui::Image>, full: bool, animate: bool) -> Result<Pictu
             frame.into_buffer()
         };
         cost += pixels.len();
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
         frames.push(Frame::from_parts(pixels, 0, 0, delay));
@@ -710,7 +710,7 @@ impl Board {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(gpui::rgba(0x000000ec))
+                .bg(gpui::rgba(if is_white() { 0xffffffef } else { 0x000000ec }))
                 .child(head)
                 .child(stage),
         )

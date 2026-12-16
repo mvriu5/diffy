@@ -59,3 +59,24 @@ pub(crate) fn floating(list: impl IntoElement + Styled + 'static) -> Div {
         .with_priority(1),
     )
 }
+
+pub(crate) fn dropdown_right(field: Div, menu: gpui::Stateful<Div>) -> Div {
+    // A zero-size anchor keeps the popup out of the wrapping header row.
+    field.child(
+        div().absolute().right_0().top_0().size(px(0.)).child(
+            gpui::deferred(
+                gpui::anchored()
+                    .position_mode(gpui::AnchoredPositionMode::Local)
+                    .anchor(gpui::Anchor::TopRight)
+                    .attach(
+                        Bounds::new(gpui::point(px(0.), px(0.)), size(px(0.), px(BUTTON_HEIGHT))),
+                        gpui::Anchor::BottomRight,
+                    )
+                    .offset(gpui::point(px(0.), px(4.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(motion::dialog(menu, true)),
+            )
+            .with_priority(2),
+        ),
+    )
+}

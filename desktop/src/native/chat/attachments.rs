@@ -11,6 +11,49 @@ pub(super) struct Attachment {
     pub name: String,
     pub data: Data,
 }
+impl Turn {
+    pub(super) fn request(text: String, files: &[Attachment], links: &[String]) -> Self {
+        let attachment_names = files
+            .iter()
+            .map(|file| file.name.clone())
+            .chain(
+                links
+                    .iter()
+                    .filter(|link| link.starts_with("file:"))
+                    .map(|link| context::display(link)),
+            )
+            .collect();
+        Self {
+            user: true,
+            text,
+            preview: None,
+            attachment_names,
+            steps: vec![],
+            details: Default::default(),
+        }
+    }
+}
+
+#[test]
+fn request_keeps_only_attachment_names_and_reads_older_messages() {
+    let files = [Attachment {
+        name: "notes.txt".into(),
+        data: Data::Text(Arc::new("private content".into())),
+    }];
+    let links = [
+        "file:/docs/report.md".into(),
+        "https://github.com/o/r".into(),
+    ];
+    let turn = Turn::request("Read".into(), &files, &links);
+    let saved = serde_json::to_value(turn).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!({"user":true, "text":"Read", "attachment_names":["notes.txt","report.md"]})
+    );
+    let old: Turn = serde_json::from_str(r#"{"user":true,"text":"Hi"}"#).unwrap();
+    assert!(old.attachment_names.is_empty());
+}
+
 pub(super) enum Source {
     File(PathBuf),
     Clipboard(Vec<u8>),

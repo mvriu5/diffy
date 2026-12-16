@@ -223,7 +223,7 @@ fn estimate_bar(id: u64, start: Option<Timestamp>, estimate: Option<i64>) -> imp
         .h(px(3.))
         .rounded_full()
         .overflow_hidden()
-        .bg(gpui::rgba((GOLD << 8) | 0x2e))
+        .bg(tinted(GOLD, 0x2e))
         .child(fill)
 }
 fn day(date: Date, today: Date) -> String {
@@ -497,6 +497,19 @@ impl Board {
                         None => "Loading log …",
                     };
                     let loaded = matches!(self.jobs.logs.get(&id), Some(Ok(_)));
+                    if loaded && !log.trim().is_empty() {
+                        let logs = log.to_owned();
+                        let name = format!("{} · {}", job_repo, text(job, "name"));
+                        let link = text(job, "html_url").to_owned();
+                        steps = steps.child(
+                            row().child(button("Open in chat").id(("chat-log", i)).on_click(
+                                cx.listener(move |b, _, _, cx| {
+                                    b.open_log_chat(link.clone(), name.clone(), logs.clone());
+                                    cx.notify();
+                                }),
+                            )),
+                        );
+                    }
                     steps = steps.child(
                         div()
                             .relative()

@@ -50,7 +50,10 @@ pub(super) fn page_data(api: &Backend, path: &str, number: Option<u64>) -> Resul
             totalCount nodes{number title updatedAt author{login}}
           }
           pullRequests(first:30,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){
-            totalCount nodes{number title updatedAt author{login} isDraft}
+            totalCount nodes{__typename id number title updatedAt author{login} isDraft repository{nameWithOwner}
+              reviewRequests(first:30){nodes{requestedReviewer{... on User {login avatarUrl(size:40)} ... on Team {login:slug}}}}
+              latestOpinionatedReviews(first:10){nodes{id state author{login avatarUrl(size:40)}}}
+            }
           }
         }}"#.to_owned()
     };
@@ -103,7 +106,7 @@ const PULL_DETAILS: &str = r#" id updatedAt createdAt PR_FIELDS repository{nameW
  isDraft mergeable mergeStateStatus reviewDecision headRefOid baseRefName baseRefOid
  closingIssuesReferences(first:10){nodes{id number}}
  commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){totalCount}}}}}
- reviewRequests(first:30){nodes{requestedReviewer{... on User {login avatarUrl(size:40)}}}}
+ reviewRequests(first:30){nodes{requestedReviewer{... on User {login avatarUrl(size:40)} ... on Team {login:slug}}}}
  latestOpinionatedReviews(first:10){nodes{id state body comments(first:3){totalCount pageInfo{hasNextPage endCursor} nodes{path body}} author{login avatarUrl(size:40)}}}
  PROJECT"#;
 const PROJECT: &str = r#"projectItems(first:1,includeArchived:false){nodes{id project{id title} priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name}} status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name color}}}}"#;
@@ -111,7 +114,7 @@ const PROJECT: &str = r#"projectItems(first:1,includeArchived:false){nodes{id pr
 // Only reuse fields versioned by the item. CI, permissions, project status,
 // blockers, review decisions and links are fetched even when updatedAt is unchanged.
 const ISSUE_FIELDS: &str = "number title url author{login avatarUrl(size:40)}";
-const PR_FIELDS: &str = "number title url author{login avatarUrl(size:40)} changedFiles assignees(first:1){nodes{login avatarUrl(size:40)}}";
+const PR_FIELDS: &str = "number title url author{login avatarUrl(size:40)} changedFiles assignees(first:10){nodes{login avatarUrl(size:40)}}";
 pub(super) const SNAPSHOT: &str = "overview-v1";
 
 #[derive(Default, Clone)]
@@ -547,6 +550,31 @@ pub fn filtered_groups(
     grouped
 }
 
+fn referenced_issues(pull: &V) -> impl Iterator<Item = u64> + '_ {
+    text(pull, "body").lines().filter_map(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        line.strip_prefix("closes #")
+            .or_else(|| line.strip_prefix("refs #"))?
+            .parse()
+            .ok()
+    })
+}
+
+impl Overview {
+    pub fn has_pull(&self, issue: &V) -> bool {
+        !nodes(&issue["related"]["nodes"]).is_empty()
+            || !nodes(&issue["closedByPullRequestsReferences"]["nodes"]).is_empty()
+            || self.assigned.iter().chain(&self.reviews).any(|pull| {
+                pr(pull)
+                    && (nodes(&pull["closingIssuesReferences"]["nodes"])
+                        .iter()
+                        .any(|r| r["id"].is_string() && r["id"] == issue["id"])
+                        || (repo(pull) == repo(issue)
+                            && referenced_issues(pull).any(|n| n == number(issue))))
+            })
+    }
+}
+
 pub fn links<'a>(items: &[&'a Arc<V>]) -> (HashMap<&'a str, Vec<&'a Arc<V>>>, HashSet<&'a str>) {
     let mut children = HashMap::<&str, Vec<&Arc<V>>>::new();
     let mut nested = HashSet::new();
@@ -575,14 +603,8 @@ pub fn links<'a>(items: &[&'a Arc<V>]) -> (HashMap<&'a str, Vec<&'a Arc<V>>>, Ha
             .collect();
         parents.extend(reverse.get(text(pull, "id")).into_iter().flatten().copied());
         if refs.is_empty() {
-            for line in text(pull, "body").lines() {
-                if let Some(n) = line
-                    .trim()
-                    .to_ascii_lowercase()
-                    .strip_prefix("closes #")
-                    .and_then(|n| n.parse::<u64>().ok())
-                    && let Some(id) = issues.get(&(repo(pull), n))
-                {
+            for n in referenced_issues(pull) {
+                if let Some(id) = issues.get(&(repo(pull), n)) {
                     parents.insert(*id);
                 }
             }
@@ -597,7 +619,42 @@ pub fn links<'a>(items: &[&'a Arc<V>]) -> (HashMap<&'a str, Vec<&'a Arc<V>>>, Ha
 }
 
 #[derive(Default)]
-pub struct PendingPulls(Vec<(std::time::Instant, V)>);
+pub struct PendingPulls {
+    created: Vec<(std::time::Instant, V)>,
+    removed: HashMap<String, Option<std::time::Instant>>,
+}
+
+#[derive(Default)]
+pub struct RemovedPull {
+    assigned: Option<(usize, Arc<V>)>,
+    review: Option<(usize, Arc<V>)>,
+}
+
+impl RemovedPull {
+    fn take(data: &mut Overview, id: &str) -> Self {
+        let remove = |list: &mut Vec<Arc<V>>| {
+            let at = list.iter().position(|row| row["id"] == id)?;
+            Some((at, list.remove(at)))
+        };
+        Self {
+            assigned: remove(&mut data.assigned),
+            review: remove(&mut data.reviews),
+        }
+    }
+    fn restore(self, data: &mut Overview) {
+        for (list, saved) in [
+            (&mut data.assigned, self.assigned),
+            (&mut data.reviews, self.review),
+        ] {
+            if let Some((at, row)) = saved
+                && !list.iter().any(|other| other["id"] == row["id"])
+            {
+                list.insert(at.min(list.len()), row);
+            }
+        }
+    }
+}
+
 impl PendingPulls {
     pub fn insert(
         &mut self,
@@ -616,11 +673,34 @@ impl PendingPulls {
         });
         if !data.assigned.iter().any(|p| p["id"] == pull["id"]) {
             data.assigned.insert(0, Arc::new(pull.clone()));
-            self.0.push((std::time::Instant::now(), pull));
+            self.created.push((std::time::Instant::now(), pull));
+        }
+    }
+    pub fn hidden(&self, id: &str) -> bool {
+        self.removed.contains_key(id)
+    }
+    pub fn begin_remove(&mut self, data: &mut Overview, id: &str) -> RemovedPull {
+        self.removed.insert(id.to_owned(), None);
+        RemovedPull::take(data, id)
+    }
+    pub fn finish_remove(
+        &mut self,
+        data: &mut Overview,
+        id: &str,
+        saved: RemovedPull,
+        success: bool,
+    ) {
+        if success {
+            self.created.retain(|(_, row)| row["id"] != id);
+            self.removed
+                .insert(id.to_owned(), Some(std::time::Instant::now()));
+        } else {
+            self.removed.remove(id);
+            saved.restore(data);
         }
     }
     pub fn reconcile(&mut self, data: &mut Overview) {
-        self.0.retain(|(at, pull)| {
+        self.created.retain(|(at, pull)| {
             if at.elapsed().as_secs() >= 120 || data.assigned.iter().any(|p| p["id"] == pull["id"])
             {
                 return false;
@@ -628,7 +708,42 @@ impl PendingPulls {
             data.assigned.insert(0, Arc::new(pull.clone()));
             true
         });
+        // Ignore stale searches until GitHub reflects the close or merge.
+        self.removed.retain(|id, confirmed| {
+            if confirmed.is_some_and(|at| at.elapsed().as_secs() >= 120) {
+                return false;
+            }
+            let stale = RemovedPull::take(data, id);
+            confirmed.is_none() || stale.assigned.is_some() || stale.review.is_some()
+        });
     }
+}
+
+#[test]
+fn closing_pull_hides_both_lists_during_refresh_and_restores_on_error() {
+    let mut pending = PendingPulls::default();
+    let row = Arc::new(json!({"id":"P"}));
+    let mut data = Overview {
+        assigned: vec![Arc::new(json!({"id":"I"})), row.clone()],
+        reviews: vec![row.clone()],
+        ..Default::default()
+    };
+    let saved = pending.begin_remove(&mut data, "P");
+    assert_eq!(data.assigned.len(), 1);
+    assert!(data.reviews.is_empty());
+    data.reviews.push(row.clone());
+    pending.reconcile(&mut data);
+    assert!(data.reviews.is_empty());
+    pending.finish_remove(&mut data, "P", saved, false);
+    assert_eq!(data.assigned[1]["id"], "P");
+    assert_eq!(data.reviews.len(), 1);
+    let saved = pending.begin_remove(&mut data, "P");
+    pending.finish_remove(&mut data, "P", saved, true);
+    data.assigned.push(row);
+    pending.reconcile(&mut data);
+    assert_eq!(data.assigned.len(), 1);
+    pending.reconcile(&mut data);
+    assert!(!pending.hidden("P"));
 }
 pub fn dependency(item: &V) -> bool {
     pr(item)
@@ -658,6 +773,17 @@ pub fn pull_files(api: &Backend, item: &V) -> Result<Vec<V>> {
 }
 
 #[test]
+fn build_is_hidden_for_linked_pulls_even_outside_dashboard_filters() {
+    let data = Overview::default();
+    for field in ["related", "closedByPullRequestsReferences"] {
+        let mut issue = json!({"id":"I"});
+        assert!(!data.has_pull(&issue));
+        issue[field] = json!({"nodes":[{"id":"P"}]});
+        assert!(data.has_pull(&issue));
+    }
+}
+
+#[test]
 fn created_pull_survives_search_lag_and_is_replaced_once() {
     let issue = Arc::new(json!({"id":"I","number":42,"repository":{"nameWithOwner":"org/repo"}}));
     let linked = |issue: &Arc<V>, pull: &Arc<V>| links(&[issue, pull]).1.contains("P");
@@ -680,6 +806,10 @@ fn created_pull_survives_search_lag_and_is_replaced_once() {
     assert_eq!(data.assigned[0]["title"], "Updated");
     Arc::make_mut(&mut data.assigned[0])["body"] = json!("Closes #420");
     assert!(!linked(&issue, &data.assigned[0]));
+    assert!(!data.has_pull(&issue));
+    Arc::make_mut(&mut data.assigned[0])["body"] = json!("Refs #42");
+    assert!(data.has_pull(&issue));
+    Arc::make_mut(&mut data.assigned[0])["body"] = json!("");
     Arc::make_mut(&mut data.assigned[0])["closingIssuesReferences"] = json!({"nodes":[{"id":"I"}]});
     assert!(linked(&issue, &data.assigned[0]));
     data.assigned.clear();

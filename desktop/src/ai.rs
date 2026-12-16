@@ -87,7 +87,7 @@ const INSTRUCTIONS: &str = "Write only the Markdown body of a GitHub pull reques
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[serde(rename_all = "lowercase")]
-enum Provider {
+pub(crate) enum Provider {
     Codex,
     Claude,
 }
@@ -258,6 +258,15 @@ impl Settings {
         }
     }
 
+    fn save_choices(&self) -> Result<(), &'static str> {
+        crate::portable::update(|file| {
+            file.ai = Some(crate::portable::Choices {
+                active: self.active,
+                models: self.models.clone(),
+            })
+        })
+        .map_err(|_| STORAGE)
+    }
     fn public(&self) -> String {
         let cached = CLAUDE_MODELS.try_lock().ok().and_then(|cache| {
             cache
@@ -320,6 +329,14 @@ pub fn handle(body: &str) -> Result<String, &'static str> {
         Err(Error::NoEntry) => Settings::default(),
         Err(_) => return Err(STORAGE),
     };
+    if let Some(saved) = crate::portable::load().ai {
+        settings.models.extend(saved.models);
+        if let Some(active) = saved.active.filter(|p| settings.connected.contains(p)) {
+            settings.active = Some(active);
+        }
+    } else if !settings.models.is_empty() || settings.active.is_some() {
+        settings.save_choices()?;
+    }
     match request {
         Request::ClaudeModels => Ok(json!(claude_models()?).to_string()),
         Request::Settings => Ok(settings.public()),
@@ -350,6 +367,7 @@ pub fn handle(body: &str) -> Result<String, &'static str> {
             entry
                 .set_password(&json!(settings).to_string())
                 .map_err(|_| STORAGE)?;
+            settings.save_choices()?;
             Ok(settings.public())
         }
         Request::Disconnect { provider } => {
@@ -357,6 +375,7 @@ pub fn handle(body: &str) -> Result<String, &'static str> {
             entry
                 .set_password(&json!(settings).to_string())
                 .map_err(|_| STORAGE)?;
+            settings.save_choices()?;
             Ok(settings.public())
         }
         Request::Default { provider } => {
@@ -367,6 +386,7 @@ pub fn handle(body: &str) -> Result<String, &'static str> {
             entry
                 .set_password(&json!(settings).to_string())
                 .map_err(|_| STORAGE)?;
+            settings.save_choices()?;
             Ok(settings.public())
         }
         Request::Generate {

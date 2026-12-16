@@ -9,7 +9,7 @@ pub(crate) fn badge(color: u32, name: String) -> Div {
         .gap(px(ICON_GAP))
         .px(px(8.))
         .rounded_full()
-        .bg(gpui::rgba((color << 8) | 0x1c))
+        .bg(tinted(color, 0x1c))
         .child(dot(color).size(px(7.)))
         .child(label(name, FG, BADGE).min_w_0().truncate())
 }

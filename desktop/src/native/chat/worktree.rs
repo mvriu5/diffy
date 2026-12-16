@@ -1,4 +1,5 @@
 use super::*;
+pub(super) type Watch = (u64, usize, u64, bool, gpui::Task<()>);
 use std::time::Duration;
 
 #[derive(Default)]
@@ -40,7 +41,7 @@ impl Live {
     }
 }
 #[derive(PartialEq)]
-struct Change {
+pub(super) struct Change {
     name: String,
     status: &'static str,
     added: usize,
@@ -111,6 +112,197 @@ fn parse(names: &str, patch: &str) -> Result<Vec<Change>> {
     }
     Ok(files)
 }
+pub(super) type Baseline = BTreeMap<String, Change>;
+
+pub(super) fn baseline(tree: &Tree) -> Result<Baseline> {
+    let (names, patch) = tree.live_patch()?;
+    Ok(parse(&names, &patch)?
+        .into_iter()
+        .map(|file| (file.name.clone(), file))
+        .collect())
+}
+
+// Keep a small, session-only excerpt per request. Never serialize patches into chat history.
+pub(super) struct Preview {
+    count: usize,
+    files: Vec<Change>,
+}
+
+impl Thread {
+    fn update_preview(&mut self, files: &[Change], final_snapshot: bool) {
+        let Some(before) = &self.before_run else {
+            return;
+        };
+        if let Some(turn) = self.turns.iter_mut().rev().find(|turn| turn.user) {
+            turn.preview = Preview::capture(before, files).map(Arc::new);
+        }
+        // The watcher restarts with a fresh snapshot after completion, even for short runs.
+        if final_snapshot {
+            self.before_run = None;
+        }
+    }
+}
+
+impl Preview {
+    fn capture(before: &Baseline, files: &[Change]) -> Option<Self> {
+        let mut count = 0;
+        let mut excerpts = vec![];
+        for file in files {
+            if before.get(&file.name) == Some(file) {
+                continue;
+            }
+            count += 1;
+            if excerpts.len() == 3 {
+                continue;
+            }
+            // Skip lines already present in this file's diff at the start of the run.
+            // Count duplicates separately so another identical addition still shows up.
+            let mut existing = BTreeMap::new();
+            if let Some(old) = before.get(&file.name) {
+                for line in old.lines.iter().filter(|s| s.starts_with(['+', '-'])) {
+                    *existing.entry(line).or_insert(0usize) += 1;
+                }
+            }
+            let mut lines = vec![];
+            let mut truncated = file.truncated;
+            for line in file
+                .lines
+                .iter()
+                .filter(|s| s.starts_with(['+', '-']))
+                .filter(|line| {
+                    if let Some(count) = existing.get_mut(*line)
+                        && *count > 0
+                    {
+                        *count -= 1;
+                        return false;
+                    }
+                    true
+                })
+                .take(6)
+            {
+                let end = line.floor_char_boundary(line.len().min(300));
+                truncated |= end != line.len();
+                lines.push(line[..end].to_owned());
+            }
+            excerpts.push(Change {
+                name: file.name.clone(),
+                status: file.status,
+                added: file.added,
+                removed: file.removed,
+                truncated: truncated || lines.len() < file.added + file.removed,
+                lines,
+            });
+        }
+        (count > 0).then_some(Self {
+            count,
+            files: excerpts,
+        })
+    }
+
+    pub(super) fn render(&self, running: bool) -> Div {
+        let title = if running {
+            "Live changes"
+        } else {
+            "Worktree changes"
+        };
+        let mut panel = col()
+            .min_w_0()
+            .flex_none()
+            .rounded(px(9.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(SURFACE))
+            .child(
+                label(format!("{title} ({})", self.count), MUTED, 12.)
+                    .px(px(10.))
+                    .py(px(6.)),
+            );
+        for file in &self.files {
+            panel = panel.child(
+                row()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .child(file.title()),
+            );
+            for line in &file.lines {
+                let color = if line.starts_with('+') { GREEN } else { RED };
+                panel = panel.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(FG))
+                        .child(review::code_line(line))
+                        .font_family("Geist Mono")
+                        .line_height(px(19.))
+                        .px(px(10.))
+                        .truncate()
+                        .border_l_2()
+                        .border_color(rgb(color))
+                        .bg(tinted(color, 0x16)),
+                );
+            }
+            if file.truncated {
+                panel = panel.child(label("…", MUTED, 12.).px(px(10.)));
+            }
+        }
+        if self.count > self.files.len() {
+            panel = panel.child(
+                label(
+                    format!("+ {} more files", self.count - self.files.len()),
+                    MUTED,
+                    12.,
+                )
+                .p(px(8.)),
+            );
+        }
+        panel
+    }
+}
+
+#[test]
+fn preview_excludes_existing_work_and_limits_long_diffs() {
+    let patch = "diff --git a/a b/a\n@@ -0,0 +1 @@\n+old";
+    let mut files = parse("a\0", patch).unwrap();
+    let before = Baseline::from([("a".into(), files.pop().unwrap())]);
+    let files = parse("a\0", patch).unwrap();
+    assert!(Preview::capture(&before, &files).is_none());
+    let updated = parse(
+        "a ",
+        &format!(
+            "{patch}
++new
++old"
+        ),
+    )
+    .unwrap();
+    let preview = Preview::capture(&before, &updated).unwrap();
+    assert_eq!(preview.files[0].lines, ["+new", "+old"]);
+    let mut t = Thread {
+        before_run: Some(Baseline::from([(
+            "a".into(),
+            files.into_iter().next().unwrap(),
+        )])),
+        turns: vec![Turn::request("Edit".into(), &[], &[])],
+        ..Default::default()
+    };
+    t.update_preview(&updated, true);
+    assert!(t.turns[0].preview.is_some());
+    assert!(!serde_json::to_string(&t).unwrap().contains("+new"));
+    assert!(t.before_run.is_none());
+    let patch = format!(
+        "{patch}\ndiff --git a/b b/b\n@@ -0,0 +1,8 @@\n{}",
+        "+new\n".repeat(8)
+    );
+    let files = parse("a\0b\0", &patch).unwrap();
+    let preview = Preview::capture(&before, &files).unwrap();
+    assert_eq!(preview.count, 1);
+    assert_eq!(preview.files[0].name, "b");
+    assert_eq!(preview.files[0].lines.len(), 6);
+    assert!(preview.files[0].truncated);
+}
+
 impl Change {
     fn counts(&self) -> Div {
         row()
@@ -189,6 +381,7 @@ impl Board {
                         {
                             t.reset_commit_message();
                         }
+                        t.update_preview(&files, true);
                         t.live.files = files;
                         t.live.loaded = true;
                         t.live.error = None;
@@ -204,26 +397,42 @@ impl Board {
     }
 
     pub(crate) fn sync_worktree(&mut self, cx: &mut Context<Self>) {
-        let Some(t) = self
+        let active = self
             .tabs
-            .thread_id()
-            .and_then(|id| self.chat.get(id))
-            .filter(|t| {
+            .current()
+            .and_then(|p| Some((p.id, self.tabs.thread_id()?)));
+        let adjacent = self
+            .tabs
+            .adjacent_thread()
+            .filter(|(_, id)| Some(*id) != self.tabs.thread_id());
+        self.watch_pane(active, false, cx);
+        self.watch_pane(adjacent, true, cx);
+    }
+    fn watch_pane(&mut self, pane: Option<(usize, u64)>, secondary: bool, cx: &mut Context<Self>) {
+        let Some((page, t)) = pane
+            .and_then(|(page, id)| Some((page, self.chat.get(id)?)))
+            .filter(|(_, t)| {
                 t.tree
                     .as_ref()
                     .is_some_and(|tree| self.chat.store.projects.contains(&tree.project))
             })
         else {
-            self.chat.watch = None;
+            if secondary {
+                self.chat.other_watch = None
+            } else {
+                self.chat.watch = None
+            }
             return;
         };
         let (id, generation, running) = (t.id, t.generation, t.cancel.is_some());
-        let page = self.tabs.current().unwrap().id;
-        if self
-            .chat
-            .watch
+        let watch = if secondary {
+            &self.chat.other_watch
+        } else {
+            &self.chat.watch
+        };
+        if watch
             .as_ref()
-            .is_some_and(|(i, g, r, _)| (*i, *g, *r) == (id, page, running))
+            .is_some_and(|(i, p, g, r, _)| (*i, *p, *g, *r) == (id, page, generation, running))
         {
             return;
         }
@@ -260,13 +469,18 @@ impl Board {
                                     thread.reset_commit_message();
                                 }
                             }
+                            if running == thread.cancel.is_some() {
+                                thread.update_preview(&files, !running);
+                            }
                             thread.diff = patch;
                             let live = &mut thread.live;
                             live.files = files;
                             live.loaded = true;
                             live.error = None;
+                            if let Some(page) = b.tabs.visible_changes(id) {
+                                b.populate_change_page(page, id, None);
+                            }
                             if b.tabs.changes_id() == Some(id) {
-                                b.populate_changes(None);
                                 b.suggest_commit(cx);
                             }
                             cx.notify();
@@ -290,7 +504,12 @@ impl Board {
                     .await;
             }
         });
-        self.chat.watch = Some((id, page, running, task));
+        let slot = if secondary {
+            &mut self.chat.other_watch
+        } else {
+            &mut self.chat.watch
+        };
+        *slot = Some((id, page, generation, running, task));
     }
     pub(crate) fn chat_header(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
@@ -509,11 +728,18 @@ impl Board {
         cx.notify();
     }
     pub(super) fn populate_changes(&mut self, focus: Option<&str>) {
-        let Some(t) = self.tabs.changes_id().and_then(|id| self.chat.get(id)) else {
+        if let Some(id) = self.tabs.changes_id()
+            && let Some(page) = self.tabs.visible_changes(id)
+        {
+            self.populate_change_page(page, id, focus)
+        }
+    }
+    fn populate_change_page(&mut self, page: usize, id: u64, focus: Option<&str>) {
+        let Some(t) = self.chat.get(id) else { return };
+        let files = t.live.files.iter().map(Change::review_file).collect();
+        let Some(state) = self.tabs.review_by_id(page) else {
             return;
         };
-        let files = t.live.files.iter().map(Change::review_file).collect();
-        let state = self.tabs.review_mut();
         let before = state
             .files
             .get(state.file)

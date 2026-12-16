@@ -1,8 +1,15 @@
 use super::*;
 pub(crate) fn primary<E: Styled + InteractiveElement>(accent: settings::Accent, el: E) -> E {
+    // Keep the label paired with the accent across theme and hover changes.
+    let ink = gpui::rgb(accent.foreground());
     el.bg(rgb(accent.base))
+        .text_color(ink)
         .border_color(gpui::rgba(0x0000001f))
-        .hover(|s| s.bg(rgb(accent.hover)).border_color(gpui::rgba(0x0000001f)))
+        .hover(|s| {
+            s.text_color(ink)
+                .bg(rgb(accent.hover))
+                .border_color(gpui::rgba(0x0000001f))
+        })
 }
 
 pub(crate) fn button_base() -> Div {

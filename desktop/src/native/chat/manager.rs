@@ -13,6 +13,17 @@ impl Thread {
             && (self.origin_issue == issue || self.links.iter().any(|url| url == issue))
     }
 
+    fn show_in_agents(&self) -> bool {
+        if self.pr.is_empty() {
+            return self.mode == Mode::Agent || self.tree.is_some();
+        }
+        // Keep the PR in chat history and Related work, but only surface follow-up work here.
+        self.busy
+            || self.cancel.is_some()
+            || !self.diff.is_empty()
+            || (self.tree.is_some() && self.pushed.is_empty() && !self.message.is_empty())
+    }
+
     fn agent_status(&self) -> (u8, &'static str, u32) {
         if self.cancel.is_some() {
             return (1, "Working", 0x54a7ff);
@@ -63,7 +74,7 @@ impl Board {
                 if let Some(url) = issue {
                     return t.linked_to(url);
                 }
-                t.mode == Mode::Agent || t.tree.is_some() || !t.pr.is_empty()
+                t.show_in_agents()
             })
             .collect();
         if threads.is_empty() {
@@ -181,6 +192,28 @@ impl Board {
         list = list.child(rows);
         Some(list)
     }
+}
+
+#[test]
+fn published_agent_leaves_overview_until_follow_up_work() {
+    let issue = "https://github.com/org/repo/issues/1";
+    let mut t = Thread {
+        origin_issue: issue.into(),
+        mode: Mode::Agent,
+        pushed: "abc".into(),
+        ..Default::default()
+    };
+    assert!(t.show_in_agents());
+    t.pr = "https://github.com/org/repo/pull/2".into();
+    assert!(!t.show_in_agents());
+    assert!(t.linked_to(issue));
+    let mut restored: Thread = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+    assert!(!restored.show_in_agents());
+    restored.busy = true;
+    assert!(restored.show_in_agents());
+    restored.busy = false;
+    restored.diff = "new edits".into();
+    assert!(restored.show_in_agents());
 }
 
 #[test]

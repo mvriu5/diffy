@@ -57,7 +57,41 @@ impl RenderOnce for Chevron {
     }
 }
 
-pub(crate) fn toggle(on: bool, changed: Option<std::time::Instant>) -> impl IntoElement {
+fn blend(from: u32, to: u32, p: f32) -> gpui::Rgba {
+    if p == 0. {
+        return rgb(from);
+    }
+    if p == 1. {
+        return rgb(to);
+    }
+    let from = rgb(from);
+    let to = rgb(to);
+    gpui::Rgba {
+        r: from.r + p * (to.r - from.r),
+        g: from.g + p * (to.g - from.g),
+        b: from.b + p * (to.b - from.b),
+        a: 1.,
+    }
+}
+// In the light theme the thumb carries the accent on a tinted track.
+fn switch_colors(accent: settings::Accent, progress: f32) -> (gpui::Rgba, gpui::Rgba) {
+    if is_white() {
+        (
+            blend(LINE, accent.dark, progress),
+            blend(DIM, accent.light, progress),
+        )
+    } else {
+        (
+            blend(CONTROL_LINE, accent.base, progress),
+            blend(0xffffff, accent.foreground(), progress),
+        )
+    }
+}
+pub(crate) fn toggle(
+    on: bool,
+    changed: Option<std::time::Instant>,
+    accent: settings::Accent,
+) -> impl IntoElement {
     let animate = changed.is_some_and(|at| at.elapsed() < Duration::from_millis(FOLD_MS));
     div()
         .w(px(28.))
@@ -68,15 +102,14 @@ pub(crate) fn toggle(on: bool, changed: Option<std::time::Instant>) -> impl Into
         .with_animation(("switch", on as usize), ease(FOLD_MS), move |el, t| {
             let t = if animate { t } else { 1. };
             let p = if on { t } else { 1. - t };
-            let channel = |end: f32| (51. + (end - 51.) * p).round() as u32;
-            el.bg(rgb(channel(35.) << 16 | channel(134.) << 8 | channel(54.)))
-                .child(
-                    div()
-                        .size(px(12.))
-                        .rounded(px(2.))
-                        .ml(px(12. * p))
-                        .bg(rgb(FG)),
-                )
+            let (track, thumb) = switch_colors(accent, p);
+            el.bg(track).child(
+                div()
+                    .size(px(12.))
+                    .rounded(px(2.))
+                    .ml(px(12. * p))
+                    .bg(thumb),
+            )
         })
 }
 
@@ -119,9 +152,9 @@ pub(crate) fn file(view: Div, index: usize) -> impl IntoElement {
             .opacity(0.15 + 0.85 * t)
     })
 }
-pub(crate) fn dialog<E: IntoElement + 'static>(view: E, popup: bool) -> impl IntoElement
+pub(crate) fn dialog<E>(view: E, popup: bool) -> impl IntoElement
 where
-    E: Styled,
+    E: Styled + IntoElement + 'static,
 {
     view.with_animation(
         "dialog",
@@ -209,18 +242,12 @@ pub(crate) fn bell(icon: gpui::Svg, seq: usize) -> impl IntoElement {
         },
     )
 }
-pub(crate) fn check() -> impl IntoElement {
-    row()
-        .size(px(40.))
-        .rounded_full()
-        .justify_center()
-        .bg(rgb(0x102016))
-        .child(
-            div()
-                .overflow_hidden()
-                .child(icon("check", GREEN))
-                .with_animation("check-in", ease(DIALOG_MS), |el, t| el.w(px(16. * t))),
-        )
+pub(crate) fn check(color: u32) -> impl IntoElement {
+    div()
+        .h(px(28.))
+        .overflow_hidden()
+        .child(icon("check", color).size(px(26.)))
+        .with_animation("check-in", ease(DIALOG_MS), |el, t| el.w(px(26. * t)))
 }
 pub(crate) fn copied(seq: usize) -> impl IntoElement {
     div().size(px(16.)).child(
@@ -239,9 +266,7 @@ pub(crate) fn tab_label(view: Div, active: bool) -> impl IntoElement {
         ease(COLOR_MS),
         move |el, t| {
             let p = if active { t } else { 1. - t };
-            let gray =
-                ((MUTED & 255) as f32 + p * ((FG & 255) - (MUTED & 255)) as f32).round() as u32;
-            el.text_color(rgb(gray * 0x010101))
+            el.text_color(blend(MUTED, FG, p))
         },
     )
 }
@@ -273,4 +298,19 @@ pub(crate) fn activity(text: &str) -> Div {
         );
     }
     line
+}
+
+#[test]
+fn switch_thumb_follows_theme_and_state() {
+    let accent = settings::Accent::named("Blue");
+    set_white(true);
+    let (off, off_thumb) = switch_colors(accent, 0.);
+    let (on, on_thumb) = switch_colors(accent, 1.);
+    assert_eq!(off_thumb, rgb(DIM));
+    assert_eq!(on_thumb, rgb(accent.light));
+    assert_ne!(off_thumb, on_thumb);
+    assert_ne!(off, off_thumb);
+    assert_ne!(on, on_thumb);
+    set_white(false);
+    assert_eq!(switch_colors(accent, 1.).1, rgb(accent.foreground()));
 }

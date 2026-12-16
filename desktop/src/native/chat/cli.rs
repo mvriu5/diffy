@@ -2,6 +2,8 @@ use super::*;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub const COMMAND: &str = "Führe Befehl aus";
+
 pub struct Verified(Provider);
 pub fn verify(name: &str, model: &str) -> Result<Verified, &'static str> {
     let provider = match name {
@@ -61,13 +63,14 @@ impl Progress {
             && !raw.trim().is_empty()
         {
             let filtered = crate::insights::filtered(raw);
+            let command = self.steps[i].1 == COMMAND;
             let mut short = filtered
                 .lines()
-                .take(6)
+                .take(if command { 128 } else { 6 })
                 .collect::<Vec<_>>()
                 .join("\n")
                 .chars()
-                .take(460)
+                .take(if command { 4096 } else { 460 })
                 .collect::<String>();
             if short.len() < filtered.len() {
                 short.push('…');
@@ -101,10 +104,9 @@ impl Progress {
             (Some("item/started"), _) => match item["type"].as_str() {
                 Some("agentMessage") => self.begin(),
                 Some("reasoning") => self.status("Denke nach"),
-                Some("commandExecution") => self.tool(
-                    "Führe Befehl aus",
-                    item["command"].as_str().unwrap_or_default(),
-                ),
+                Some("commandExecution") => {
+                    self.tool(COMMAND, item["command"].as_str().unwrap_or_default())
+                }
                 Some("fileChange") => {
                     let paths = item["changes"]
                         .as_array()
@@ -131,7 +133,7 @@ impl Progress {
                     if let Some(full) = item["text"].as_str()
                         && let Some(suffix) = full.strip_prefix(&self.text[self.message_start..])
                     {
-                        self.add(&suffix.to_owned());
+                        self.add(suffix);
                     }
                     self.status("Denke nach");
                 }
@@ -151,7 +153,7 @@ impl Progress {
                                 Some("Read") => "Lese Datei",
                                 Some("Grep" | "Glob") => "Durchsuche Dateien",
                                 Some("Write" | "Edit" | "MultiEdit") => "Bearbeite Dateien",
-                                Some("Bash") => "Führe Befehl aus",
+                                Some("Bash") => COMMAND,
                                 _ => "Verwende Werkzeug",
                             },
                             name.unwrap_or_default(),
@@ -194,7 +196,14 @@ impl Progress {
             return Err(FAILED);
         }
         self.active = false;
-        self.steps.retain(|(pos, _)| *pos < self.text.len());
+        // Keep trailing commands and their original indices even after streaming ends.
+        while self
+            .steps
+            .last()
+            .is_some_and(|(pos, label)| *pos >= self.text.len() && label != COMMAND)
+        {
+            self.steps.pop();
+        }
         Ok(self)
     }
 }
@@ -446,7 +455,20 @@ fn claude_text_and_actions_stay_in_order() {
 }
 
 #[test]
-fn separate_tooltips_for_each_command_and_filtered_input() {
+fn completed_response_preserves_trailing_commands_and_their_details() {
+    let mut p = Progress::default();
+    p.add("Testing");
+    p.status("Denke nach");
+    p.tool(COMMAND, "cargo check");
+    p.tool(COMMAND, "cargo test");
+    let p = p.finish().unwrap();
+    assert_eq!(p.steps.len(), 3);
+    assert_eq!(p.details[&1], "cargo check");
+    assert_eq!(p.details[&2], "cargo test");
+}
+
+#[test]
+fn separate_details_for_each_command_and_filtered_input() {
     let mut p = Progress::default();
     for cmd in ["cargo check", "cargo test", "token=private"] {
         p.update(&json!({"method":"item/started","params":{"item":{"type":"commandExecution","command":cmd}}}));

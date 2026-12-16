@@ -45,7 +45,7 @@ mod tests {
             jiff::Timestamp::now().as_nanosecond()
         ));
         let mut p = Preferences::default();
-        p.save_to(&file).unwrap();
+        portable::File::default().write(&file).unwrap();
         p.order = [
             Section::Other,
             Section::Reviews,
@@ -54,10 +54,20 @@ mod tests {
         ];
         p.hidden.insert(Section::Pushes);
         p.sort = Sort::Age;
+        p.theme = Theme::White;
         p.muted.insert("comment".into());
-        p.save_to(&file).unwrap();
-        let loaded = Preferences::load_from(&file);
+        portable::File {
+            preferences: p,
+            ..Default::default()
+        }
+        .write(&file)
+        .unwrap();
+        let loaded = portable::File::read(&file)
+            .unwrap()
+            .preferences
+            .normalized();
         std::fs::remove_file(file).unwrap();
+        assert_eq!(loaded.theme, Theme::White);
         assert!(
             loaded.order
                 == [
@@ -168,6 +178,7 @@ enum Bots {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    pub theme: Theme,
     pub order: [Section; 4],
     hidden: HashSet<Section>,
     excluded: HashSet<String>,
@@ -186,6 +197,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            theme: Theme::default(),
             order: [
                 Section::Pushes,
                 Section::Reviews,
@@ -219,20 +231,8 @@ impl Preferences {
             self.order[to..=from].rotate_right(1);
         }
     }
-    fn path() -> Option<std::path::PathBuf> {
-        Some(dirs::config_dir()?.join("Gitboard/preferences.json"))
-    }
-    pub fn load() -> Self {
-        Self::path()
-            .as_deref()
-            .map(Self::load_from)
-            .unwrap_or_default()
-    }
-    fn load_from(path: &std::path::Path) -> Self {
-        let mut prefs: Self = std::fs::read(path)
-            .ok()
-            .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_default();
+    pub(super) fn normalized(self) -> Self {
+        let mut prefs = self;
         if prefs.order.into_iter().collect::<HashSet<_>>().len() != 4 {
             prefs.order = Self::default().order;
         }
@@ -242,16 +242,6 @@ impl Preferences {
         }
         prefs.hidden.remove(&Section::Pushes);
         prefs
-    }
-    fn save(&self) -> std::io::Result<()> {
-        let path = Self::path().ok_or_else(|| std::io::Error::other("Missing config directory"))?;
-        self.save_to(&path)
-    }
-    fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, path)
     }
     fn exclusion_choices<'a>(&'a self, repos: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
         let mut choices = BTreeSet::new();
@@ -360,7 +350,7 @@ impl Board {
         {
             self.reset_media(cx);
         }
-        if self.preferences.save().is_err() {
+        if portable::update(|file| file.preferences = self.preferences.clone()).is_err() {
             self.error = Some("Could not save preferences.");
         }
         if self.settings_tab == settings::Tab::Dashboard {
@@ -370,7 +360,7 @@ impl Board {
         }
         cx.notify()
     }
-    fn preference_button(
+    pub(super) fn preference_button(
         &self,
         id: String,
         title: &str,
@@ -421,7 +411,7 @@ impl Board {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|el| el.bg(rgb(HOVER)))
-            .child(motion::toggle(active, changed))
+            .child(motion::toggle(active, changed, self.accent))
             .on_click(cx.listener(move |b, _, _, cx| {
                 b.preference_changed = Some((id.clone(), std::time::Instant::now()));
                 b.apply_preference(&change, cx)

@@ -305,6 +305,7 @@ pub(super) enum Kind {
     Status,
     Blocked,
     Reviewer,
+    AddReviewer,
 }
 
 pub(super) enum Loaded {
@@ -313,6 +314,7 @@ pub(super) enum Loaded {
     /// Not on a board yet: projects to add it to.
     Projects(Vec<Project>),
     Issues(Vec<V>),
+    People(Vec<V>),
 }
 
 pub(super) struct Editor {
@@ -329,21 +331,98 @@ pub(super) struct Editor {
 #[derive(Default)]
 pub(super) struct Edits {
     pub open: Option<Editor>,
+    pub reviewer_query: String,
     generation: usize,
     /// Changes made here, shown until a refresh that started afterwards arrives.
     pub status: HashMap<String, (usize, V)>,
     pub blockers: HashMap<String, (usize, Vec<V>)>,
     pub requested: HashMap<String, usize>,
+    // New requests bridge the interval between a click and GitHub's updated PR data.
+    additions: HashMap<String, Vec<(V, std::time::Instant)>>,
     pub seq: usize,
 }
 
 impl Edits {
+    pub(super) fn add_reviewer(&mut self, id: &str, user: V) {
+        let added = self.additions.entry(id.to_owned()).or_default();
+        let login = text(&user, "login");
+        if let Some((existing, _)) = added
+            .iter_mut()
+            .find(|(u, _)| text(u, "login").eq_ignore_ascii_case(login))
+        {
+            *existing = user;
+        } else {
+            added.push((user, std::time::Instant::now()));
+        }
+    }
+
+    pub(super) fn with_reviewers(&self, item: &Arc<V>) -> Arc<V> {
+        let Some(added) = self.additions.get(text(item, "id")) else {
+            return item.clone();
+        };
+        let mut result = item.clone();
+        let existing = reviewers(item);
+        for (user, _) in added {
+            if existing
+                .iter()
+                .any(|(u, _)| text(u, "login").eq_ignore_ascii_case(text(user, "login")))
+            {
+                continue;
+            }
+            let requests = &mut Arc::make_mut(&mut result)["reviewRequests"]["nodes"];
+            if !requests.is_array() {
+                *requests = json!([]);
+            }
+            requests
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"requestedReviewer":user}));
+        }
+        result
+    }
+
+    pub(super) fn forget_reviewer(&mut self, id: &str, login: &str) {
+        if let Some(users) = self.additions.get_mut(id) {
+            users.retain(|(u, _)| !text(u, "login").eq_ignore_ascii_case(login));
+            if users.is_empty() {
+                self.additions.remove(id);
+            }
+        }
+    }
+
     /// Forget local changes that a refresh started at `seq` already reflects.
     pub(super) fn settle(&mut self, seq: usize) {
+        self.additions.retain(|_, users| {
+            users.retain(|(_, at)| at.elapsed().as_secs() < 120);
+            !users.is_empty()
+        });
         self.requested.retain(|_, at| *at > seq);
         self.status.retain(|_, (at, _)| *at > seq);
         self.blockers.retain(|_, (at, _)| *at > seq);
     }
+}
+
+#[test]
+fn local_reviewers_appear_immediately_and_roll_back_independently() {
+    let mut edits = Edits::default();
+    let item = Arc::new(json!({"id":"P"}));
+    edits.add_reviewer("P", json!({"login":"Ada","avatarUrl":"image"}));
+    edits.add_reviewer("P", json!({"login":"Bob"}));
+    edits.settle(0);
+    let shown = edits.with_reviewers(&item);
+    assert_eq!(reviewers(&shown).len(), 2);
+    assert_eq!(avatar_url(reviewers(&shown)[0].0), "image");
+    assert!(reviewers(&item).is_empty());
+    edits.forget_reviewer("P", "Bob");
+    assert_eq!(
+        reviewer_names(&edits.with_reviewers(&item)),
+        "Reviewers · @Ada"
+    );
+    let remote = Arc::new(
+        json!({"id":"P","reviewRequests":{"nodes":[{"requestedReviewer":{"login":"ada"}}]}}),
+    );
+    assert!(Arc::ptr_eq(&edits.with_reviewers(&remote), &remote));
+    assert!(reviewers(&edits.with_reviewers(&Arc::new(json!({"id":"Q"})))).is_empty());
 }
 
 #[test]
@@ -359,6 +438,65 @@ fn pending_review_replaces_previous_opinion() {
     assert_eq!(users.len(), 2);
     assert!(users[0].1.is_none());
     assert_eq!(users[1].1.unwrap()["state"], "APPROVED");
+}
+
+pub(super) fn repository_people(api: &api::Backend, repo: &str) -> Result<Vec<V>> {
+    let people = api.json(&format!("/repos/{repo}/assignees?per_page=100"), None)?;
+    Ok(nodes(&people)
+        .iter()
+        .map(|u| json!({"login":u["login"],"avatarUrl":text(u,"avatar_url")}))
+        .collect())
+}
+
+fn reviewer_options(item: &V, people: &[V], query: &str) -> Vec<String> {
+    let query = query.trim().trim_start_matches('@').to_ascii_lowercase();
+    let mut excluded = HashSet::from([text(&item["author"], "login").to_ascii_lowercase()]);
+    for (user, _) in reviewers(item) {
+        excluded.insert(text(user, "login").to_ascii_lowercase());
+    }
+    let mut options = vec![];
+    for person in people {
+        let login = text(person, "login");
+        let key = login.to_ascii_lowercase();
+        if !key.is_empty() && key.contains(&query) && excluded.insert(key) {
+            options.push(login.to_owned());
+        }
+    }
+    // A login outside the cached first page can still be requested explicitly.
+    if options.is_empty()
+        && !excluded.contains(&query)
+        && !query.is_empty()
+        && query.len() <= 39
+        && query
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        options.push(query);
+    }
+    options
+}
+
+#[test]
+fn reviewer_picker_skips_author_existing_and_duplicate_logins() {
+    let item = json!({"author":{"login":"Me"},"reviewRequests":{"nodes":[{"requestedReviewer":{"login":"Alice"}}]},
+        "latestOpinionatedReviews":{"nodes":[{"author":{"login":"Bob"}}]}});
+    let people = ["ME", "alice", "Bob", "Carol", "carol"].map(|login| json!({"login":login}));
+    assert_eq!(reviewer_options(&item, &people, ""), ["Carol"]);
+    assert_eq!(reviewer_options(&item, &people, "@car"), ["Carol"]);
+    assert!(reviewer_options(&item, &people, "alice").is_empty());
+    assert_eq!(reviewer_options(&item, &people, "@dave"), ["dave"]);
+}
+
+pub(super) fn reviewer_names(item: &V) -> String {
+    let names = reviewers(item)
+        .into_iter()
+        .map(|(user, _)| format!("@{}", text(user, "login")))
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        "No reviewers".into()
+    } else {
+        format!("Reviewers · {}", names.join(", "))
+    }
 }
 
 fn reviewers(item: &V) -> Vec<(&V, Option<&V>)> {
@@ -422,6 +560,10 @@ impl Board {
             error: None,
             generation: self.edits.generation,
         });
+        if kind == Kind::AddReviewer {
+            self.edits.reviewer_query.clear();
+            self.autofocus = Some(Field::ReviewerSearch);
+        }
         if kind == Kind::Blocked {
             self.autofocus = Some(Field::Blocker)
         }
@@ -445,6 +587,7 @@ impl Board {
         let item = text(node, "id").to_owned();
         let query = e.query.clone();
         let cached = match e.kind {
+            Kind::AddReviewer => self.lookups.people.get(&name).map(Loaded::People),
             Kind::Status if project.is_empty() => {
                 self.lookups.projects.get(&name).map(Loaded::Projects)
             }
@@ -459,12 +602,22 @@ impl Board {
             _ => None,
         };
         if let Some(value) = cached {
-            e.loaded = Some(Ok(value));
+            if let Loaded::People(people) = &value {
+                self.load_user_avatars(people.iter(), cx);
+            }
+            self.edits.open.as_mut().unwrap().loaded = Some(Ok(value));
             cx.notify();
             return;
         }
         let task = match e.kind {
             Kind::Reviewer => return,
+            Kind::AddReviewer => {
+                let load = self
+                    .lookups
+                    .people
+                    .loader(&name.clone(), move || repository_people(&api, &name));
+                cx.background_spawn(async move { load().map(Loaded::People) })
+            }
             Kind::Status if project.is_empty() => {
                 let load = self
                     .lookups
@@ -502,6 +655,10 @@ impl Board {
                         }
                     }
                     e.loaded = Some(result);
+                    if let Some(Ok(Loaded::People(people))) = &e.loaded {
+                        let users = people.clone();
+                        b.load_user_avatars(users.iter(), cx);
+                    }
                     cx.notify()
                 }
             });
@@ -661,17 +818,115 @@ impl Board {
 
     // ---------- rendering ----------
 
+    fn reviewer_menu(&self, item: &Arc<V>, cx: &mut Context<Self>) -> Div {
+        let mut menu = col().gap(px(5.)).p(px(4.));
+        let Some(editor) = &self.edits.open else {
+            return menu;
+        };
+        let mut current = col()
+            .id("current-reviewers")
+            .max_h(px(100.))
+            .overflow_y_scroll();
+        for (user, review) in reviewers(item) {
+            let login = text(user, "login");
+            let key = format!("{}:{login}", text(item, "id"));
+            let (status, color) = match review.filter(|_| {
+                !self.rerequested.contains(&key) && !self.edits.requested.contains_key(&key)
+            }) {
+                None => ("Requested", GOLD),
+                Some(r) if r["state"] == "APPROVED" => ("Approved", GREEN),
+                Some(r) if r["state"] == "CHANGES_REQUESTED" => ("Changes requested", RED),
+                _ => ("Commented", MUTED),
+            };
+            current = current.child(
+                row()
+                    .h(px(28.))
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(self.avatar(user))
+                    .child(
+                        label(format!("@{login}"), FG, 13.)
+                            .min_w_0()
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(label(status, color, 12.)),
+            );
+        }
+        menu = menu
+            .child(label("Reviewers", FG, 13.).font_weight(FontWeight::SEMIBOLD))
+            .child(current)
+            .child(self.input(Field::ReviewerSearch));
+        let people = match &editor.loaded {
+            Some(Ok(Loaded::People(people))) => people.as_slice(),
+            Some(Err(_)) => {
+                menu = menu.child(
+                    label("Enter a GitHub username to request a review.", MUTED, 12.)
+                        .whitespace_normal(),
+                );
+                &[]
+            }
+            _ => return menu.child(label("Loading…", MUTED, 12.)),
+        };
+        let mut list = col()
+            .id("reviewer-options")
+            .min_h_0()
+            .max_h(px(160.))
+            .overflow_y_scroll();
+        let options = reviewer_options(item, people, &self.edits.reviewer_query);
+        if options.is_empty() {
+            list = list.child(label("No additional reviewers", MUTED, 12.).p(px(6.)));
+        }
+        for (i, login) in options.into_iter().enumerate() {
+            let data = item.clone();
+            let user = people
+                .iter()
+                .find(|u| text(u, "login").eq_ignore_ascii_case(&login))
+                .cloned()
+                .unwrap_or_else(|| json!({"login":login}));
+            let busy = self
+                .rerequested
+                .contains(&format!("{}:{login}", text(item, "id")));
+            list = list.child(
+                Self::menu_row(
+                    format!("@{login}"),
+                    ("request-review", i),
+                    Some(self.avatar(&user)),
+                )
+                .when(busy, |el| el.opacity(0.5).cursor_default())
+                .when(!busy, |el| {
+                    el.on_click(cx.listener(move |b, _, _, cx| {
+                        cx.stop_propagation();
+                        b.edits.open = None;
+                        b.request_reviewer(&data, &user, true, cx);
+                    }))
+                }),
+            );
+        }
+        menu.child(list)
+    }
+
     pub(super) fn reviewer_badges(
         &self,
         item: &Arc<V>,
         row_id: &str,
+        hover_group: Option<String>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let item = &self.edits.with_reviewers(item);
         let mut badges = row()
             .flex_none()
-            .min_w(px(if self.compact { 64. } else { 96. }))
+            .when(row_id != "page-reviewers", |el| {
+                el.min_w(px(if self.compact { 64. } else { 96. }))
+            })
             .justify_end()
-            .gap(px(if self.compact { -9. } else { -5. }));
+            .gap(px(if row_id == "page-reviewers" {
+                3.
+            } else if self.compact {
+                -9.
+            } else {
+                -5.
+            }));
         for (i, (user, review)) in reviewers(item).into_iter().enumerate() {
             let login = text(user, "login");
             let key = format!("{}:{login}", text(item, "id"));
@@ -690,10 +945,11 @@ impl Board {
             let row = format!("{row_id}-{login}");
             let open = self.editing(&row, Kind::Reviewer);
             let data = item.clone();
-            let avatar = self
-                .avatar(user)
-                .border_1()
-                .border_color(rgb(color))
+            let avatar = div()
+                .rounded_full()
+                .bg(rgb(color))
+                .p(px(if pending || color == RED { 3. } else { 1. }))
+                .child(self.avatar(user))
                 .id(("reviewer", i))
                 .cursor_pointer()
                 .when(!open, |el| {
@@ -724,7 +980,7 @@ impl Board {
                     && item["state"] != "MERGED"
                     && item["state"] != "CLOSED"
                 {
-                    let login = login.to_owned();
+                    let user = user.clone();
                     let item = item.clone();
                     menu = menu.child(
                         Self::menu_row(
@@ -735,7 +991,7 @@ impl Board {
                         .on_click(cx.listener(move |b, _, _, cx| {
                             cx.stop_propagation();
                             b.edits.open = None;
-                            b.rerequest(&item, &login, cx);
+                            b.request_reviewer(&item, &user, false, cx);
                         })),
                     );
                 }
@@ -752,7 +1008,44 @@ impl Board {
                 el.child(self.popover(menu, cx))
             }));
         }
-        badges
+        if !pr(item)
+            || self.api.is_none()
+            || matches!(text(item, "state"), "MERGED" | "CLOSED")
+            || self.pending_pulls.hidden(text(item, "id"))
+        {
+            return badges;
+        }
+        let row_key = format!("{row_id}-add-reviewer-{}", text(item, "id"));
+        let open = self.editing(&row_key, Kind::AddReviewer);
+        let data = item.clone();
+        let add = ghost()
+            .size(px(22.))
+            .px_0()
+            .rounded_full()
+            .id("add-reviewer")
+            .when_some(hover_group, |el, group| {
+                el.invisible().group_hover(group, |s| s.visible())
+            })
+            .child(icon("plus", if open { self.accent.light } else { MUTED }).size(px(14.)))
+            .when(!open, |el| {
+                el.side_tip(row_key.clone(), self, cx, || {
+                    tooltip_label("Add reviewer", FG)
+                })
+            })
+            .on_click(cx.listener(move |b, _, _, cx| {
+                cx.stop_propagation();
+                b.open_editor(
+                    Kind::AddReviewer,
+                    row_key.clone(),
+                    data.as_ref().clone(),
+                    cx,
+                );
+            }));
+        row().gap(px(4.)).flex_none().child(badges).child(
+            div().relative().child(add).when(open, |el| {
+                el.child(self.popover(self.reviewer_menu(item, cx), cx))
+            }),
+        )
     }
 
     pub(super) fn status_chip(&self, item: &Arc<V>, row_id: &str, cx: &mut Context<Self>) -> Div {
@@ -982,7 +1275,7 @@ impl Board {
                     }
                 }
             }
-            Some(Ok(Loaded::Issues(_))) => {}
+            Some(Ok(Loaded::Issues(_) | Loaded::People(_))) => {}
         }
         if e.busy {
             list = list.child(label("Saving …", MUTED, 12.).p(px(8.)))

@@ -86,7 +86,10 @@ fn track(
                     return;
                 }
                 window.request_animation_frame();
-                (4., gpui::rgba(0xffffff00 | (alpha * 48.) as u32))
+                (
+                    4.,
+                    gpui::rgba((if is_white() { 0 } else { 0xffffff00 }) | (alpha * 48.) as u32),
+                )
             } else {
                 (6., gpui::rgba(0x555555ff))
             };
@@ -269,6 +272,7 @@ impl Board {
         }
         let mut list = col()
             .id("files")
+            .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.tabs.review().nav);
@@ -361,9 +365,13 @@ impl Board {
                 .filter_map(|f| f[key].as_u64())
                 .sum::<u64>()
         };
-        let mut page =
+        let page = col().flex_1().min_h_0().overflow_hidden();
+        let mut header =
             col()
-                .h_full()
+                .id("review-header")
+                .flex_none()
+                .max_h(gpui::relative(0.42))
+                .overflow_y_scroll()
                 .child(
                     row()
                         .flex_none()
@@ -402,9 +410,11 @@ impl Board {
                     .flex_none(),
                 );
         if !self.tabs.review().loaded {
-            return page.child(motion::loading(review_skeleton(width, narrow)));
+            return page
+                .child(header)
+                .child(motion::loading(review_skeleton(width, narrow)));
         }
-        page = page.child(self.summary_panel(item, true, cx)).child(
+        header = header.child(self.summary_panel(item, true, cx)).child(
             row()
                 .flex_none()
                 .mt(px(20.))
@@ -425,28 +435,25 @@ impl Board {
                     )))
                 }),
         );
+        let page = page.child(header);
         let Some(f) = self.tabs.review().files.get(self.tabs.review().file) else {
             return page.child("No files available.");
         };
         let files = self.file_list(cx);
-        let body = div().flex().flex_1().min_h_0().gap(px(20.));
-        if narrow {
-            page.child(files.h(px(170.)).flex_none().mb(px(12.))).child(
-                body.flex_col()
-                    .min_h(px(520.))
-                    .child(motion::file(
-                        self.diff(f, cx).min_h(px(310.)),
-                        self.tabs.review().file,
-                    ))
-                    .child(self.comments_panel(width - 58., cx)),
-            )
+        let body = div().flex().flex_1().min_h_0().overflow_hidden();
+        let diff = motion::file(self.diff(f, cx), self.tabs.review().file);
+        page.child(if narrow {
+            body.flex_col()
+                .gap(px(8.))
+                .child(files.h(gpui::relative(0.28)).max_h(px(170.)).flex_none())
+                .child(diff)
+                .child(self.comments_panel(None, cx))
         } else {
-            page.child(
-                body.child(files.w(px((width * 0.18).clamp(180., 320.))).flex_none())
-                    .child(motion::file(self.diff(f, cx), self.tabs.review().file))
-                    .child(self.comments_panel((width * 0.23).clamp(270., 380.), cx)),
-            )
-        }
+            body.gap(px(20.))
+                .child(files.w(px((width * 0.18).clamp(180., 320.))).flex_none())
+                .child(diff)
+                .child(self.comments_panel(Some((width * 0.23).clamp(270., 380.)), cx))
+        })
     }
 }
 /// The review page's shape while it loads: summary row, file tree, diff and comments.

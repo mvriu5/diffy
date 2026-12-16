@@ -13,34 +13,82 @@ const METHODS: [(&str, &str); 3] = [
     ("REBASE", "rebaseMergeAllowed"),
 ];
 
+// Readiness drives the badge and notifications. It is not a permission check.
+pub(super) fn green(item: &V) -> bool {
+    requirement_blocker(item).is_none()
+        && matches!(text(item, "mergeStateStatus"), "CLEAN" | "HAS_HOOKS")
+        && details::checks(item)["state"] == "SUCCESS"
+}
+
 pub(super) fn conflicting(item: &V) -> bool {
     item["mergeable"] == "CONFLICTING" || item["mergeStateStatus"] == "DIRTY"
 }
 
-pub(super) fn green(item: &V) -> bool {
-    item["isDraft"] == false
-        && !conflicting(item)
-        && matches!(text(item, "mergeStateStatus"), "CLEAN" | "HAS_HOOKS")
-        && !matches!(
-            text(item, "reviewDecision"),
-            "CHANGES_REQUESTED" | "REVIEW_REQUIRED"
-        )
-        && item["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"] == "SUCCESS"
-        && !text(item, "headRefOid").is_empty()
+fn requirement_blocker(item: &V) -> Option<&'static str> {
+    if !item["state"].is_null() && item["state"] != "OPEN" {
+        return Some("This pull request is no longer open.");
+    }
+    let status = text(item, "mergeStateStatus");
+    if item["isDraft"] == true || status == "DRAFT" {
+        return Some("Mark this draft ready for review first.");
+    }
+    if conflicting(item) {
+        return Some("Resolve merge conflicts first.");
+    }
+    match text(item, "reviewDecision") {
+        "REVIEW_REQUIRED" => return Some("A required review is outstanding."),
+        "CHANGES_REQUESTED" => return Some("A reviewer requested changes."),
+        _ => {}
+    }
+    if item["isDraft"] != false || text(item, "headRefOid").is_empty() {
+        return Some("Waiting for pull request details.");
+    }
+    match status {
+        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" => None,
+        "BEHIND" => Some("Update the branch before merging."),
+        "BLOCKED" => Some("GitHub is blocking this merge. Check the branch requirements."),
+        _ => Some("GitHub has not confirmed the merge status yet."),
+    }
 }
-fn allowed(item: &V, i: usize) -> bool {
+
+fn merge_blocker(item: &V) -> Option<&'static str> {
+    if let Some(reason) = requirement_blocker(item) {
+        return Some(reason);
+    }
     let repo = &item["repository"];
-    green(item)
-        && matches!(
-            text(repo, "viewerPermission"),
-            "WRITE" | "ADMIN" | "MAINTAIN"
-        )
-        && repo[METHODS[i].1] == true
+    if !matches!(
+        text(repo, "viewerPermission"),
+        "WRITE" | "ADMIN" | "MAINTAIN"
+    ) {
+        return Some("Write access is required to merge.");
+    }
+    if !METHODS.iter().any(|method| repo[method.1] == true) {
+        return Some("No merge method is enabled for this repository.");
+    }
+    None
 }
+
+fn allowed(item: &V, i: usize) -> bool {
+    merge_blocker(item).is_none() && item["repository"][METHODS[i].1] == true
+}
+
+fn merge_warning(item: &V) -> Option<&'static str> {
+    match text(details::checks(item), "state") {
+        "FAILURE" | "ERROR" => Some("Some checks failed. GitHub will enforce required checks."),
+        "PENDING" | "EXPECTED" => {
+            Some("Checks are still pending. GitHub will enforce required checks.")
+        }
+        _ if !matches!(text(item, "mergeStateStatus"), "CLEAN" | "HAS_HOOKS") => {
+            Some("GitHub may block this merge under the current branch rules.")
+        }
+        _ => None,
+    }
+}
+
 fn perform(api: &api::Backend, item: &V, merge: bool, choice: usize) -> Result<()> {
     let id = &item["id"];
     let (query, variables, field) = if merge {
-        let latest=api.json("/graphql",Some(json!({"query":"query($id:ID!){node(id:$id){... on PullRequest{state isDraft headRefOid mergeStateStatus mergeable reviewDecision repository{viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}","variables":{"id":id}})))?;
+        let latest=api.json("/graphql",Some(json!({"query":"query($id:ID!){node(id:$id){... on PullRequest{state isDraft headRefOid mergeStateStatus mergeable reviewDecision repository{viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}}}}","variables":{"id":id}})))?;
         let now = &latest["data"]["node"];
         if now["state"] != "OPEN"
             || now["headRefOid"] != item["headRefOid"]
@@ -72,41 +120,90 @@ fn perform(api: &api::Backend, item: &V, merge: bool, choice: usize) -> Result<(
     )?;
     if res.pointer(field) == Some(&V::Bool(true)) {
         Ok(())
+    } else if merge {
+        Err(
+            "GitHub did not confirm the merge. Check branch rules, required reviews and checks on GitHub.",
+        )
     } else {
         Err("GitHub did not confirm the action. Please check status and permissions.")
     }
 }
 
 impl Board {
-    pub(super) fn close_control(
-        &self,
-        item: &V,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let target = item.clone();
-        button(if pr(item) { "Close PR" } else { "Close" })
-            .gap(px(ICON_GAP))
-            .when(!pr(item), |el| {
-                el.child(motion::dropdown(
-                    self.panel == "item-action" && self.item_action.item["id"] == item["id"],
-                ))
-            })
-            .id("close-item")
+    pub(super) fn more_menu(&self, item: &V, review: bool, cx: &mut Context<Self>) -> Div {
+        let key = text(item, "id").to_owned();
+        let open = self.item_menu.as_ref() == Some(&key);
+        let trigger = ghost()
+            .id("toggle-more")
+            .child("More")
+            .child(motion::dropdown(open))
+            .when(open, |el| el.bg(rgb(ACTIVE)).text_color(rgb(FG)))
             .on_click(cx.listener(move |b, _, _, cx| {
-                b.item_action = Action {
-                    item: target.clone(),
-                    ..Default::default()
-                };
-                b.panel = "item-action".into();
-                cx.notify()
+                if !b.just_closed(&key) {
+                    b.item_menu = (!open).then(|| key.clone());
+                    cx.notify()
+                }
+            }));
+        let field = div().flex_none().relative().child(trigger);
+        if !open {
+            return field;
+        }
+        let url = text(item, "url").to_owned();
+        let mut menu = select_list("item-options", 164.)
+            .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                if let Some(key) = b.item_menu.take() {
+                    b.note_closed(key);
+                    cx.notify();
+                }
             }))
+            .child(
+                select_option("copy-item-link", false)
+                    .child(icon("copy", MUTED))
+                    .child("Copy link")
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
+                        b.item_menu = None;
+                        cx.notify()
+                    })),
+            );
+        if !review {
+            let target = item.clone();
+            menu = menu.child(
+                select_option("close-item", false)
+                    .child(icon("close", RED))
+                    .child(label(
+                        if pr(item) { "Close PR" } else { "Close issue" },
+                        RED,
+                        13.,
+                    ))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        b.item_menu = None;
+                        b.item_action = Action {
+                            item: target.clone(),
+                            ..Default::default()
+                        };
+                        b.panel = "item-action".into();
+                        cx.notify()
+                    })),
+            );
+        }
+        dropdown_right(field, menu)
     }
     pub(super) fn item_buttons(&self, actions: Div, item: &V, cx: &mut Context<Self>) -> Div {
         let mut actions = actions;
-        if !pr(item) {
-            actions = actions.child(self.close_control(item, cx));
-        }
         if pr(item) {
+            if let Some(reason) = merge_blocker(item) {
+                return actions.child(
+                    submit("Merge", self.accent, true)
+                        .id("merge-item")
+                        .side_tip(
+                            format!("merge-blocked-{}", text(item, "id")),
+                            self,
+                            cx,
+                            || tooltip_label(reason, FG),
+                        ),
+                );
+            }
             let target = item.clone();
             let preferred = METHODS
                 .iter()
@@ -147,6 +244,11 @@ impl Board {
             .child(heading(title))
             .child(div().child(text(item, "title").to_owned()))
             .child(label(format!("{} #{}", repo(item), number(item)), MUTED, 13.).truncate());
+        if a.merge
+            && let Some(warning) = merge_warning(item)
+        {
+            panel = panel.child(label(warning, GOLD, 13.).whitespace_normal());
+        }
         let options = if pr(item) {
             vec![]
         } else {
@@ -194,7 +296,9 @@ impl Board {
                             .id("confirm")
                             .bg(rgb(if a.merge { self.accent.base } else { 0x902d2a }))
                             .when(a.merge, |el| primary(self.accent, el))
-                            .when(!a.merge, |el| el.hover(|s| s.bg(rgb(0xb13734))))
+                            .when(!a.merge, |el| {
+                                el.text_color(rgb(0xffffff)).hover(|s| s.bg(rgb(0xb13734)))
+                            })
                             .when(a.busy, |el| {
                                 el.tab_stop(false).cursor_default().opacity(0.45)
                             })
@@ -220,24 +324,62 @@ impl Board {
             return;
         }
         let (item, merge, choice) = (a.item.clone(), a.merge, a.choice);
-        a.busy = true;
-        a.error = None;
+        let id = text(&item, "id").to_owned();
+        let removed = if pr(&item) {
+            if self.pending_pulls.hidden(&id) || id.is_empty() {
+                return;
+            }
+            self.open_row = None;
+            self.panel.clear();
+            Some(
+                self.pending_pulls
+                    .begin_remove(Arc::make_mut(&mut self.data), &id),
+            )
+        } else {
+            a.busy = true;
+            a.error = None;
+            None
+        };
         cx.notify();
         let merged_tip =
             merge.then(|| (repo(&item).to_owned(), text(&item, "headRefOid").to_owned()));
+        let owner = api.clone();
         let task = cx.background_spawn(async move { perform(&api, &item, merge, choice) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
-                b.item_action.busy = false;
+                if !b
+                    .api
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &owner))
+                {
+                    return;
+                }
+                if let Some(saved) = removed {
+                    b.pending_pulls.finish_remove(
+                        Arc::make_mut(&mut b.data),
+                        &id,
+                        saved,
+                        result.is_ok(),
+                    );
+                    if let Err(e) = result {
+                        b.error = Some(e);
+                        cx.notify();
+                        return;
+                    }
+                } else {
+                    b.item_action.busy = false;
+                }
                 match result {
                     Ok(()) => {
                         if let Some((repo, head)) = &merged_tip {
                             b.push_generation += 1;
                             b.pushes.retain(|p| &p.repo != repo || &p.head != head);
                         }
-                        b.open_row = None;
-                        b.panel.clear();
+                        if !b.pending_pulls.hidden(&id) {
+                            b.open_row = None;
+                            b.panel.clear();
+                        }
                         b.refresh(cx)
                     }
                     Err(e) => b.item_action.error = Some(e),
@@ -249,13 +391,56 @@ impl Board {
     }
 }
 #[test]
-fn merge_requires_green_head_and_allowed_method() {
-    let mut item = json!({"isDraft":false,"headRefOid":"sha","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","repository":{"viewerPermission":"WRITE","squashMergeAllowed":true},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}});
+fn conflict_free_pull_still_needs_required_review() {
+    let mut item = json!({"state":"OPEN","isDraft":false,"headRefOid":"sha",
+        "mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","reviewDecision":"REVIEW_REQUIRED",
+        "repository":{"viewerPermission":"WRITE","mergeCommitAllowed":true}});
+    assert_eq!(
+        merge_blocker(&item),
+        Some("A required review is outstanding.")
+    );
+    assert!(!allowed(&item, 0));
+    item["reviewDecision"] = json!("APPROVED");
+    assert!(!allowed(&item, 0));
+    item["mergeStateStatus"] = json!("CLEAN");
+    assert!(allowed(&item, 0));
+    item["reviewDecision"] = json!("REVIEW_REQUIRED");
+    assert!(!allowed(&item, 0));
+}
+
+#[test]
+fn merge_availability_is_independent_of_check_readiness() {
+    let mut item = json!({"state":"OPEN","isDraft":false,"headRefOid":"sha","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","repository":{"viewerPermission":"WRITE","squashMergeAllowed":true}});
     assert!(allowed(&item, 1));
     assert!(!allowed(&item, 0));
-    item["reviewDecision"] = json!("CHANGES_REQUESTED");
-    assert!(!allowed(&item, 1));
-    item["reviewDecision"] = json!("APPROVED");
-    item["mergeStateStatus"] = json!("BEHIND");
+    assert!(!green(&item));
+    assert!(merge_warning(&item).is_none());
+    for state in ["PENDING", "FAILURE", "ERROR", "SUCCESS"] {
+        item["commits"] = json!({"nodes":[{"commit":{"statusCheckRollup":{"state":state}}}]});
+        assert!(allowed(&item, 1));
+        assert_eq!(green(&item), state == "SUCCESS");
+        assert_eq!(merge_warning(&item).is_some(), state != "SUCCESS");
+    }
+    item["mergeStateStatus"] = json!("UNSTABLE");
+    assert!(allowed(&item, 1));
+    for state in ["BEHIND", "BLOCKED", "UNKNOWN"] {
+        item["mergeStateStatus"] = json!(state);
+        assert!(!allowed(&item, 1));
+        assert!(!green(&item));
+    }
+    item["mergeStateStatus"] = json!("CLEAN");
+    for (field, value) in [
+        ("state", json!("CLOSED")),
+        ("state", json!("MERGED")),
+        ("isDraft", json!(true)),
+        ("mergeable", json!("CONFLICTING")),
+        ("mergeStateStatus", json!("DIRTY")),
+        ("headRefOid", json!("")),
+    ] {
+        let mut blocked = item.clone();
+        blocked[field] = value;
+        assert!(!allowed(&blocked, 1));
+    }
+    item["repository"]["viewerPermission"] = json!("READ");
     assert!(!allowed(&item, 1));
 }

@@ -2,6 +2,123 @@ use super::*;
 fn muted(s: impl Into<gpui::SharedString>) -> Div {
     label(s, MUTED, 13.).whitespace_normal()
 }
+fn command_indices(steps: &[(usize, String)]) -> Vec<usize> {
+    steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, name))| (name == ai::chat_cli::COMMAND).then_some(i))
+        .collect()
+}
+
+struct CommandPopover {
+    board: gpui::WeakEntity<Board>,
+    thread_id: u64,
+    index: usize,
+    expanded: std::collections::BTreeSet<usize>,
+}
+impl Render for CommandPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(board) = self.board.upgrade() else {
+            return div();
+        };
+        let Some(t) = board.read(cx).chat.get(self.thread_id) else {
+            return div();
+        };
+        let (steps, details) = if let Some(turn) = t.turns.get(self.index) {
+            (&turn.steps, &turn.details)
+        } else {
+            (&t.partial.steps, &t.partial.details)
+        };
+        let commands = command_indices(steps);
+        let panel = tooltip_panel()
+            .w(px(
+                (f32::from(window.viewport_size().width) - 32.).clamp(140., 560.)
+            ))
+            .py(px(8.))
+            .gap(px(6.))
+            .child(
+                label(format!("Befehle ({})", commands.len()), FG, 13.)
+                    .font_weight(FontWeight::SEMIBOLD),
+            );
+        if !commands.iter().any(|i| details.contains_key(i)) {
+            return panel.child(muted(if self.index == t.turns.len() {
+                "Befehlsdetails werden geladen…"
+            } else {
+                "Befehlsdetails sind nur in der ursprünglichen Sitzung verfügbar."
+            }));
+        }
+        let mut list = col()
+            .id("command-list")
+            .w_full()
+            .gap(px(3.))
+            .max_h(px(
+                (f32::from(window.viewport_size().height) * 0.55).min(440.)
+            ))
+            .overflow_y_scroll();
+        for (number, i) in commands.into_iter().enumerate() {
+            let open = self.expanded.contains(&i);
+            let detail = details.get(&i);
+            let summary = detail
+                .and_then(|s| s.lines().find(|line| !line.trim().is_empty()))
+                .unwrap_or("Keine Details verfügbar");
+            let header = row()
+                .id(("command", i))
+                .gap(px(6.))
+                .px(px(6.))
+                .py(px(5.))
+                .rounded(px(5.))
+                .child(label(format!("{}", number + 1), MUTED, 12.))
+                .child(
+                    label(if open { "Befehl" } else { summary }.to_owned(), FG, 12.)
+                        .font_family("Geist Mono")
+                        .min_w_0()
+                        .flex_1()
+                        .truncate(),
+                )
+                .when(detail.is_some(), |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .child(icon(if open { "down" } else { "right" }, MUTED))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            cx.stop_propagation();
+                            if !view.expanded.remove(&i) {
+                                view.expanded.insert(i);
+                            }
+                            cx.notify()
+                        }))
+                });
+            list = list.child(col().flex_none().w_full().child(header).when_some(
+                detail.filter(|_| open),
+                |el, body| {
+                    el.child(
+                        label(body.replace('\t', "    "), FG, 12.)
+                            .font_family("Geist Mono")
+                            .whitespace_normal()
+                            .line_height(px(18.))
+                            .p(px(8.))
+                            .bg(rgb(BG))
+                            .rounded(px(6.))
+                            .min_w_0(),
+                    )
+                },
+            ));
+        }
+        panel.child(list)
+    }
+}
+
+#[test]
+fn commands_keep_their_detail_indices_across_other_activity() {
+    let steps = [
+        (0, "Denke nach".into()),
+        (0, ai::chat_cli::COMMAND.into()),
+        (4, "Lese Datei".into()),
+        (9, ai::chat_cli::COMMAND.into()),
+    ];
+    assert_eq!(command_indices(&steps), [1, 3]);
+    assert!(command_indices(&steps[..1]).is_empty());
+}
+
 fn source_url(query: &str, kind: Option<bool>) -> Option<String> {
     let url = context::url(query)?;
     if let Some(pull) = kind {
@@ -41,18 +158,21 @@ impl Board {
         }
         false
     }
-    fn response(
-        &self,
-        key: &str,
-        text: &str,
-        steps: &[(usize, String)],
-        details: &BTreeMap<usize, String>,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn response(&self, thread: &Thread, index: usize, cx: &mut Context<Self>) -> Div {
+        let key = format!("chat-{}-{index}", thread.id);
+        let (text, steps, details, active) = if let Some(turn) = thread.turns.get(index) {
+            (&turn.text, &turn.steps, &turn.details, false)
+        } else {
+            let p = &thread.partial;
+            (&p.text, &p.steps, &p.details, p.active)
+        };
+        let commands = command_indices(steps);
         let mut reply = col().min_w_0().gap(px(10.));
         let mut start = 0;
         for (i, (offset, step)) in steps.iter().enumerate() {
+            if step == ai::chat_cli::COMMAND && commands.first() != Some(&i) {
+                continue;
+            }
             let Some(chunk) = text.get(start..*offset) else {
                 continue;
             };
@@ -60,6 +180,41 @@ impl Board {
                 reply = reply.child(self.chat_answer(&format!("{key}-{i}"), chunk, cx));
             }
             start = *offset;
+            if step == ai::chat_cli::COMMAND {
+                let running = active && commands.last() == Some(&(steps.len() - 1));
+                let caption = format!("{step} ({})", commands.len());
+                let content = if running {
+                    motion::activity(&caption)
+                } else {
+                    muted(caption)
+                };
+                let board = cx.weak_entity();
+                let thread_id = thread.id;
+                reply = reply.child(
+                    row().child(
+                        row()
+                            .id(gpui::SharedString::from(format!("commands-{key}")))
+                            .gap(px(4.))
+                            .child(content)
+                            .child(icon("down", MUTED))
+                            .hoverable_tooltip(move |_, cx| {
+                                cx.new(|cx: &mut Context<CommandPopover>| {
+                                    if let Some(entity) = board.upgrade() {
+                                        cx.observe(&entity, |_, _, cx| cx.notify()).detach();
+                                    }
+                                    CommandPopover {
+                                        board: board.clone(),
+                                        thread_id,
+                                        index,
+                                        expanded: Default::default(),
+                                    }
+                                })
+                                .into()
+                            }),
+                    ),
+                );
+                continue;
+            }
             let running = active && i + 1 == steps.len();
             if running || (step != "Denke nach" && step != "Bereite Anfrage vor") {
                 let content = if running {
@@ -400,14 +555,6 @@ impl Board {
             ));
         }
         if kind.is_none() {
-            sources.insert(
-                0,
-                (
-                    context::DASH.into(),
-                    "Assigned work and review requests".into(),
-                    "check",
-                ),
-            );
             for run in &self.runs {
                 sources.push((
                     text(run, "html_url").to_owned(),
@@ -695,20 +842,13 @@ impl Board {
                     .child(
                         button("Allow")
                             .id("allow-full")
+                            .text_color(rgb(0xffffff))
                             .bg(rgb(0x902d2a))
                             .hover(|s| s.bg(rgb(0xb13734)))
                             .on_click(cx.listener(|b, _, _, cx| b.allow_chat_access(cx))),
                     ),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .occlude()
-            .p(px(16.))
-            .child(motion::dialog(panel, false))
+        centered_dialog(panel)
     }
     pub(crate) fn chat_footer(
         &self,
@@ -902,7 +1042,24 @@ impl Board {
             controls = controls.child(self.dropdown("project", repo, "repo", cx));
         }
         controls = controls.child(self.dropdown("model", title, "", cx));
+        let accent = self.accent;
         let mut compose = col()
+            .id("chat-composer")
+            .when(!t.busy, |el| {
+                el.drag_over(move |style, _: &gpui::ExternalPaths, _, _| {
+                    style.border_color(rgb(accent.light)).bg(rgb(accent.dark))
+                })
+                .on_drop(cx.listener(|b, paths: &gpui::ExternalPaths, _, cx| {
+                    cx.stop_propagation();
+                    let files = paths
+                        .paths()
+                        .iter()
+                        .cloned()
+                        .map(attachments::Source::File)
+                        .collect();
+                    b.attach_files(files, cx);
+                }))
+            })
             .flex_none()
             .gap(px(10.))
             .p(px(10.))
@@ -995,32 +1152,14 @@ impl Board {
                 );
             }
             #[cfg(windows)]
-            let controls = controls.child(div().flex_1()).child(
-                ghost()
-                    .size(px(30.))
-                    .px_0()
-                    .id("dictate")
-                    .child(icon("microphone", MUTED))
-                    .side_tip("dictate", self, cx, || {
-                        tooltip_label("Voice typing (Win + H)", FG)
-                    })
-                    .on_click(cx.listener(|b, _, window, cx| {
-                        b.chat_mut().menu = "";
-                        let focus = b.input(Field::Prompt).read(cx).focus_handle().clone();
-                        focus.focus(window, cx);
-                        if !start_dictation() {
-                            b.chat_mut().notice = "Open Windows voice typing with Win + H.".into();
-                        }
-                        cx.notify()
-                    })),
-            );
+            let controls = controls.child(div().flex_1()).child(self.microphone(cx));
             footer = footer.child(controls).child(
                 primary(
                     self.accent,
                     button_base().size(px(32.)).rounded_full().px_0(),
                 )
                 .id("chat-send")
-                .child(icon("send", 0xffffff))
+                .child(icon("send", self.accent.foreground()))
                 .side_tip("chat-send", self, cx, || {
                     tooltip_label("Send (Ctrl + Enter)", FG)
                 })
@@ -1179,15 +1318,7 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.confirm_chat_name(cx))),
                     ),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .occlude()
-            .p(px(16.))
-            .child(motion::dialog(panel, false))
+        centered_dialog(panel)
     }
     pub(crate) fn delete_chat_panel(&self, cx: &mut Context<Self>) -> Div {
         let id = self.chat.target_id;
@@ -1220,6 +1351,7 @@ impl Board {
                     .child(
                         button("Delete chat")
                             .id("confirm-delete-chat")
+                            .text_color(rgb(0xffffff))
                             .bg(rgb(0x902d2a))
                             .hover(|s| s.bg(rgb(0xb13734)))
                             .on_click(cx.listener(move |b, _, _, cx| {
@@ -1236,15 +1368,7 @@ impl Board {
                             })),
                     ),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .occlude()
-            .p(px(16.))
-            .child(motion::dialog(panel, false))
+        centered_dialog(panel)
     }
     pub(super) fn chat_icon(
         &self,
@@ -1375,8 +1499,37 @@ impl Board {
         for (idx, turn) in t.turns.iter().enumerate() {
             if turn.user {
                 page = page.child(
-                    label(turn.text.clone(), FG, 14.)
-                        .whitespace_normal()
+                    col()
+                        .gap(px(8.))
+                        .when(!turn.attachment_names.is_empty(), |bubble| {
+                            let mut files = row().flex_wrap().gap(px(5.)).max_w_full();
+                            for (i, name) in turn.attachment_names.iter().enumerate() {
+                                let key = format!("sent-file-{}-{idx}-{i}", t.id);
+                                files = files.child(
+                                    row()
+                                        .id(gpui::SharedString::from(key.clone()))
+                                        .min_w_0()
+                                        .max_w_full()
+                                        .gap(px(5.))
+                                        .rounded(px(6.))
+                                        .bg(rgb(SURFACE))
+                                        .px(px(7.))
+                                        .py(px(4.))
+                                        .child(icon("paperclip", self.accent.light).size(px(14.)))
+                                        .child(
+                                            label(name.clone(), FG, 12.)
+                                                .min_w_0()
+                                                .max_w(px(220.))
+                                                .truncate(),
+                                        )
+                                        .side_tip(key, self, cx, || {
+                                            tooltip_label(name.clone(), FG)
+                                        }),
+                                );
+                            }
+                            bubble.child(files)
+                        })
+                        .child(label(turn.text.clone(), FG, 14.).whitespace_normal())
                         .bg(rgb(self.accent.dark))
                         .rounded(px(12.))
                         .py(px(10.))
@@ -1384,26 +1537,20 @@ impl Board {
                         .max_w_full()
                         .ml_auto(),
                 );
+                if let Some(preview) = &turn.preview
+                    && !(idx + 1 == t.turns.len() && t.cancel.is_some())
+                {
+                    page = page.child(preview.render(false));
+                }
             } else {
-                page = page.child(self.response(
-                    &format!("chat-{}-{idx}", t.id),
-                    &turn.text,
-                    &turn.steps,
-                    &turn.details,
-                    false,
-                    cx,
-                ));
+                page = page.child(self.response(t, idx, cx));
             }
         }
         if t.busy && t.cancel.is_some() {
-            page = page.child(self.response(
-                &format!("stream-{}", t.id),
-                &t.partial.text,
-                &t.partial.steps,
-                &t.partial.details,
-                t.partial.active,
-                cx,
-            ));
+            page = page.child(self.response(t, t.turns.len(), cx));
+            if let Some(preview) = t.turns.last().and_then(|turn| turn.preview.as_ref()) {
+                page = page.child(preview.render(true));
+            }
         }
         page
     }
@@ -1423,35 +1570,6 @@ fn chat_sources_are_filtered_by_picker() {
     assert!(source_url("https://github.com/a/r/pull/12", Some(false)).is_none());
     assert!(source_url("a/r", Some(true)).is_none());
     assert!(source_url("a/r/actions/runs/10", None).is_some());
-}
-
-#[cfg(windows)]
-fn start_dictation() -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-    let key = |vk, flags| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    };
-    let keys = [
-        key(VK_LWIN, 0),
-        key(VK_H, 0),
-        key(VK_H, KEYEVENTF_KEYUP),
-        key(VK_LWIN, KEYEVENTF_KEYUP),
-    ];
-    // SAFETY: the four initialized keyboard records live for the entire synchronous call.
-    unsafe {
-        SendInput(
-            keys.len() as u32,
-            keys.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        ) == keys.len() as u32
-    }
 }
 
 #[derive(Default)]

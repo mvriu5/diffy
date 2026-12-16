@@ -8,7 +8,7 @@ pub(super) struct Accent {
     pub light: u32,
     pub dark: u32,
 }
-const COLORS: [Accent; 5] = [
+const COLORS: [Accent; 6] = [
     Accent {
         name: "Green",
         base: 0x238636,
@@ -31,11 +31,18 @@ const COLORS: [Accent; 5] = [
         dark: 0x271c39,
     },
     Accent {
-        name: "Teal",
-        base: 0x007773,
-        hover: 0x008580,
-        light: 0x46d5ca,
-        dark: 0x102b2a,
+        name: "Orange",
+        base: 0xff8a30,
+        hover: 0xffa052,
+        light: 0xffa65b,
+        dark: 0x351e0c,
+    },
+    Accent {
+        name: "Yellow",
+        base: 0xffd43b,
+        hover: 0xffe066,
+        light: 0xffde62,
+        dark: 0x302809,
     },
     Accent {
         name: "Pink",
@@ -51,31 +58,26 @@ impl Default for Accent {
     }
 }
 impl Accent {
-    fn path() -> Option<std::path::PathBuf> {
-        Some(dirs::config_dir()?.join("Gitboard/primary-color"))
+    pub fn foreground(self) -> u32 {
+        match self.name {
+            "Orange" | "Yellow" => 0x251800,
+            _ => 0xffffff,
+        }
     }
-    pub fn load() -> Self {
-        Self::path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|name| {
-                // Colors saved before the English UI keep working.
-                let name = match name.trim() {
-                    "Grün" => "Green",
-                    "Blau" => "Blue",
-                    "Violett" => "Violet",
-                    "Türkis" => "Teal",
-                    other => other,
-                }
-                .to_owned();
-                COLORS.into_iter().find(|c| c.name == name)
-            })
+
+    pub fn named(name: &str) -> Self {
+        // Colors saved before the English UI keep working.
+        let name = match name.trim() {
+            "Grün" => "Green",
+            "Blau" => "Blue",
+            "Violett" => "Violet",
+            "Türkis" | "Teal" => "Green",
+            other => other,
+        };
+        COLORS
+            .into_iter()
+            .find(|c| c.name == name)
             .unwrap_or_default()
-    }
-    fn save(self) -> std::io::Result<()> {
-        let path =
-            Self::path().ok_or_else(|| std::io::Error::other("Configuration folder is missing"))?;
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        std::fs::write(path, self.name)
     }
 }
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +250,52 @@ fn usage_bars(windows: ai::usage::Usage, loading: bool, accent: u32) -> Div {
     list
 }
 #[test]
+fn accent_names_and_legacy_settings() {
+    assert_eq!(
+        COLORS.map(|c| c.name),
+        ["Green", "Blue", "Violet", "Orange", "Yellow", "Pink"]
+    );
+    for accent in COLORS {
+        assert_eq!(Accent::named(accent.name).name, accent.name);
+    }
+    for old in ["Teal", "Türkis"] {
+        assert_eq!(Accent::named(old).name, "Green");
+    }
+    let old: preferences::Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.theme, Theme::System);
+}
+#[test]
+fn white_accent_contrast_and_stable_button_labels() {
+    fn luminance(c: gpui::Rgba) -> f32 {
+        let linear = |x: f32| {
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+    fn contrast(a: u32, b: u32) -> f32 {
+        let (x, y) = (luminance(rgb(a)), luminance(rgb(b)));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+    set_white(true);
+    for accent in COLORS {
+        let ink = accent.foreground();
+        assert_eq!(rgb(ink), gpui::rgb(ink));
+        for fill in [accent.base, accent.hover] {
+            assert!(contrast(ink, fill) >= 4.5, "{} button", accent.name);
+        }
+        assert!(
+            contrast(accent.light, accent.dark) >= 4.5,
+            "{} selection",
+            accent.name
+        );
+    }
+    set_white(false);
+}
+#[test]
 fn usage_thresholds() {
     assert_eq!(limit_color(79.9, FG), FG);
     assert_eq!(limit_color(80., FG), GOLD);
@@ -256,7 +304,21 @@ fn usage_thresholds() {
 }
 impl Board {
     fn color_picker(&self, cx: &mut Context<Self>) -> Div {
-        let mut choices = row().justify_between();
+        let mut themes = row().gap(px(8.));
+        for (title, theme) in [
+            ("System", Theme::System),
+            ("Dark", Theme::Dark),
+            ("White", Theme::White),
+        ] {
+            themes = themes.child(self.preference_button(
+                format!("theme-{title}"),
+                title,
+                self.preferences.theme == theme,
+                move |prefs| prefs.theme = theme,
+                cx,
+            ));
+        }
+        let mut choices = row().flex_wrap().justify_between();
         for (i, color) in COLORS.into_iter().enumerate() {
             let selected = self.accent.name == color.name;
             choices = choices.child(
@@ -274,12 +336,12 @@ impl Board {
                             .justify_center()
                             .border_2()
                             .border_color(rgb(if selected { FG } else { color.base }))
-                            .when(selected, |el| el.child(icon("check", FG))),
+                            .when(selected, |el| el.child(icon("check", color.foreground()))),
                     )
                     .child(label(color.name, if selected { FG } else { MUTED }, 12.))
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.accent = color;
-                        if color.save().is_err() {
+                        if portable::update(|file| file.accent = color.name.into()).is_err() {
                             b.error = Some("Could not save the color.")
                         }
                         cx.notify()
@@ -290,8 +352,21 @@ impl Board {
             .flex_none()
             .gap(px(GROUP_GAP))
             .p(px(24.))
+            .child(label("Theme",FG,14.).font_weight(FontWeight::SEMIBOLD))
+            .child(themes)
             .child(label("Accent color", FG, 14.).font_weight(FontWeight::SEMIBOLD))
             .child(choices)
+            .child(label("Settings file", FG, 14.).font_weight(FontWeight::SEMIBOLD))
+            .child(label("To transfer settings, close Gitboard on both devices and copy this file to the other installation. Only use trusted files. They include agent permissions.",MUTED,12.).whitespace_normal())
+            .child(label(portable::location(), MUTED, 12.).whitespace_normal())
+            .when_some(portable::path(), |el, path| {
+                el.child(
+                    ghost()
+                        .child("Show in folder")
+                        .id("settings-location")
+                        .on_click(move |_, _, cx| cx.reveal_path(path)),
+                )
+            })
             .child(
                 label("Images", FG, 14.)
                     .font_weight(FontWeight::SEMIBOLD)

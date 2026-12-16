@@ -1,7 +1,7 @@
 use super::*;
 
 // Only start work once GPUI opens the tooltip. Reopens share the same in-flight query.
-fn load_tip(
+pub(super) fn load_tip(
     board: &gpui::WeakEntity<Board>,
     key: &str,
     title: String,

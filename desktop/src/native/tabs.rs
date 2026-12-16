@@ -1,14 +1,16 @@
 use super::*;
+mod split;
+use split::*;
 
 const PURPLE: u32 = 0xb493fa;
 #[derive(Clone, Debug, PartialEq)]
-struct Target {
-    path: String,
-    number: Option<u64>,
-    pull: bool,
+pub(super) struct Target {
+    pub path: String,
+    pub number: Option<u64>,
+    pub pull: bool,
 }
 impl Target {
-    fn parse(url: &str) -> Option<Self> {
+    pub fn parse(url: &str) -> Option<Self> {
         if let Some(id) = url.strip_prefix("note:") {
             return Some(Self::note(id.parse().ok()?));
         }
@@ -97,12 +99,19 @@ struct Session {
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedPage {
+    #[serde(default)]
+    pair_next: bool,
     url: String,
     review: bool,
     title: String,
 }
 #[derive(Default)]
 pub(super) struct Tabs {
+    pub(super) menu_position: Option<gpui::Point<gpui::Pixels>>,
+    pairs: Vec<[usize; 2]>,
+    pub rendering: Option<usize>,
+    drag: Option<Preview>,
+    slides: HashMap<usize, Slide>,
     session_path: Option<std::path::PathBuf>,
     dirty: bool,
     sidebar: usize,
@@ -168,7 +177,9 @@ impl Tabs {
             && let Ok(session) = serde_json::from_slice::<Session>(&bytes)
         {
             let mut active = None;
+            let mut left = None;
             for (index, saved) in session.pages.into_iter().enumerate() {
+                let previous = left.take();
                 let Some(target) = Target::parse(&saved.url) else {
                     continue;
                 };
@@ -177,6 +188,11 @@ impl Tabs {
                 }
                 if let Some(id) = tabs.push(target, None, saved.review) {
                     tabs.by_id(id).unwrap().saved_title = saved.title;
+                    if let Some(first) = previous {
+                        tabs.pairs.push([first, id]);
+                    } else if saved.pair_next {
+                        left = Some(id)
+                    }
                 }
                 if session.active == Some(index) {
                     active = tabs.active;
@@ -187,7 +203,7 @@ impl Tabs {
                 tabs.back.push(None);
             }
             tabs.activate(active);
-            if session.sidebar < 6 {
+            if matches!(session.sidebar, 0..=2 | 4 | 5) {
                 tabs.sidebar = session.sidebar;
             }
         }
@@ -211,6 +227,7 @@ impl Tabs {
                 .pages
                 .iter()
                 .map(|p| SavedPage {
+                    pair_next: self.pairs.iter().any(|pair| pair[0] == p.id),
                     url: p.target.url(),
                     review: p.review.is_some(),
                     title: p.item_title().to_owned(),
@@ -247,6 +264,21 @@ impl Tabs {
     }
     pub fn changes_id(&self) -> Option<u64> {
         self.current()?.target.changes_id()
+    }
+    pub(crate) fn adjacent_thread(&self) -> Option<(usize, u64)> {
+        let id = self.partner(self.active?)?;
+        let target = &self.pages.iter().find(|p| p.id == id)?.target;
+        Some((id, target.changes_id().or_else(|| target.chat_id())?))
+    }
+    pub(crate) fn visible_changes(&self, thread: u64) -> Option<usize> {
+        let active = self.active?;
+        let other = self.partner(active);
+        self.pages
+            .iter()
+            .find(|p| {
+                (p.id == active || Some(p.id) == other) && p.target.changes_id() == Some(thread)
+            })
+            .map(|p| p.id)
     }
     pub fn thread_id(&self) -> Option<u64> {
         self.chat_id().or_else(|| self.changes_id())
@@ -292,10 +324,17 @@ impl Tabs {
         }
     }
     pub fn height(&self) -> f32 {
-        if self.pages.is_empty() { 0. } else { 42. }
+        // On Windows the title bar already reserves this space.
+        if cfg!(windows) || self.pages.is_empty() {
+            0.
+        } else {
+            TAB_BAR_HEIGHT
+        }
     }
     pub fn current(&self) -> Option<&Page> {
-        self.pages.iter().find(|p| Some(p.id) == self.active)
+        self.pages
+            .iter()
+            .find(|p| Some(p.id) == self.rendering.or(self.active))
     }
     pub fn current_mut(&mut self) -> Option<&mut Page> {
         self.pages.iter_mut().find(|p| Some(p.id) == self.active)
@@ -357,17 +396,6 @@ impl Tabs {
             self.activate(next);
         }
     }
-    fn reorder(&mut self, from: usize, to: usize) {
-        let Some(src) = self.pages.iter().position(|p| p.id == from) else {
-            return;
-        };
-        let Some(dest) = self.pages.iter().position(|p| p.id == to) else {
-            return;
-        };
-        let page = self.pages.remove(src);
-        self.pages.insert(dest, page);
-        self.dirty = true;
-    }
     fn push(&mut self, target: Target, value: Option<Arc<V>>, review: bool) -> Option<usize> {
         if let Some(page) = self.pages.iter().find(|p| {
             p.review.is_some() == review
@@ -394,7 +422,30 @@ impl Tabs {
         self.visit(Some(self.next));
         Some(self.next)
     }
+    fn close_all(&mut self) {
+        self.menu_position = None;
+        self.pages.retain_mut(|page| {
+            if let Some(review) = page.review.as_mut()
+                && (review.sending || review.unsaved())
+            {
+                review.close_blocked = true;
+                return true;
+            }
+            false
+        });
+        self.drag = None;
+        self.slides.clear();
+        self.pairs.clear();
+        self.back.clear();
+        self.forward.clear();
+        let active = self
+            .active
+            .filter(|id| self.pages.iter().any(|page| page.id == *id))
+            .or_else(|| self.pages.first().map(|page| page.id));
+        self.activate(active);
+    }
     fn close(&mut self, id: usize) {
+        self.menu_position = None;
         if let Some(state) = self.review_by_id(id)
             && (state.sending || state.unsaved())
         {
@@ -402,15 +453,19 @@ impl Tabs {
             self.review_mut().close_blocked = true;
             return;
         }
+        let sibling = self.partner(id);
+        self.unpair(id);
+        self.slides.remove(&id);
+        self.drag = None;
         self.pages.retain(|p| p.id != id);
         for stack in [&mut self.back, &mut self.forward] {
             stack.retain(|v| *v != Some(id));
             stack.dedup();
         }
         if self.active == Some(id) {
-            let next = self
-                .back
-                .pop()
+            let next = sibling
+                .map(Some)
+                .or_else(|| self.back.pop())
                 .or_else(|| self.forward.pop())
                 .unwrap_or(None);
             self.activate(next);
@@ -424,18 +479,36 @@ impl Tabs {
         self.activate(self.active);
     }
 }
+#[cfg(windows)]
+fn strip_width(viewport: f32, count: usize) -> f32 {
+    // Keep at least 48 px draggable even when the tabs fill the title bar.
+    let available = viewport - SIDEBAR_WIDTH - 3. * WINDOW_BUTTON_WIDTH - 48.;
+    available.min(
+        NAV_WIDTH + count as f32 * MAX_TAB_WIDTH + count.saturating_sub(1) as f32 * MAX_TAB_GAP,
+    )
+}
+
 // The navigation controls take 16 px of padding, two 25 px buttons and two 3 px gaps.
+const NAV_WIDTH: f32 = 72.;
+const MAX_TAB_WIDTH: f32 = 222.;
+const MAX_TAB_GAP: f32 = 5.;
 fn tab_geometry(viewport: f32, count: usize) -> (f32, f32) {
-    let available = (viewport - 72.).max(0.);
+    let available = (viewport - NAV_WIDTH).max(0.);
     let n = count.max(1) as f32;
-    let gap = (available / n * 0.06).min(5.);
-    let width = ((available - gap * (n - 1.)) / n).min(222.);
+    let gap = (available / n * 0.06).min(MAX_TAB_GAP);
+    let width = ((available - gap * (n - 1.)) / n).min(MAX_TAB_WIDTH);
     (width, gap)
 }
 #[test]
 fn tabs_fit_without_horizontal_scrolling() {
     for viewport in [540., 900., 1160., 1920.] {
         for n in 1..=200 {
+            #[cfg(windows)]
+            let viewport = {
+                let strip = strip_width(viewport, n);
+                assert!(strip + SIDEBAR_WIDTH + 3. * WINDOW_BUTTON_WIDTH + 48. <= viewport);
+                strip
+            };
             let (w, gap) = tab_geometry(viewport, n);
             assert!(w > 0. && w <= 222.);
             assert!(w * n as f32 + gap * (n - 1) as f32 <= viewport - 72. + 0.01);
@@ -444,28 +517,42 @@ fn tabs_fit_without_horizontal_scrolling() {
 }
 #[derive(Clone)]
 struct TabDrag {
-    width: f32,
     id: usize,
     title: String,
-    glyph: &'static str,
-    tint: u32,
+    owner: gpui::WeakEntity<Board>,
 }
 impl Render for TabDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let group = self
+            .owner
+            .upgrade()
+            .is_some_and(|b| b.read(cx).tabs.drag.as_ref().is_some_and(Preview::grouping));
+        window.request_animation_frame();
         row()
-            .w(px(self.width))
-            .overflow_hidden()
-            .h(px(30.))
-            .px(px(10.))
-            .gap(px(8.))
-            .rounded(px(7.))
-            .bg(rgb(ACTIVE))
+            .relative()
+            .top(px(36.))
+            .ml(px(12.))
+            .max_w(px(220.))
+            .h(px(26.))
+            .px(px(9.))
+            .rounded(px(6.))
+            .shadow_md()
             .border_1()
             .border_color(rgb(CONTROL_LINE))
-            .shadow_md()
+            .bg(rgb(SURFACE))
             .cursor(gpui::CursorStyle::ClosedHand)
-            .child(icon(self.glyph, self.tint).size(px(14.)))
-            .child(label(self.title.clone(), FG, 13.).min_w_0().truncate())
+            .child(
+                label(
+                    if group {
+                        "Release to group tabs".to_owned()
+                    } else {
+                        self.title.clone()
+                    },
+                    FG,
+                    12.,
+                )
+                .truncate(),
+            )
     }
 }
 impl Board {
@@ -487,16 +574,23 @@ impl Board {
             self.notes =
                 notes::State::load(dir.join("Gitboard").join(format!("notes-{login}.sqlite3")));
             self.chat = chat::State::load(dir.join("Gitboard").join(format!("chat-{login}.json")));
+            self.chat.restore_editor();
         }
     }
     pub(super) fn sync_tabs(&mut self, cx: &mut Context<Self>) {
         if self.tabs.save(self.tab).is_err() {
             self.error = Some("Could not save open tabs.");
         }
-        if self.tabs.current().is_some_and(|p| {
-            !p.target.local() && p.value.is_none() && !p.loading && p.error.is_none()
-        }) {
-            self.reload_page(cx);
+        let active = self.tabs.active;
+        for id in [active, active.and_then(|id| self.tabs.partner(id))]
+            .into_iter()
+            .flatten()
+        {
+            if self.tabs.by_id(id).is_some_and(|p| {
+                !p.target.local() && p.value.is_none() && !p.loading && p.error.is_none()
+            }) {
+                self.reload_tab(id, cx)
+            }
         }
     }
     pub(super) fn repo_link(
@@ -633,7 +727,12 @@ impl Board {
         self.reload_page(cx);
     }
     pub(super) fn reload_page(&mut self, cx: &mut Context<Self>) {
-        let (Some(api), Some(page)) = (self.api.clone(), self.tabs.current_mut()) else {
+        if let Some(id) = self.tabs.active {
+            self.reload_tab(id, cx)
+        }
+    }
+    fn reload_tab(&mut self, id: usize, cx: &mut Context<Self>) {
+        let (Some(api), Some(page)) = (self.api.clone(), self.tabs.by_id(id)) else {
             return;
         };
         if page.target.local() || (page.review.is_some() && page.value.is_some()) || page.loading {
@@ -667,7 +766,7 @@ impl Board {
                         let renamed = page.item_title() != text(&item, "title");
                         page.value = Some(item.clone());
                         if page.review.is_some() {
-                            b.load_review(id, item, api.clone(), cx);
+                            b.load_review(id, item.clone(), api.clone(), cx);
                         } else if page.target.number.is_some() {
                             page.target.pull = pr(&item);
                             let files = page.section == Some(2);
@@ -677,6 +776,19 @@ impl Board {
                             }
                         }
                         b.tabs.dirty |= renamed;
+                        let users = nodes(&item["assignees"]["nodes"])
+                            .iter()
+                            .chain(
+                                nodes(&item["reviewRequests"]["nodes"])
+                                    .iter()
+                                    .map(|r| &r["requestedReviewer"]),
+                            )
+                            .chain(
+                                nodes(&item["latestOpinionatedReviews"]["nodes"])
+                                    .iter()
+                                    .map(|r| &r["author"]),
+                            );
+                        b.load_user_avatars(users, cx);
                     }
                     Err(e) => page.error = Some(e),
                 }
@@ -714,13 +826,63 @@ impl Board {
         cx.notify();
         true
     }
-    pub(super) fn tab_strip(&self, viewport: f32, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn tab_header(&self, header: Div, cx: &mut Context<Self>) -> Div {
+        if self.tabs.pages.is_empty() || !self.panel.is_empty() {
+            return header;
+        }
+        header
+            .on_mouse_up(
+                gpui::MouseButton::Right,
+                cx.listener(|b, e: &gpui::MouseUpEvent, _, cx| {
+                    cx.stop_propagation();
+                    b.tabs.menu_position = Some(e.position);
+                    cx.notify();
+                }),
+            )
+            .when_some(self.tabs.menu_position, |el, position| {
+                let menu = select_list("tab-actions", 172.)
+                    .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                        b.tabs.menu_position = None;
+                        cx.notify();
+                    }))
+                    .child(
+                        select_option("close-all-tabs", false)
+                            .child(icon("close", MUTED))
+                            .child("Close all tabs")
+                            .on_click(cx.listener(|b, _, _, cx| {
+                                cx.stop_propagation();
+                                b.tabs.close_all();
+                                cx.notify();
+                            })),
+                    );
+                el.child(
+                    div().absolute().child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .position(position)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(menu),
+                        )
+                        .with_priority(3),
+                    ),
+                )
+            })
+    }
+
+    pub(super) fn tab_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let viewport = f32::from(window.viewport_size().width);
+        let positions = self.tabs.positions(window, cx);
         let tabs = &self.tabs;
         if tabs.pages.is_empty() {
             return None;
         }
+        #[cfg(windows)]
+        let viewport = strip_width(viewport, tabs.pages.len());
         let mut bar = row()
-            .h(px(tabs.height()))
+            .w(px(viewport))
+            .h(px(TAB_BAR_HEIGHT))
+            // Balance the inset above the main panel when centering the tabs.
+            .when(cfg!(windows), |bar| bar.pt(px(CONTENT_INSET)))
             .flex_none()
             .px(px(8.))
             .gap(px(3.))
@@ -751,27 +913,34 @@ impl Board {
             .overflow_hidden()
             .on_drag_move(
                 cx.listener(move |b, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
-                    if !event.bounds.contains(&event.event.position) {
-                        return;
+                    if event.bounds.contains(&event.event.position) {
+                        let x = f32::from(event.event.position.x - event.bounds.origin.x);
+                        b.tabs.preview(event.drag(cx).id, x, width, gap);
+                    } else {
+                        b.tabs.drag = None
                     }
-                    let x = f32::from(event.event.position.x - event.bounds.origin.x);
-                    let slot = ((x + gap / 2.) / (width + gap)) as usize;
-                    if let Some(target) = b
-                        .tabs
-                        .pages
-                        .get(slot.min(b.tabs.pages.len().saturating_sub(1)))
-                    {
-                        let id = event.drag(cx).id;
-                        if id != target.id {
-                            b.tabs.reorder(id, target.id);
-                            cx.notify();
-                        }
-                    }
+                    cx.notify();
                 }),
             )
-            .on_drop(|_: &TabDrag, _, _| {});
-        for page in &tabs.pages {
+            .on_drop(cx.listener(|b, drag: &TabDrag, _, cx| {
+                b.tabs.drop_tab(drag.id);
+                cx.notify()
+            }));
+        // A pair shares one frame but occupies two slots for drag hit testing.
+        let mut group = None;
+        for (index, page) in tabs.pages.iter().enumerate() {
             let id = page.id;
+            let shift = (positions[&id] - index as f32) * (width + gap);
+            let highlighted = tabs.drag.as_ref().is_some_and(|drag| drag.highlights(id));
+            let pair = tabs.pair(id);
+            let paired = pair.is_some();
+            let span = width * 2. + gap;
+            let button = (span * 0.22).min(22.);
+            let width = if paired {
+                ((span - 2. * button - 7.) / 2.).max(0.)
+            } else {
+                width
+            };
             let active = tabs.active == Some(id);
             let (glyph, tint) = if page.target.note_id().is_some() {
                 ("note", self.accent.light)
@@ -784,6 +953,7 @@ impl Board {
             };
             let title = page.title();
             let compact = width < 112.;
+            let source = tabs.group_source(id);
             let show_close = width >= 86. || (active && width >= 50.);
             let show_title = width >= 64. && (!show_close || width >= 86.);
             let working = page
@@ -794,20 +964,18 @@ impl Board {
                 .target
                 .chat_id()
                 .is_some_and(|id| self.chat.completed.contains(&id));
-            list = list.child(
+            let item =
                 row()
                     .id(("tab", id))
                     .on_drag(
                         TabDrag {
                             id,
-                            width,
                             title: title.clone(),
-                            glyph,
-                            tint,
+                            owner: cx.weak_entity(),
                         },
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
-                    .h(px(30.))
+                    .h(px(if paired { 26. } else { 30. }))
                     .w(px(width))
                     .min_w_0()
                     .overflow_hidden()
@@ -822,13 +990,28 @@ impl Board {
                     .justify_center()
                     .rounded(px(7.))
                     .bg(rgb(if active { ACTIVE } else { BG }))
-                    .when(width >= 6., |el| {
+                    .when(!paired && width >= 6., |el| {
                         el.border_1()
                             .border_color(rgb(if active { CONTROL_LINE } else { LINE }))
                     })
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(CONTROL_LINE)))
                     .relative()
+                    .when(!paired, |el| el.left(px(shift)))
+                    .when(paired, |el| {
+                        el.rounded(px(5.))
+                            .bg(rgb(if active { self.accent.dark } else { BG }))
+                            .hover(|s| s.bg(rgb(HOVER)))
+                    })
+                    .when(!paired && highlighted, |el| {
+                        el.border_color(rgb(self.accent.light))
+                            .bg(rgb(self.accent.dark))
+                            .hover(|s| s.border_color(rgb(self.accent.light)))
+                    })
+                    .when(
+                        highlighted && tabs.drag.as_ref().is_some_and(Preview::grouping),
+                        |el| el.border_2(),
+                    )
                     .when(done && width >= 18., |el| {
                         el.child(
                             dot(0x54a7ff)
@@ -900,13 +1083,56 @@ impl Board {
                             cx.notify()
                         }),
                     )
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        b.tabs.visit(Some(id));
+                    .on_click(cx.listener(move |b, event: &gpui::ClickEvent, _, cx| {
+                        if let Some(from) = source
+                            .filter(|_| event.modifiers().control || event.modifiers().platform)
+                        {
+                            b.tabs.join(from, id);
+                        } else {
+                            b.tabs.visit(Some(id));
+                        }
                         cx.notify()
-                    })),
-            );
+                    }));
+            match pair {
+                None => list = list.child(item),
+                Some([first, _]) if first == id => {
+                    let focused = tabs.split() == pair;
+                    group = Some(
+                        row()
+                            .relative()
+                            .left(px(shift))
+                            .w(px(span))
+                            .h(px(30.))
+                            .flex_none()
+                            .overflow_hidden()
+                            .rounded(px(7.))
+                            .border_1()
+                            .p(px(1.))
+                            .border_color(rgb(if focused || highlighted {
+                                self.accent.light
+                            } else {
+                                CONTROL_LINE
+                            }))
+                            .bg(rgb(BG))
+                            .child(item)
+                            .child(div().w(px(1.)).h(px(15.)).bg(rgb(CONTROL_LINE))),
+                    );
+                }
+                Some([first, _]) => {
+                    if let Some(frame) = group.take() {
+                        list = list.child(
+                            frame
+                                .child(item)
+                                .child(self.pair_actions(first, button, cx)),
+                        );
+                    }
+                }
+            }
         }
-        Some(bar.child(list))
+        let bar = bar.child(list);
+        #[cfg(not(windows))]
+        let bar = self.tab_header(bar, cx);
+        Some(bar)
     }
 
     pub(super) fn tab_page(&self, page: &Page, cx: &mut Context<Self>) -> Div {
@@ -1041,19 +1267,43 @@ impl Board {
                     .child(label(format!("+{}", v["additions"]), GREEN, 12.))
                     .child(label(format!("−{}", v["deletions"]), RED, 12.));
             }
-            info = info.child(self.reviewer_badges(v, "page-reviewers", cx));
-        }
-        let assignees = nodes(&v["assignees"]["nodes"])
-            .iter()
-            .map(|u| text(u, "login"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if !assignees.is_empty() {
             info = info.child(
-                label(format!("Assigned to {assignees}"), MUTED, 12.)
+                row()
+                    .gap(px(6.))
+                    .flex_none()
+                    .child(label("Reviews:", MUTED, 12.))
+                    .child(self.reviewer_badges(v, "page-reviewers", None, cx)),
+            );
+        }
+        let assignees = nodes(&v["assignees"]["nodes"]);
+        if pr(v) {
+            let mut people = row()
+                .gap(px(6.))
+                .min_w_0()
+                .ml(px(10.))
+                .child(label("Assignee:", MUTED, 12.).flex_none());
+            if assignees.is_empty() {
+                people = people.child(label("Unassigned", MUTED, 12.));
+            }
+            for user in assignees {
+                people = people.child(self.avatar(user)).child(
+                    label(text(user, "login").to_owned(), FG, 12.)
+                        .min_w_0()
+                        .truncate(),
+                );
+            }
+            info = info.child(people);
+        } else if !assignees.is_empty() {
+            let names = assignees
+                .iter()
+                .map(|u| text(u, "login"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            info = info.child(
+                label(format!("Assigned to {names}"), MUTED, 12.)
                     .min_w_0()
                     .truncate(),
-            )
+            );
         }
         let project = &v["projectItems"]["nodes"][0];
         for field in ["status", "priority"] {
@@ -1094,6 +1344,7 @@ impl Board {
             pull,
         };
         let (glyph, tint) = target.symbol();
+        let pull_data = pr(item).then(|| self.edits.with_reviewers(&Arc::new(item.clone())));
         let subtitle = if item["updatedAt"].is_string() {
             format!(
                 "{} · {}",
@@ -1115,11 +1366,17 @@ impl Board {
             .child(icon(glyph, tint).size(px(14.)))
             .child(label(format!("#{}", number(item)), DIM, 12.))
             .child(
-                label(text(item, "title").to_owned(), FG, 13.)
+                col()
                     .flex_1()
                     .min_w_0()
-                    .truncate(),
+                    .child(label(text(item, "title").to_owned(), FG, 13.).truncate())
+                    .when_some(pull_data.as_ref(), |el, data| {
+                        el.child(label(editors::reviewer_names(data), MUTED, 12.).truncate())
+                    }),
             )
+            .when_some(pull_data.as_ref(), |el, data| {
+                el.child(self.reviewer_badges(data, &target.url(), None, cx))
+            })
             .when(item["isDraft"] == true, |el| {
                 el.child(badge("Draft", MUTED))
             })
@@ -1191,6 +1448,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retired_notification_page_restores_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tabs.json");
+        Tabs::load(file.clone()).save(3).unwrap();
+        assert_eq!(Tabs::load(file).sidebar, 0);
+    }
+
+    #[test]
     fn session_restores_reordered_review_and_active_page_without_drafts() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("tabs.json");
@@ -1231,11 +1496,11 @@ mod tests {
     }
     #[test]
     fn suggestions_prefer_ready_recent_reviews_and_search_all() {
-        let mut board = Board::default();
-        board.data=Arc::new(Overview{
+        let mut board = Board {
+        data:Arc::new(Overview{
             reviews:(1..=7).map(|n|Arc::new(json!({"number":n,"title":format!("Work {n}"),"updatedAt":format!("2026-12-0{n}"),"isDraft":n==7}))).collect(),
             ..Default::default()
-        });
+        }), ..Default::default() };
         assert_eq!(
             board.matches().map(number).collect::<Vec<_>>(),
             [6, 5, 4, 3, 2]
@@ -1306,6 +1571,40 @@ mod tests {
         assert_eq!(tabs.active, Some(2));
         tabs.close(2);
         assert!(tabs.pages.is_empty() && tabs.active.is_none());
+    }
+    #[test]
+    fn close_all_clears_groups_history_and_saved_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tabs.json");
+        let mut tabs = Tabs::load(file.clone());
+        for n in 1..=3 {
+            tabs.open_note(n, n.to_string());
+        }
+        tabs.join(1, 2);
+        tabs.navigate(false);
+        tabs.save(0).unwrap();
+        tabs.close_all();
+        assert!(tabs.pages.is_empty() && tabs.active.is_none());
+        assert!(tabs.pairs.is_empty() && tabs.back.is_empty() && tabs.forward.is_empty());
+        tabs.save(0).unwrap();
+        assert!(Tabs::load(file).pages.is_empty());
+    }
+    #[test]
+    fn close_all_keeps_unsent_and_sending_reviews() {
+        let mut tabs = Tabs::default();
+        for n in 1..=3 {
+            tabs.push(
+                Target::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap(),
+                None,
+                true,
+            );
+        }
+        tabs.review_by_id(1).unwrap().note = "draft".into();
+        tabs.review_by_id(2).unwrap().sending = true;
+        tabs.close_all();
+        assert_eq!(tabs.pages.len(), 2);
+        assert_eq!(tabs.review().note, "draft");
+        assert!(tabs.reviews().all(|review| review.close_blocked));
     }
     #[test]
     fn reorder_preserves_active_tab_and_history() {

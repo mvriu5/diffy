@@ -66,24 +66,27 @@ impl Board {
     pub(super) fn info(&self, cx: &mut Context<Self>) -> Div {
         let name = self.panel.as_str();
         let popup = name == "profile";
-        let title = match name {
-            "profile" => "Profile",
-
-            _ => "Help",
-        };
         let mut panel = dialog_card().max_h_full().w(px(420.)).child(
             row()
-                .child(heading(title))
-                .child(div().flex_1())
+                .gap(px(10.))
                 .when(popup, |el| {
-                    el.child(
-                        ghost()
-                            .id("help")
-                            .child(icon("help", MUTED))
-                            .child("Help")
-                            .on_click(cx.listener(|b, _, _, cx| b.action("help", cx))),
+                    let viewer = &self.data.viewer;
+                    let login = self
+                        .profile
+                        .snapshot
+                        .as_ref()
+                        .map_or_else(|| text(viewer, "login"), |s| &s.login);
+                    let url = format!("https://github.com/{login}");
+                    el.child(self.avatar(viewer).size(px(30.))).child(
+                        label(format!("@{login}"), FG, 15.)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .id("profile-user")
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
                 })
+                .when(!popup, |el| el.child(heading("Help")))
+                .child(div().flex_1())
                 .child(
                     dismiss()
                         .id("close-info")
@@ -174,32 +177,21 @@ impl Board {
         } else if !popup && data.is_null() {
             content = content.child(label("Loading …", MUTED, 13.))
         } else if popup && let Some(user) = &self.profile.snapshot {
-            content = content
-                .child(
-                    row()
-                        .gap(px(10.))
-                        .child(self.avatar(&self.data.viewer))
-                        .child(
-                            col()
-                                .child(user.name.clone().unwrap_or_else(|| user.login.clone()))
-                                .child(self.link(&format!("@{}", user.login), &user.url, 0)),
-                        ),
-                )
-                .child(label(
-                    format!(
-                        "{} contributions in the last year",
-                        user.days.values().sum::<u64>()
-                    ),
-                    MUTED,
-                    13.,
-                ));
+            content = content.child(label(
+                format!(
+                    "{} contributions in the last year",
+                    user.days.values().sum::<u64>()
+                ),
+                MUTED,
+                13.,
+            ));
             let mut heat = row().gap(px(2.));
             let mut column = col().gap(px(2.));
             let offset = user.first_weekday();
             for _ in 0..offset {
                 column = column.child(div().size(px(5.)));
             }
-            for (i, count) in user.days.values().enumerate() {
+            for (i, (date, count)) in user.days.iter().enumerate() {
                 if i > 0 && (i + offset) % 7 == 0 {
                     heat = heat.child(column);
                     column = col().gap(px(2.));
@@ -211,7 +203,17 @@ impl Board {
                     9..=14 => 0x26a641,
                     _ => 0x39d353,
                 };
-                column = column.child(div().size(px(5.)).rounded(px(1.)).bg(rgb(color)));
+                let date = date.clone();
+                let owner = cx.weak_entity();
+                let count = *count;
+                column = column.child(
+                    div()
+                        .size(px(5.))
+                        .rounded(px(1.))
+                        .bg(rgb(color))
+                        .id(("contribution-day", i))
+                        .tooltip(move |_, cx| profile::day_tip(&owner, date.clone(), count, cx)),
+                );
             }
             content = content.child(heat.child(column).items_start());
         } else if popup && self.profile.error.is_none() {
@@ -223,6 +225,9 @@ impl Board {
         panel = panel.child(content);
         if name == "profile" {
             let unsaved = self.tabs.reviews().any(|r| r.unsaved());
+            if unsaved {
+                panel = panel.child(label("Your review drafts will be lost.", GOLD, 12.));
+            }
             panel = panel.child(
                 row()
                     .border_t_1()
@@ -230,16 +235,13 @@ impl Board {
                     .pt(px(GROUP_GAP))
                     .gap(px(CONTROL_GAP))
                     .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(META))
-                            .text_color(rgb(MUTED))
-                            .child(if unsaved {
-                                "Your review drafts will be lost."
-                            } else {
-                                "The GitHub CLI stays signed in."
-                            }),
+                        ghost()
+                            .id("help")
+                            .child(icon("help", MUTED))
+                            .child("Help")
+                            .on_click(cx.listener(|b, _, _, cx| b.action("help", cx))),
                     )
+                    .child(div().flex_1())
                     .child(
                         button(if unsaved {
                             "Discard drafts and sign out"

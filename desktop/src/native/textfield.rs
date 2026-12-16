@@ -1,13 +1,13 @@
 //! A real text field for GPUI: caret, mouse and keyboard selection, clipboard, IME,
 //! and for multi-line fields wrapping plus a handle to drag the height.
 use super::notes::live::{self, Offsets};
-use super::ui::{BG, CARD_RADIUS, CONTROL_LINE, DIM, FG, FOCUS, INPUT_HEIGHT};
+use super::ui::{BG, CARD_RADIUS, CONTROL_LINE, DIM, FG, FOCUS, INPUT_HEIGHT, rgb};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
-    div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    div, fill, point, prelude::*, px, relative, rgba, size,
 };
 use std::ops::Range;
 

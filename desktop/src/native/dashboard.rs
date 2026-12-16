@@ -231,7 +231,7 @@ impl Board {
                 })),
             );
         line = line.child(div().flex_1());
-        let badges = self.reviewer_badges(item, &row_id, cx);
+        let badges = self.reviewer_badges(item, &row_id, Some(format!("row-{row_id}")), cx);
         let open_issue = !pr(item) && !review;
         line = line.child(badges).child(
             row()
@@ -555,4 +555,24 @@ fn dashboard_reuses_sorting_until_inputs_change() {
     assert!(!Arc::ptr_eq(&sorted, &edited));
     board.data = Arc::new(Overview::default());
     assert!(!Arc::ptr_eq(&edited, &board.dashboard.sorted(&board)));
+}
+
+#[test]
+#[ignore = "local performance measurement"]
+fn measure_dashboard() {
+    let board=Board { data:Arc::new(Overview {
+        assigned:(0..5000).map(|id|Arc::new(json!({"id":id.to_string(),"number":id,"__typename":"Issue","repository":{"nameWithOwner":format!("org/r{}",id%100)}}))).collect(),
+        ..Default::default()
+    }),..Default::default()};
+    let start = std::time::Instant::now();
+    let sorted = board.dashboard.sorted(&board);
+    let cold = start.elapsed();
+    let start = std::time::Instant::now();
+    for _ in 0..1000 {
+        assert!(Arc::ptr_eq(&sorted, &board.dashboard.sorted(&board)));
+    }
+    println!(
+        "5000 items: sort {cold:?}, 1000 cache hits {:?}",
+        start.elapsed()
+    );
 }

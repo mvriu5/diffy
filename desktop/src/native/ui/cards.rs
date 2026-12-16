@@ -18,3 +18,15 @@ pub(crate) fn dialog_card() -> Div {
         .max_w_full()
         .shadow_lg()
 }
+
+pub(crate) fn centered_dialog(panel: Div) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .items_center()
+        .occlude()
+        .p(px(16.))
+        .child(motion::dialog(panel, false))
+}

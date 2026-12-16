@@ -106,7 +106,7 @@ impl Style {
         if let Some(pull) = self.badge {
             let color = if pull { 0xb493fa } else { GREEN };
             run.color = rgb(color).into();
-            run.background_color = Some(gpui::rgba((color << 8) | 0x28).into());
+            run.background_color = Some(tinted(color, 0x28).into());
             run.font.weight = FontWeight::SEMIBOLD;
         }
     }

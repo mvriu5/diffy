@@ -4,8 +4,9 @@ use gpui::{canvas, fill, point, rgba};
 // A stable tile avoids generating noise or allocating a viewport-sized bitmap per frame.
 fn grain(review: bool) -> Arc<gpui::RenderImage> {
     use std::sync::OnceLock;
-    static TILES: [OnceLock<Arc<gpui::RenderImage>>; 2] = [OnceLock::new(), OnceLock::new()];
-    TILES[review as usize]
+    static TILES: [OnceLock<Arc<gpui::RenderImage>>; 4] = [const { OnceLock::new() }; 4];
+    let white = is_white();
+    TILES[review as usize + 2 * white as usize]
         .get_or_init(|| {
             let mut seed = 0x9e3779b9u32;
             let pixels = image::RgbaImage::from_fn(160, 160, |_, _| {
@@ -17,6 +18,7 @@ fn grain(review: bool) -> Arc<gpui::RenderImage> {
                 } else {
                     11 + ((seed >> 30) as u8)
                 };
+                let v = if white { 255 - (v - 11) } else { v };
                 image::Rgba([v, v, v, 255])
             });
             Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
@@ -62,7 +64,7 @@ pub(super) fn scene(review: bool, accent: settings::Accent) -> impl IntoElement 
                                 bounds.origin + point(px(w / 2. - a), px(0.12 * h + 130. - b)),
                                 size(px(2. * a), px(2. * b)),
                             ),
-                            rgba((accent.light << 8) | 0x01),
+                            tinted(accent.light, 1),
                         )
                         .corner_radii(px(b.min(a))),
                     );
@@ -109,10 +111,9 @@ pub(super) fn scene(review: bool, accent: settings::Accent) -> impl IntoElement 
 }
 
 // Draw behind the row contents. Sampling in paint also tracks scrolling under a stationary mouse.
+type HoverSample = (gpui::Point<gpui::Pixels>, std::time::Instant);
 #[derive(Default, Clone)]
-pub(super) struct Hover(
-    std::rc::Rc<std::cell::RefCell<Option<(gpui::Point<gpui::Pixels>, std::time::Instant)>>>,
-);
+pub(super) struct Hover(std::rc::Rc<std::cell::RefCell<Option<HoverSample>>>);
 
 impl Hover {
     pub(super) fn spot(
@@ -145,7 +146,7 @@ impl Hover {
                 let opacity = if selected { 0.04 } else { 0.08 };
                 window.paint_quad(fill(
                     bounds,
-                    rgba((accent.base << 8) | (255. * opacity * t) as u32),
+                    tinted(accent.base, (255. * opacity * t) as u8),
                 ));
                 if cx.reduce_motion() {
                     return;
@@ -161,7 +162,7 @@ impl Hover {
                                     mouse - point(px(x), px(y)),
                                     size(px(2. * x), px(2. * y)),
                                 ),
-                                rgba((accent.light << 8) | 0x01),
+                                tinted(accent.light, 1),
                             )
                             .corner_radii(px(y)),
                         );

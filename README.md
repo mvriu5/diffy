@@ -15,6 +15,8 @@ A lean dashboard for your work on GitHub: assigned issues and pull requests, rev
 - After a push: a prompt with a dialog to open the pull request
 - Notifications, rate-limit display, keyboard shortcuts
 
+Use **+** beside the reviewer avatars to see review status, find a GitHub
+username and request a review. Selecting a username sends the request.
 Hover over a red reviewer to read the review and inline feedback. Long
 tooltips scroll. Hover over the conflict warning to load affected paths.
 This optional lookup requires Git 2.40 or newer on PATH. It fetches the
@@ -23,11 +25,38 @@ repository and runs `git merge-tree`. Git may fetch additional file contents
 as needed. No working tree is checked out. The temporary repository is
 removed after the check. Results are cached in memory for one minute.
 
+**Search and commands**
+
+Press Ctrl+K (Cmd+K on macOS) to open the command palette.
+With selected note text, the shortcut inserts a link. Add Shift to open search.
+Type words in any order, a number like #42, or a repository name.
+Use Up/Down to select, Enter to open and Esc to dismiss. The footer arrows
+move through pages. Type `>` for commands or `repo:` to limit results to
+repositories. **New agent chat** opens the composer and preserves any draft.
+
+Search includes dashboard items, loaded tabs, local notes and chat messages,
+mapped repositories and GitHub's recent catalog. The catalog checks up to 30
+recently pushed repositories and ten open issues and ten open PRs per repository.
+Search terms stay local. If GitHub is unavailable, local results still work.
+
 **Tabs**
 
 Click an issue or pull request title or a repository name to open a full-page
-tab. Click elsewhere on a dashboard row to expand it in place. Drag a tab
-onto another to reorder them. Opening the same item again selects its tab
+tab. Click elsewhere on a dashboard row to expand it in place. Drag across
+the tab strip to preview the new order. Release to place the tab.
+
+Right-click the tab bar and choose **Close all tabs** to close all open tabs.
+Reviews with unsent drafts or submissions in progress stay open.
+
+To show two pages side by side, Ctrl+click a second tab (Cmd+click on macOS)
+or drag onto the near half of another tab and release when **Release to group tabs**
+appears. Drag past its midpoint to reorder instead. Click either title or pane
+to focus it. The grouped tab has icons to swap sides and ungroup the tabs.
+Pairs move together,
+persist across restarts and cannot accept a third tab. Closing one tab leaves
+the other open.
+
+Opening the same item again selects its tab
 and keeps its scroll position and selected section. Use the sidebar to return
 to the dashboard with tabs still open.
 
@@ -73,7 +102,7 @@ Ctrl+I and Ctrl+K apply bold, italics and links to the selection.
 Gitboard saves changes automatically in the local, unencrypted
 `notes-<login>.sqlite3` database in the Gitboard configuration directory.
 After 400 ms without edits, Gitboard writes the latest version in the background.
-**Saving...** changes to **Saved** when the write finishes. Closing a tab keeps
+**Saving...** disappears when the write finishes. Closing a tab keeps
 the note on this device. Quitting or signing out flushes outstanding writes.
 If a write fails, use **Retry** before quitting or signing out.
 
@@ -81,8 +110,8 @@ If a write fails, use **Retry** before quitting or signing out.
 
 The feed lists up to ten runs with your GitHub login as the actor per repository.
 Gitboard checks the 20 most recently pushed repositories first, skips archived
-repositories and displays results as they arrive. Choose **Load more repositories**
-to extend the feed by another page. If a repository fails, its previous results
+repositories and displays results as they arrive. Open the three-dot menu
+beside **My workflow runs** to refresh or load another page of repositories. If a repository fails, its previous results
 remain visible. **Retry** fetches only the failed repositories.
 
 While Actions is in the foreground, Gitboard checks repositories with active
@@ -95,8 +124,13 @@ current feed manually.
 
 PRs with failed checks open on **Pipeline** by default. Failed checks are
 highlighted with links to their logs when available. **Changes requested**
-opens the history. **More** contains Copy link and, when available, Close PR.
-Merge appears when the checks, permissions and repository settings allow it.
+opens the history. The **More** dropdown on issues and PRs offers Copy link and, when available, Close issue or Close PR.
+Open PRs show **Merge** even when it is disabled. Hover over the disabled
+button to see why, for example a missing required review or a merge conflict.
+A PR without checks can still be merged if GitHub reports it is ready.
+The confirmation dialog warns about pending or failed checks. Gitboard uses
+the preferred enabled merge method automatically. Merging or closing a PR
+immediately removes it from the dashboard and restores it if the request fails. GitHub enforces branch rules when you confirm.
 Diff views render the visible lines as you scroll.
 
 - With an empty search, see up to five recent review requests, with ready PRs ahead of drafts. Use the arrow keys and Enter to start a review.
@@ -115,15 +149,44 @@ single-select `Priority` field (P0–P4 or common English priority names).
 Items without a recognized priority follow the ranked items.
 
 In **Settings → Notifications**, choose **Show** and **Sound** independently.
-Show controls the Notifications page and the unread badge in the sidebar.
+Hover over the sidebar bell to see notifications without leaving the current page.
+The popover shows the current list or **All caught up** while Gitboard refreshes
+in the background. In the profile popover, hover over a day to see its commit
+count for that UTC day. The calendar colors reflect all contributions.
+Show controls which events appear in the popover and count toward the unread badge.
 All enabled alerts use the bundled **Dusk Samt** tone. Chat completion sounds
 are enabled by default and GitHub event sounds start disabled. Gitboard checks
 the latest 50 unread GitHub threads and compares successive dashboard refreshes
 for failed checks, approvals, change requests and merge readiness on your own
 assigned PRs. These local events last for the current session. The first sync
 establishes a baseline without playing a sound. Marking all as read affects only
-visible entries. Preferences are stored locally in `Gitboard/preferences.json`
-under the OS configuration directory and apply across accounts.
+visible entries. Preferences apply across accounts.
+
+## Appearance
+
+In **Settings → Appearance**, choose **System** (default) to follow the OS,
+or choose **Dark** or **White** to keep a fixed theme. Changes apply immediately.
+Green, Blue, Violet, Orange, Yellow and Pink accents work with both themes.
+Older Teal settings use Green. Gitboard saves both choices in the portable file.
+
+## Move settings to another device
+
+1. Open **Settings → Appearance → Show in folder** to locate
+   `gitboard-settings.json`. Gitboard creates it beside `gitboard.exe` on
+   Windows or beside Gitboard.app on macOS. For a protected installation
+   folder, the fallback is the Gitboard folder in the OS configuration directory.
+2. Close Gitboard on both devices. Copy the file to the same location on the
+   destination device. To keep the destination settings, back up its file first.
+3. Start Gitboard. A file beside the application takes precedence over the
+   fallback. Existing preferences and accent color migrate on first launch.
+   The editor and AI choices migrate when their local profiles load.
+
+The readable JSON file includes dashboard, notification and image preferences,
+accent color, editor choice, default AI provider, model names and the agent
+full-access switch. Only copy files you trust. Check permissions and repository
+exclusions before sharing. Accounts, tokens, local repository paths, worktrees,
+notes, tabs and chat history stay on the original device. Connect providers
+locally to use their models. Invalid JSON is preserved for manual recovery.
 
 ## Images
 
@@ -161,14 +224,20 @@ and cached image downloads. Authenticated downloads stay in memory.
    review. Use the **PR** and **Issue** dropdowns to search your work or
    paste a GitHub URL. The pickers include open items beyond your assignments
    from the selected repository or recent repositories. Selected PRs and issues
-   stay in their respective dropdowns. Use `@` for other sources such as your dashboard,
-   a repository, commit or Actions run. Manage selected links in **Sources**.
-   Use **+** or paste into the prompt to attach UTF-8 files up to 500 KiB or
+   stay in their respective dropdowns. Use `@` for individual issues, pull requests,
+   repositories, commits or Actions runs. Manage selected links in **Sources**.
+   Drop files onto the chat box, use **+** or paste into the prompt to attach
+   UTF-8 files up to 500 KiB or
    PNG, JPEG, GIF, BMP and WebP images. Images are sent as a single PNG frame
    up to 2048 pixels per side and 5 MiB after conversion. New file attachments
-   are held in memory and cleared after a successful response.
-   The microphone button opens Windows voice typing (Win+H). Review the
-   dictated text before sending. Windows handles speech recognition.
+   are held in memory and cleared after a successful response. Their names
+   remain visible on the message in chat history.
+   On Windows, click the microphone to dictate into the current draft. Gitboard
+   uses the default microphone and shows live input levels. With local Whisper
+   installed, German text appears in phrases and longer phrases get previews.
+   Click Stop and wait for transcription to finish before sending. Switching chats
+   or opening a dialog stops dictation. Review the draft before sending.
+   Gitboard does not save microphone audio.
    You can attach up to eight sources. When a
    source matches exactly one checkout, that folder is selected automatically.
    Check the folder in **Repo** before sending. This dropdown lists local
@@ -183,13 +252,17 @@ and cached image downloads. Authenticated downloads stay in memory.
    persists across restarts. Conversations can run concurrently.
    Claude and Codex stream text and activity updates. Codex requires a CLI
    with the app-server protocol. Hover over activity labels for available
-   command or file details during the session. These details are not saved.
+   command or file details during the session. Commands are counted once per
+   reply. Hover over the count and click individual commands to expand them.
+   These details are not saved.
    Scroll up to pause automatic following and use the down arrow to resume.
    **Settings → Notifications → Chat response complete** controls the tab dot and sound.
    Stop requests interrupt the CLI. Inspect partial edits before retrying.
 
 The **Agents** list at the top of Chat puts conversations that need attention
-first, followed by active work and results. A small blue dot on the Chat icon
+first, followed by active work and results. After a successful PR creation,
+the agent leaves this list until work resumes. Its conversation stays in chat
+history and remains linked to the original issue. A small blue dot on the Chat icon
 appears while any agent is running. Working chat tabs shimmer or show a spinner
 when space is tight.
 Open a chat, inspect its worktree changes or follow its pull request directly
@@ -198,7 +271,7 @@ changes view for live updates.
 
 **Related work** on an issue shows chats that reference it, including the branch
 and actions for available worktrees. A chat started with Build remembers its
-origin even if the issue is removed from Sources. When creating a draft PR in
+origin even if the issue is removed from Sources. When creating a PR in
 the same repository, the confirmation shows the `Refs #123` reference that
 will be included in the PR description. This reference leaves the issue open.
 
@@ -229,13 +302,19 @@ The chat header shows the worktree branch. Hover over it to see the base
 and folder. Click the editor icon to open the worktree. The dropdown
 remembers the last editor you used.
 
+While an agent works, the chat shows a local preview of up to three changed
+files and six changed lines per file. The preview stays in memory for the
+session. It reflects the shared worktree, so concurrent manual edits can
+also appear. The file tree, diff and side panels scroll independently.
+
 **Changes** lists uncommitted files and line counts. Select a file or
 choose **Review & manage changes** to open the worktree's review tab.
 The read-only diff refreshes during agent runs and after local edits,
 including new non-ignored files. The preview shows up to 2,000 lines per
 file and shortens long lines and large patches. Commit includes all
-non-ignored changes. Commit, push and opening a draft PR have separate confirmation
-steps. Opening this tab automatically sends filtered diff excerpts to
+non-ignored changes. Commit, push and opening a regular or draft PR have separate confirmation
+steps. Gitboard assigns the new PR to your GitHub account and warns
+if GitHub does not confirm the assignment. Opening this tab automatically sends filtered diff excerpts to
 the active AI provider for an editable English commit message. Suggestions
 refresh when the diff changes until you edit the message. If generation
 fails, Gitboard builds a local summary from file names and change types.
@@ -252,6 +331,19 @@ previous messages with another provider. Sources are read again on each
 turn. Filtering cannot guarantee that secrets are removed. Check files
 and prompts before attaching or sending them.
 
+## Local Whisper dictation on Windows
+
+Run `desktop/windows/setup-whisper.ps1` from PowerShell with 64-bit Python 3.12
+on PATH. The script installs dependencies and verifies the multilingual Whisper
+Small model (488 MB) beside the release executable. For another portable build,
+pass `-AppDirectory` pointing to its folder. Copy the entire `whisper` folder
+to reuse it on another Windows x64 PC with the same Python version.
+
+Audio is processed in memory on the device. Only text enters the draft.
+Without a model Gitboard uses the installed Windows speech recognizer.
+The model is separate from the settings file and is removed by a Cargo clean
+when installed under the build directory.
+
 ## Optional AI features
 
 Connect ChatGPT (Codex CLI), Claude (Claude Code) or both under **Settings → AI**.
@@ -260,7 +352,7 @@ for each provider. **Make default** selects the provider for new chats and AI
 actions. Existing conversations keep their provider. Disconnecting leaves the
 CLI signed in. If the default is disconnected, the remaining provider becomes
 the default. Gitboard stores the connection choices, default provider and
-per-provider model selections in the OS credential store.
+per-provider model selections in the OS credential store. The portable file also carries the default provider and model names.
 Choose the CLI default or a visible model from the local Codex catalog or a specific version reported by Claude Code. Legacy credentials under
 Gitboard.AI / providers remain unused and can be removed manually.
 
@@ -273,6 +365,10 @@ Gitboard.AI / providers remain unused and can be removed manually.
   diff excerpts. Select a suggested file to open its diff. Summaries can be
   reused for 24 hours from the local unencrypted GitHub cache per credential,
   repository, PR and head commit. Use the refresh icon to regenerate.
+- **Open in chat** prepares an editable Ask message with filtered log excerpts
+  for a failed Actions job or up to three failed jobs in a PR pipeline.
+  The PR is attached when you start from its pipeline. Review the excerpts
+  for sensitive information before sending.
 - **Analyze failure** opens a right-hand drawer. In Actions it uses an excerpt from the selected failed job.
   Gitboard looks among the workflow's 50 latest successes for an earlier run
   on the same branch and event, falling back to the last commit when possible.
@@ -314,6 +410,12 @@ install [GitHub CLI](https://cli.github.com/) separately. Launch Gitboard and se
 the CLI's active github.com account at startup. To switch accounts, use
 `gh auth switch` and restart Gitboard. **Abmelden** in the profile disconnects Gitboard and removes its dashboard snapshot. Gitboard stays disconnected across restarts until you reconnect. The shared GitHub CLI login and the separate REST and avatar caches are retained. No web OAuth app, web sessions or
 personal token in a project .env file are needed. Rust keeps the token outside the UI. The local Gitboard cache directory contains github.sqlite3 with unencrypted GitHub responses, potentially including private content. Entries are scoped by credential. REST responses are revalidated using ETags. Gitboard can reuse a dashboard snapshot for up to one hour. Before showing a preview, it checks the viewer and every cached item with GitHub while the current searches run. Avatar images are reused for up to 24 hours. These reuse limits do not erase stored data. Cache cleanup removes entries older than seven days on startup. The body budget is 64 MiB with a 2 MiB limit per entry.
+
+## Local performance checks
+
+From the desktop directory run `cargo test --locked measure_ -- --ignored --nocapture`
+to time dashboard sorting and diff parsing with synthetic inputs, including
+repeated cache lookups. These measurements exclude rendering and network time.
 
 ## Build from source
 

@@ -1,5 +1,49 @@
 use super::*;
 
+// Assign the authenticated creator, independently of any requested reviewers.
+pub(super) fn assign_created_pr(
+    repo: &str,
+    created: &V,
+    viewer: &str,
+    post: impl FnOnce(&str, V) -> Result<V>,
+) -> bool {
+    let Some(number) = created["number"].as_u64() else {
+        return false;
+    };
+    let author = text(&created["user"], "login");
+    let login = if author.is_empty() { viewer } else { author };
+    if login.is_empty() {
+        return false;
+    }
+    let assigned = |issue: &V| {
+        nodes(&issue["assignees"])
+            .iter()
+            .any(|user| text(user, "login").eq_ignore_ascii_case(login))
+    };
+    assigned(created)
+        || post(
+            &format!("/repos/{repo}/issues/{number}/assignees"),
+            json!({"assignees":[login]}),
+        )
+        .is_ok_and(|issue| assigned(&issue))
+}
+
+#[test]
+fn draft_assignment_checks_returned_assignees() {
+    let pr = json!({"number":42,"draft":true,"user":{"login":"Me"}});
+    assert!(assign_created_pr("org/repo", &pr, "", |path, body| {
+        assert_eq!(path, "/repos/org/repo/issues/42/assignees");
+        assert_eq!(body, json!({"assignees":["Me"]}));
+        Ok(json!({"assignees":[{"login":"me"}]}))
+    }));
+    assert!(!assign_created_pr("org/repo", &pr, "Me", |_, _| Ok(
+        json!({"assignees":[]})
+    )));
+    assert!(!assign_created_pr("org/repo", &pr, "Me", |_, _| Err(
+        "Denied"
+    )));
+}
+
 #[derive(Default)]
 pub(super) struct Compose {
     pub repo: String,
@@ -347,14 +391,9 @@ impl Board {
                     let node = text(&created, "node_id").to_owned();
                     let mut warning = None;
                     if is_pr && let Some(n) = created["number"].as_u64() {
-                        // You are always the assignee of your pull request, like on GitHub.
-                        if api
-                            .json(
-                                &format!("/repos/{repo_name}/issues/{n}/assignees"),
-                                Some(json!({ "assignees": [me] })),
-                            )
-                            .is_err()
-                        {
+                        if !assign_created_pr(&repo_name, &created, &me, |path, body| {
+                            api.json(path, Some(body))
+                        }) {
                             warning = Some("Pull request created, but assigning it failed.")
                         }
                         if !reviewers.is_empty()
@@ -485,16 +524,10 @@ impl Board {
         self.form.assignee = text(&self.data.viewer, "login").to_owned();
         self.load_options(
             |c| &mut c.people,
-            |api, repo| {
-                let people = api.json(&format!("/repos/{repo}/assignees?per_page=100"), None)?;
-                Ok(nodes(&people)
-                    .iter()
-                    .map(|u| json!({"login":u["login"],"avatarUrl":text(u,"avatar_url")}))
-                    .collect())
-            },
+            editors::repository_people,
             |b, result, cx| {
                 b.form.meta.people = Some(result);
-                b.load_picker_avatars(cx);
+                b.load_user_avatars(loaded_options(&b.form.meta.people).iter(), cx);
             },
             cx,
         );
@@ -525,14 +558,20 @@ impl Board {
             );
         }
     }
-    fn load_picker_avatars(&self, cx: &mut Context<Self>) {
+    pub(super) fn load_user_avatars<'a>(
+        &self,
+        users: impl Iterator<Item = &'a V>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(api) = self.api.clone() else { return };
-        let urls: Vec<_> = loaded_options(&self.form.meta.people)
-            .iter()
+        let urls: Vec<_> = users
             .map(avatar_url)
-            .filter(|url| !self.avatars.contains_key(*url))
+            .filter(|url| !url.is_empty() && !self.avatars.contains_key(*url))
             .map(str::to_owned)
             .collect();
+        if urls.is_empty() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             for chunk in urls.chunks(8) {
                 let batch = chunk.to_vec();
@@ -554,6 +593,10 @@ impl Board {
                         b.avatars.extend(images);
                         cx.notify();
                         matches!(b.panel.as_str(), "issue" | "pr")
+                            || b.edits
+                                .open
+                                .as_ref()
+                                .is_some_and(|e| e.kind == editors::Kind::AddReviewer)
                     })
                     .unwrap_or(false)
                 {
@@ -1129,7 +1172,7 @@ impl Board {
                                 .id("create-more")
                                 .gap(px(8.))
                                 .cursor_pointer()
-                                .child(motion::toggle(more, self.create_more_changed))
+                                .child(motion::toggle(more, self.create_more_changed, self.accent))
                                 .child(label("Create more", MUTED, 13.))
                                 .on_click(cx.listener(|b, _, _, cx| {
                                     b.create_more = !b.create_more;

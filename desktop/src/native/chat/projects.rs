@@ -536,13 +536,15 @@ impl Tree {
         )?;
         Ok(head)
     }
-    pub fn draft(
+    pub fn create_pr(
         &self,
         api: &api::Backend,
         title: &str,
         sha: &str,
         issue: Option<u64>,
-    ) -> Result<String> {
+        viewer: &str,
+        draft: bool,
+    ) -> Result<(String, bool)> {
         self.check()?;
         if title.trim().is_empty()
             || sha != git(&self.path, &["rev-parse", "HEAD"])?
@@ -558,15 +560,15 @@ impl Tree {
         if branch["object"]["sha"] != sha {
             return Err("Remote branch has changed.");
         }
-        let mut payload = json!({"title":title,"head":self.branch,"base":self.base,"draft":true});
+        let mut payload = json!({"title":title,"head":self.branch,"base":self.base,"draft":draft});
         if let Some(number) = issue {
             payload["body"] = json!(format!("Refs #{number}"));
         }
         let pr = api.json(&format!("/repos/{name}/pulls"), Some(payload))?;
-        pr["html_url"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or("Missing pull request URL.")
+        let url = pr["html_url"].as_str().ok_or("Missing pull request URL.")?;
+        let assigned =
+            compose::assign_created_pr(name, &pr, viewer, |path, body| api.json(path, Some(body)));
+        Ok((url.to_owned(), assigned))
     }
     pub fn remove(&self) -> Result<()> {
         self.check()?;

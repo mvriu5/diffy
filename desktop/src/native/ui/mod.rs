@@ -22,6 +22,8 @@ pub(crate) fn retry_row(
 }
 mod buttons;
 mod cards;
+mod primitives;
+pub(crate) use primitives::*;
 mod colors;
 mod inputs;
 mod spacing;

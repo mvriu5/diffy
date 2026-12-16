@@ -225,12 +225,16 @@ fn link_validation() {
 fn latest_request_is_separate_from_multilingual_context() {
     let turns = [
         Turn {
+            preview: None,
+            attachment_names: vec![],
             steps: vec![],
             details: Default::default(),
             user: false,
             text: "Hola".into(),
         },
         Turn {
+            preview: None,
+            attachment_names: vec![],
             steps: vec![],
             details: Default::default(),
             user: true,

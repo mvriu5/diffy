@@ -6,6 +6,7 @@ const PAGE: usize = 20;
 #[derive(Default)]
 pub(super) struct Feed {
     pub loading: bool,
+    pub menu: bool,
     pub error: Option<&'static str>,
     failed: Vec<String>,
     pages: usize,
@@ -13,8 +14,6 @@ pub(super) struct Feed {
     more: bool,
     last: Option<Instant>,
     checked: Option<Instant>,
-    total: usize,
-    done: usize,
     repos: HashSet<String>,
 }
 impl Feed {
@@ -33,7 +32,7 @@ impl Feed {
     }
 }
 enum Update {
-    Catalog(HashSet<String>, usize, bool, usize),
+    Catalog(HashSet<String>, usize, bool),
     Runs(String, Result<Vec<V>>),
     Error(&'static str),
 }
@@ -80,7 +79,7 @@ fn fetch(
         };
         let all = names.iter().cloned().collect();
         let pending: Vec<_> = names.into_iter().filter(|n| !known.contains(n)).collect();
-        let _ = tx.send_blocking(Update::Catalog(all, pages, more, pending.len()));
+        let _ = tx.send_blocking(Update::Catalog(all, pages, more));
         pending
     };
     let queue = std::sync::Mutex::new(repos.into_iter());
@@ -152,9 +151,8 @@ impl Board {
             return;
         }
         let login = text(&self.data.viewer, "login").to_owned();
+        self.feed.menu = false;
         self.feed.loading = true;
-        self.feed.done = 0;
-        self.feed.total = subset.as_ref().map_or(0, Vec::len);
         self.feed.checked = Some(Instant::now());
         if subset.is_none() {
             self.feed.last = Some(Instant::now());
@@ -188,8 +186,7 @@ impl Board {
                         let feed = &mut b.feed;
                         match update {
                             Update::Error(e) => feed.error = Some(e),
-                            Update::Catalog(names, pages, more, count) => {
-                                feed.total = count;
+                            Update::Catalog(names, pages, more) => {
                                 feed.pages = pages;
                                 feed.more = more;
                                 feed.failed.clear();
@@ -199,7 +196,6 @@ impl Board {
                                 feed.repos = names;
                             }
                             Update::Runs(name, reply) => {
-                                feed.done += 1;
                                 feed.failed.retain(|r| r != &name);
                                 match reply {
                                     Ok(items) => replace(&mut b.runs, &name, items),
@@ -233,37 +229,55 @@ impl Board {
             .gap(px(8.))
             .child(label("My workflow runs", FG, 15.).font_weight(FontWeight::SEMIBOLD));
         if feed.loading {
-            return head.child(motion::loading(label(
-                if feed.total == 0 {
-                    "Loading repositories...".to_owned()
-                } else {
-                    format!("Refreshing {}/{}", feed.done, feed.total)
-                },
-                MUTED,
-                13.,
-            )));
+            return head.child(motion::loading(label("Refreshing…", MUTED, 13.)));
         }
-        head = head
-            .child(label(
-                format!("{} repositories", feed.repos.len()),
-                MUTED,
-                13.,
-            ))
-            .child(div().flex_1());
-        if feed.more {
-            head = head.child(
-                button("Load more repositories")
-                    .id("more-repos")
-                    .on_click(cx.listener(|b, _, _, cx| b.fetch_runs(b.feed.pages + 1, None, cx))),
-            );
+        let trigger = ghost()
+            .id("workflow-options")
+            .w(px(BUTTON_HEIGHT))
+            .px_0()
+            .child("•••")
+            .when(feed.menu, |el| el.bg(rgb(ACTIVE)))
+            .on_click(cx.listener(|b, _, _, cx| {
+                if !b.just_closed("workflow-options") {
+                    b.feed.menu = !b.feed.menu;
+                    cx.notify()
+                }
+            }));
+        let mut field = div().flex_none().relative().child(trigger);
+        if feed.menu {
+            let menu = select_list("workflow-menu", 224.)
+                .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                    if b.feed.menu {
+                        b.feed.menu = false;
+                        b.note_closed("workflow-options".into());
+                        cx.notify()
+                    }
+                }))
+                .child(
+                    select_option("refresh-runs", false)
+                        .child(icon("refresh", MUTED))
+                        .child("Refresh")
+                        .on_click(cx.listener(|b, _, _, cx| {
+                            b.feed.menu = false;
+                            b.load_runs(cx)
+                        })),
+                )
+                .child(
+                    select_option("more-repos", false)
+                        .child(icon("folder", MUTED))
+                        .child("Load more repositories")
+                        .when(!feed.more, |el| el.opacity(0.45).cursor_default())
+                        .when(feed.more, |el| {
+                            el.on_click(cx.listener(|b, _, _, cx| {
+                                b.feed.menu = false;
+                                b.fetch_runs(b.feed.pages + 1, None, cx)
+                            }))
+                        }),
+                );
+            field = dropdown_right(field, menu);
         }
-        let mut view = col().gap(px(8.)).child(
-            head.child(
-                button("Refresh")
-                    .id("refresh-runs")
-                    .on_click(cx.listener(|b, _, _, cx| b.load_runs(cx))),
-            ),
-        );
+        head = head.child(div().flex_1()).child(field);
+        let mut view = col().gap(px(8.)).child(head);
         if let Some(e) = feed.error {
             view = view.child(retry_row("retry-feed", e, cx, |b, cx| {
                 b.fetch_runs(b.feed.requested, None, cx)

@@ -232,6 +232,10 @@ impl Board {
 }
 #[derive(Default)]
 pub(super) struct Menu {
+    pub open: bool,
+    over_bell: bool,
+    over_list: bool,
+    close_timer: Option<gpui::Task<()>>,
     pub items: V,
     remote: Vec<V>,
     local: Vec<V>,
@@ -369,14 +373,71 @@ impl Board {
         })
         .detach();
     }
-    pub(super) fn notifications_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn close_notifications(&mut self, cx: &mut Context<Self>) {
+        let menu = &mut self.notifications;
+        menu.open = false;
+        menu.over_bell = false;
+        menu.over_list = false;
+        menu.close_timer = None;
+        cx.notify();
+    }
+
+    pub(super) fn hover_notifications(&mut self, bell: bool, inside: bool, cx: &mut Context<Self>) {
+        let menu = &mut self.notifications;
+        if bell {
+            menu.over_bell = inside;
+        } else {
+            menu.over_list = inside;
+        }
+        menu.close_timer = None;
+        if bell && inside && !menu.open {
+            menu.open = true;
+            self.refresh_notifications(cx);
+            cx.notify();
+        } else if menu.open && !menu.over_bell && !menu.over_list {
+            // Allow the pointer to cross the gap between the bell and the list.
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(220));
+            menu.close_timer = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |b, cx| b.close_notifications(cx));
+            }));
+        }
+    }
+
+    pub(super) fn notification_popover(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let height = content_size(window).height - px(self.tabs.height());
+        let bottom = px(72.);
+        dialog_card()
+            .absolute()
+            .left(px(SIDEBAR_WIDTH))
+            .bottom(bottom)
+            .w(px(440.))
+            .max_h((height - bottom - px(12.)).min(px(520.)))
+            .p(px(12.))
+            .gap(px(8.))
+            .occlude()
+            .id("notification-popover")
+            .on_hover(
+                cx.listener(|b, inside: &bool, _, cx| b.hover_notifications(false, *inside, cx)),
+            )
+            .on_mouse_down_out(cx.listener(|b, _, _, cx| b.close_notifications(cx)))
+            .child(self.notification_content(cx))
+    }
+
+    fn notification_content(&self, cx: &mut Context<Self>) -> Div {
         let menu = &self.notifications;
         let items = nodes(&menu.items);
         let mut head = row()
             .flex_none()
             .gap(px(10.))
-            .child(heading("Notifications"))
-            .child(label(format!("{} unread", items.len()), MUTED, 13.))
+            .child(label("Notifications", FG, 15.).font_weight(FontWeight::SEMIBOLD))
+            .child(label(format!("{} unread", items.len()), MUTED, 12.))
             .child(div().flex_1());
         if !items.is_empty() {
             head = head.child(
@@ -393,37 +454,23 @@ impl Board {
                     }),
             );
         }
-        head = head.child(
-            ghost()
-                .id("refresh-notices")
-                .w(px(BUTTON_HEIGHT))
-                .px_0()
-                .justify_center()
-                .when(menu.loading, |el| {
-                    el.child(motion::spin(icon("refresh", MUTED)))
-                })
-                .when(!menu.loading, |el| el.child(icon("refresh", MUTED)))
-                .side_tip("refresh-notices", self, cx, || tooltip_label("Refresh", FG))
-                .on_click(cx.listener(|b, _, _, cx| b.refresh_notifications(cx))),
-        );
-        let page = col().gap(px(GROUP_GAP)).child(head);
+        let page = col().min_h_0().gap(px(8.)).child(head);
         if items.is_empty() && menu.error.is_none() {
-            let empty = self.empty_state(window, GROUP_GAP);
-            return page.child(if menu.items.is_null() || menu.loading {
-                empty.child(motion::loading(label(
-                    "Loading notifications...",
-                    MUTED,
-                    13.,
-                )))
-            } else {
-                empty
+            return page.child(
+                col()
+                    .items_center()
+                    .py(px(24.))
                     .gap(px(4.))
-                    .child(motion::check())
+                    .child(motion::check(self.accent.base))
                     .child(label("All caught up", FG, 14.).font_weight(FontWeight::SEMIBOLD))
-                    .child(label("New notifications show up here.", MUTED, 12.))
-            });
+                    .child(label("New notifications show up here.", MUTED, 12.)),
+            );
         }
-        let mut list = card().p(px(4.)).gap(px(3.));
+        let mut list = col()
+            .min_h_0()
+            .gap(px(3.))
+            .id("notification-list")
+            .overflow_y_scroll();
         if let Some(e) = menu.error {
             list = list.child(
                 retry_row("retry-notifications", e, cx, |b, cx| {
@@ -486,6 +533,7 @@ impl Board {
                         .child(info),
                 )
                 .on_click(cx.listener(move |b, _, _, cx| {
+                    b.close_notifications(cx);
                     b.open_target(&target, cx);
                     b.mark_notification(Some(thread.clone()), cx)
                 }));

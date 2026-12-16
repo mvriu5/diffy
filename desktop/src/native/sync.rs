@@ -146,6 +146,7 @@ impl Board {
                     Ok(None) => {
                         // Missing credentials are a normal first launch, not an error.
                         b.api = None;
+                        b.pending_pulls = Default::default();
                         b.tabs = Default::default();
                         b.chat = Default::default();
                         b.notes = Default::default();

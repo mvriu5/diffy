@@ -92,7 +92,9 @@ impl Board {
         };
         let id = t.id;
         let mut page = col()
-            .h_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
             .child(
                 row()
                     .gap(px(8.))
@@ -173,19 +175,25 @@ impl Board {
                 .child(label(format!("+{}", total("additions")), GREEN, 13.))
                 .child(label(format!("−{}", total("deletions")), RED, 13.)),
         );
-        let actions = self.git_controls(t, tree, cx);
+        let actions = col()
+            .id("git-actions-scroll")
+            .min_h_0()
+            .flex_none()
+            .overflow_y_scroll()
+            .when(self.tabs.rendering.is_none(), |el| {
+                el.child(self.git_controls(t, tree, cx).flex_none())
+            });
         let mut body = div().flex().flex_1().min_h_0().gap(px(18.));
         if let Some(file) = state.files.get(state.file) {
             let files = self.file_list(cx);
             if width < 790. {
-                body = body.flex_col().child(files.h(px(152.)).flex_none());
+                body = body
+                    .flex_col()
+                    .child(files.h(gpui::relative(0.30)).max_h(px(152.)).flex_none());
             } else {
                 body = body.child(files.w(px((width * 0.19).clamp(170., 300.))).flex_none());
             }
-            body = body.child(motion::file(
-                self.diff(file, cx).min_h(px(280.)),
-                state.file,
-            ));
+            body = body.child(motion::file(self.diff(file, cx), state.file));
         } else {
             body = body.child(
                 card()
@@ -207,17 +215,13 @@ impl Board {
             );
         }
         if width < 980. {
-            page.child(body.min_h(px(if width < 790. { 480. } else { 300. })))
-                .child(actions.mt(px(16.)))
+            page.child(body).when(self.tabs.rendering.is_none(), |el| {
+                el.child(actions.max_h(gpui::relative(0.3)).mt(px(10.)))
+            })
         } else {
-            page.child(
-                body.child(
-                    col()
-                        .w(px((width * 0.24).clamp(265., 355.)))
-                        .flex_none()
-                        .child(actions),
-                ),
-            )
+            page.child(body.when(self.tabs.rendering.is_none(), |el| {
+                el.child(actions.w(px((width * 0.24).clamp(265., 355.))).h_full())
+            }))
         }
     }
 
@@ -270,10 +274,14 @@ impl Board {
                         None => format!("Push {} to {}?", tree.branch, tree.project.name),
                     },
                 ),
-                Action::Pr => (
-                    "Create draft PR",
+                Action::Pr { draft } => (
+                    if draft {
+                        "Create draft PR"
+                    } else {
+                        "Create PR"
+                    },
                     format!(
-                        "Create “{}” from {} into {} on {}{}?",
+                        "Create “{}” from {} into {} on {}{} and assign it to you?",
                         t.message,
                         tree.branch,
                         tree.base,
@@ -307,7 +315,11 @@ impl Board {
                         .child(
                             button(title)
                                 .id("confirm-git")
-                                .when(action == Action::Remove, |el| el.bg(rgb(0x902d2a)))
+                                .when(action == Action::Remove, |el| {
+                                    el.bg(rgb(0x902d2a))
+                                        .text_color(rgb(0xffffff))
+                                        .hover(|s| s.bg(rgb(0xb13734)))
+                                })
                                 .when(action != Action::Remove, |el| primary(self.accent, el))
                                 .on_click(cx.listener(move |b, _, _, cx| {
                                     if b.conversation().live.confirm == Some(action) {
@@ -362,17 +374,26 @@ impl Board {
             ),
             (Action::Push, "push", "Push", !dirty),
             (
-                Action::Pr,
+                Action::Pr { draft: false },
                 "pr",
+                "Create PR",
+                !dirty && pushed && t.pr.is_empty() && !t.message.trim().is_empty(),
+            ),
+            (
+                Action::Pr { draft: true },
+                "draft-pr",
                 "Create draft PR",
                 !dirty && pushed && t.pr.is_empty() && !t.message.trim().is_empty(),
             ),
         ] {
-            if action == Action::Pr && !t.pr.is_empty() {
+            if matches!(action, Action::Pr { draft: true }) && (!pushed || !t.pr.is_empty()) {
+                continue;
+            }
+            if matches!(action, Action::Pr { .. }) && !t.pr.is_empty() {
                 let url = t.pr.clone();
                 panel = panel.child(
                     button("Open pull request")
-                        .id("open-draft")
+                        .id("open-pr")
                         .on_click(cx.listener(move |b, _, _, cx| b.open_target(&url, cx))),
                 );
                 continue;
@@ -380,7 +401,7 @@ impl Board {
             let highlight = match action {
                 Action::Commit => dirty,
                 Action::Push => !pushed,
-                Action::Pr => pushed,
+                Action::Pr { draft } => pushed && !draft,
                 _ => false,
             };
             panel = panel.child(

@@ -22,8 +22,10 @@ mod markdown;
 mod media;
 mod notes;
 mod notifications;
+mod palette;
 mod panels;
 mod pipeline;
+mod portable;
 mod preferences;
 mod profile;
 mod pushes;
@@ -35,109 +37,16 @@ use tips::SideTip;
 mod ui;
 use ui::*;
 mod actions;
+mod fields;
+mod review;
+mod sidebar;
 mod sync;
 mod workflows;
-fn radio(accent: settings::Accent, selected: bool) -> Div {
-    row()
-        .flex_none()
-        .size(px(13.))
-        .rounded_full()
-        .justify_center()
-        .border_1()
-        .border_color(rgb(if selected { accent.light } else { DIM }))
-        .bg(rgb(if selected { accent.dark } else { CONTROL_LINE }))
-        .when(selected, |el| el.child(dot(accent.light)))
-}
-/// Leading file icon as in the review file tree: green plus, yellow dot, red minus.
-fn file_mark(status: &str) -> Div {
-    let (mark, color) = match status {
-        "added" => ("+", GREEN),
-        "removed" => ("−", RED),
-        _ => ("•", GOLD),
-    };
-    row()
-        .size(px(13.))
-        .flex_none()
-        .justify_center()
-        .rounded(px(2.))
-        .border_1()
-        .border_color(rgb(color))
-        .child(label(mark, color, 11.).line_height(px(11.)))
-}
-fn bone(width: f32, height: f32) -> Div {
-    div()
-        .w(px(width))
-        .h(px(height))
-        .rounded(px(SMALL_RADIUS))
-        .bg(rgb(ACTIVE))
-}
-fn skeleton(actions: bool) -> Div {
-    let mut list = col().gap(px(GROUP_GAP)).child(
-        row()
-            .h(px(BUTTON_HEIGHT))
-            .gap(px(CONTROL_GAP))
-            .child(bone(if actions { 52. } else { 58. }, 12.))
-            .when(!actions, |el| {
-                el.child(bone(104., 12.)).child(bone(66., 12.))
-            }),
-    );
-    let mut at = 0;
-    for count in if actions { [3, 6, 4] } else { [4, 3, 2] } {
-        let mut group = card();
-        if !actions {
-            group = group.child(
-                row()
-                    .h(px(ROW_HEIGHT))
-                    .px(px(INSET))
-                    .bg(rgb(SURFACE))
-                    .gap(px(10.))
-                    .child(bone(12., 12.))
-                    .child(bone(142., 13.))
-                    .child(div().flex_1())
-                    .child(bone(78., 11.)),
-            )
-        }
-        for i in 0..count {
-            let width = [398., 308., 455., 354., 256., 422., 334.][at % 7];
-            at += 1;
-            group = group.child(
-                row()
-                    .h(px(if actions { 60. } else { ROW_HEIGHT }))
-                    .px(px(INSET))
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .gap(px(10.))
-                    .child(bone(16., 16.).rounded_full())
-                    .when(!actions, |el| el.child(bone(30., 12.)))
-                    .child(
-                        col()
-                            .gap(px(ICON_GAP))
-                            .child(bone(
-                                if actions {
-                                    [230., 342., 270.][i % 3]
-                                } else {
-                                    width
-                                },
-                                12.,
-                            ))
-                            .when(actions, |el| el.child(bone(170., 10.))),
-                    )
-                    .child(div().flex_1())
-                    .child(bone(86., 20.).rounded_full())
-                    .when(!actions, |el| el.child(bone(8., 8.).rounded_full()))
-                    .child(bone(12., 12.)),
-            )
-        }
-        list = list.child(group)
-    }
-    list
-}
-mod review;
 mod workspace;
 use data::*;
 use gpui::{
     App, Bounds, Div, FocusHandle, FontWeight, KeyDownEvent, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, img, prelude::*, px, rgb, size, svg,
+    WindowOptions, div, img, prelude::*, px, size, svg,
 };
 use motion::FOLD_MS;
 use serde_json::{Value as V, json};
@@ -167,7 +76,7 @@ impl Board {
         let offset = SIDEBAR_WIDTH + PAGE_LEFT - CONTENT_INSET - PAGE_RIGHT;
         col()
             .flex_none()
-            .h((window.viewport_size().height - px(2. * top)).max(px(112.)))
+            .h((content_size(window).height - px(2. * top)).max(px(112.)))
             .pr(px(offset))
             .items_center()
             .justify_center()
@@ -221,6 +130,10 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         }
         "shield" => {
             r#"<path d="M8 1.5l5.5 2v4Q13.5 12 8 14.5 2.5 12 2.5 7.5v-4zM5.5 7.5l2 2 3-3.5"/>"#
+        }
+        "swap-panes" => r#"<path d="M1.5 8h13M5.5 4l-4 4 4 4M10.5 4l4 4-4 4"/>"#,
+        "ungroup" => {
+            r#"<path d="M7 4.5l2-2a3.18 3.18 0 0 1 4.5 4.5l-2 2M9 11.5l-2 2A3.18 3.18 0 0 1 2.5 9l2-2M1.5 4.5h2M4.5 1.5v2M12.5 11.5h2M11.5 12.5v2"/>"#
         }
         "microphone" => {
             r#"<rect x="5.5" y="1" width="5" height="9" rx="2.5"/><path d="M3 7a5 5 0 0 0 10 0M8 12v3M5.5 15h5"/>"#
@@ -284,6 +197,7 @@ struct Nav {
 /// The app's text fields; each mirrors one string of the board's state.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Field {
+    Palette,
     Title,
     Body,
     Comment,
@@ -292,6 +206,7 @@ enum Field {
     Query,
     Blocker,
     IssueBlocker,
+    ReviewerSearch,
     Prompt,
     ChatSearch,
     ChatTitle,
@@ -300,7 +215,8 @@ enum Field {
     BaseBranch,
     RepoName,
 }
-const FIELDS: [(Field, &str, bool); 15] = [
+const FIELDS: [(Field, &str, bool); 17] = [
+    (Field::Palette, "Search work or type > for commands", false),
     (
         Field::Prompt,
         "Ask about your work...  @ to attach context",
@@ -323,11 +239,14 @@ const FIELDS: [(Field, &str, bool); 15] = [
     (Field::Note, "Write a comment …", true),
     (Field::Query, "PR link, org/repo#42 or title", false),
     (Field::Blocker, "Issue suchen, auch owner/repo#12", false),
+    (Field::ReviewerSearch, "Search GitHub username…", false),
     (Field::IssueBlocker, "Search issues in all repos …", false),
 ];
 
+type DashboardRows = Vec<(String, Arc<V>)>;
 #[derive(Default)]
 struct Board {
+    palette: palette::State,
     notes: notes::State,
     chat: chat::State,
     tabs: tabs::Tabs,
@@ -361,7 +280,7 @@ struct Board {
     rerequested: HashSet<String>,
     dismissed_pushes: HashSet<String>,
     /// Keyboard cursor in the todo list: the rows drawn (in order), where they were, and the chosen one.
-    rows: std::cell::RefCell<(Vec<(String, Arc<V>)>, Vec<(String, Arc<V>)>)>,
+    rows: std::cell::RefCell<(DashboardRows, DashboardRows)>,
     row_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
     cursor: Option<String>,
     center_until: Option<std::time::Instant>,
@@ -402,6 +321,7 @@ struct Board {
     collapsed: HashSet<String>,
     expanded: HashSet<String>,
     details: HashMap<String, details::Detail>,
+    item_menu: Option<String>,
     query: String,
     result_index: usize,
     search_active: bool,
@@ -430,11 +350,13 @@ fn linked_rows_share_one_editable_status_across_filters() {
     let pull = Arc::new(json!({"__typename":"PullRequest","id":"P",
         "closingIssuesReferences":{"nodes":[{"id":"I"}]},
         "projectItems":{"nodes":[{"status":{"name":"Ready"}}]}}));
-    let mut board = Board::default();
-    board.data = Arc::new(Overview {
-        assigned: vec![issue.clone(), pull.clone()],
+    let mut board = Board {
+        data: Arc::new(Overview {
+            assigned: vec![issue.clone(), pull.clone()],
+            ..Default::default()
+        }),
         ..Default::default()
-    });
+    };
     assert_eq!(board.status_sources()["I"], Some(&pull));
     assert_eq!(board.status_sources()["P"], None);
     board
@@ -605,13 +527,20 @@ impl Board {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let config = portable::load();
         let mut board = Self {
-            preferences: preferences::Preferences::load(),
-            accent: settings::Accent::load(),
+            accent: settings::Accent::named(&config.accent),
+            preferences: config.preferences.normalized(),
             signed_out: github::signed_out(),
             focus: Some(focus),
             ..Default::default()
         };
+        cx.observe_window_appearance(window, |board, _, cx| {
+            if board.preferences.theme == Theme::System {
+                cx.notify()
+            }
+        })
+        .detach();
         board.init_fields(cx);
         board.refresh(cx);
         board.init_usage(cx);
@@ -688,124 +617,6 @@ impl Board {
         }
         view
     }
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let mut rail = col()
-            .absolute()
-            .left_0()
-            .top_0()
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .flex_none()
-            .items_center()
-            .py(px(14.))
-            .gap(px(6.))
-            .bg(rgb(SURFACE));
-        let count = nodes(&self.notifications.items).len();
-        // Page IDs also index scroll state and keyboard navigation.
-        for (index, name, title) in [
-            (0, "home", "Home"),
-            (4, "chat", "Chat"),
-            (5, "notes", "Notes"),
-            (2, "actions", "Actions"),
-            (1, "review", "Review"),
-            (3, "notifications", "Notifications"),
-            (6, "settings", "Settings"),
-            (7, "profile", "Profile"),
-        ] {
-            if name == "notifications" {
-                rail = rail.child(div().flex_1());
-                for provider in ["codex", "claude"] {
-                    if self.connected(provider) {
-                        rail = rail.child(self.usage_circle(provider, cx));
-                    }
-                }
-            }
-            let active = self.tabs.current().is_none() && self.tab == index;
-            let control = row()
-                .id(("sidebar", index))
-                .group(name)
-                .relative()
-                .size(px(32.))
-                .flex_none()
-                .justify_center()
-                .cursor_pointer()
-                .rounded(px(BUTTON_RADIUS))
-                .when(active, |el| el.bg(rgb(self.accent.dark)))
-                .when(!active, |el| el.hover(|s| s.bg(rgb(ACTIVE))))
-                .when(name == "profile", |el| {
-                    el.child(self.avatar(&self.data.viewer).size(px(21.)))
-                })
-                .when(name != "profile", |el| {
-                    let image = sidebar_icon(name, if active { self.accent.light } else { MUTED })
-                        .when(!active, |icon| {
-                            icon.group_hover(name, |s| s.text_color(rgb(FG)))
-                        });
-                    if name == "notifications"
-                        && self
-                            .bell_time
-                            .is_some_and(|time| time.elapsed().as_millis() < 520)
-                    {
-                        el.child(motion::bell(image, self.notification_request))
-                    } else {
-                        el.child(image)
-                    }
-                })
-                .when(name == "chat" && self.chat.has_running_agent(), |el| {
-                    el.child(
-                        dot(0x54a7ff)
-                            .absolute()
-                            .top(px(1.))
-                            .right(px(1.))
-                            .size(px(6.)),
-                    )
-                })
-                .when(name == "notifications" && count > 0, |el| {
-                    el.child(
-                        label(
-                            if count >= 50 {
-                                "50+".into()
-                            } else {
-                                count.to_string()
-                            },
-                            0xffffff,
-                            9.5,
-                        )
-                        .absolute()
-                        .top(px(-5.))
-                        .right(px(-6.))
-                        .text_center()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .min_w(px(18.))
-                        .line_height(px(15.))
-                        .px(px(3.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(rgb(BG))
-                        .bg(rgb(0x4493f8)),
-                    )
-                })
-                .side_tip(name, self, cx, || tooltip_label(title, FG))
-                .on_click(cx.listener(move |b, _, _, cx| {
-                    b.hover_tip(name, false, cx);
-                    if index < 6 {
-                        b.tabs.visit(None);
-                        b.tab = index;
-                        b.panel.clear();
-                        if index == 3 {
-                            b.refresh_notifications(cx)
-                        } else if index == 2 {
-                            b.load_runs(cx)
-                        }
-                        cx.notify()
-                    } else {
-                        b.action(name, cx)
-                    }
-                }));
-            rail = rail.child(control);
-        }
-        rail
-    }
-
     fn review_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
         if let Some(item) = self.tabs.review_item() {
             return self.workspace(item, width, cx);
@@ -839,7 +650,7 @@ impl Board {
                     .when(self.search_active, |el| {
                         el.shadow(vec![gpui::BoxShadow {
                             inset: false,
-                            color: gpui::rgba((self.accent.base << 8) | 0x35).into(),
+                            color: tinted(self.accent.base, 0x35).into(),
                             offset: Default::default(),
                             blur_radius: px(0.),
                             spread_radius: px(3.),
@@ -939,7 +750,10 @@ impl Board {
         area
     }
     fn matches(&self) -> impl ExactSizeIterator<Item = &V> {
-        let query = self.query.trim().to_lowercase();
+        self.review_matches(&self.query)
+    }
+    fn review_matches(&self, query: &str) -> std::vec::IntoIter<&V> {
+        let query = query.trim().to_lowercase();
         let mut results: Vec<_> = self
             .data
             .reviews
@@ -1072,6 +886,9 @@ impl Board {
         }
     }
     fn overlay(&self, viewport: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Div {
+        if self.panel == "palette" {
+            return self.palette_panel(viewport, cx);
+        }
         if self.panel == "insight" {
             return self.insight_drawer(cx);
         }
@@ -1101,78 +918,6 @@ impl Board {
         }
 
         self.settings_drawer(cx)
-    }
-    fn init_fields(&mut self, cx: &mut Context<Self>) {
-        for (field, placeholder, multiline) in FIELDS {
-            let entity = cx.new(|cx| {
-                let mut t = textfield::TextField::new(placeholder, multiline, cx);
-                t.plain = matches!(field, Field::Query | Field::Prompt);
-                t.max_height = matches!(field, Field::Body | Field::Prompt | Field::CommitMessage)
-                    .then_some(px(200.));
-                t.min_height = match field {
-                    Field::Body | Field::Comment | Field::CommitMessage => 120.,
-                    Field::Summary => 96.,
-                    Field::Prompt => chat::PROMPT_HEIGHT,
-                    _ => 72.,
-                };
-                t
-            });
-            cx.observe(&entity, move |b, e, cx| {
-                let text = e.read(cx).text().to_owned();
-                if *b.slot(field) != text {
-                    *b.slot(field) = text;
-                    b.field_changed(field, cx);
-                    cx.notify()
-                }
-            })
-            .detach();
-            self.fields.insert(field, entity);
-        }
-    }
-    fn slot(&mut self, field: Field) -> &mut String {
-        match field {
-            Field::Prompt => &mut self.chat_mut().prompt,
-            Field::ChatTitle => &mut self.chat.rename,
-            Field::ChatSearch => &mut self.chat_mut().search,
-            Field::CommitMessage => &mut self.chat_mut().commit_message,
-            Field::GitMessage => &mut self.chat_mut().message,
-            Field::BaseBranch => &mut self.chat_mut().base,
-            Field::RepoName => &mut self.chat.repo_name,
-            Field::Title => &mut self.form.title,
-            Field::Body => &mut self.form.body,
-            Field::Comment => &mut self.comment.body,
-            Field::Summary => &mut self.tabs.review_mut().summary,
-            Field::Note => &mut self.tabs.review_mut().note,
-            Field::Query => &mut self.query,
-            Field::Blocker => match self.edits.open.as_mut() {
-                Some(e) => &mut e.query,
-                None => &mut self.scratch,
-            },
-            Field::IssueBlocker => &mut self.form.blocked_query,
-        }
-    }
-    fn field_changed(&mut self, field: Field, cx: &mut Context<Self>) {
-        match field {
-            Field::CommitMessage => self.chat_mut().edit_commit_message(),
-            Field::Prompt if self.chat_mut().prompt.ends_with('@') => {
-                self.chat_mut().prompt.pop();
-                self.chat_mut().search.clear();
-                self.chat_mut().menu = "context";
-                self.autofocus = Some(Field::ChatSearch);
-            }
-            Field::Query => {
-                self.search_active = true;
-                self.result_index = 0
-            }
-            Field::Blocker => {
-                if let Some(e) = self.edits.open.as_mut() {
-                    e.loaded = None;
-                    self.load_editor(cx)
-                }
-            }
-            Field::IssueBlocker => self.search_blockers(cx),
-            _ => {}
-        }
     }
     /// Registers an option of the open menu; true when the arrow keys highlight it.
     fn nav_pick(&self, act: Act) -> bool {
@@ -1368,12 +1113,41 @@ impl Board {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.menu_position.take().is_some() {
+            cx.notify();
+            if e.keystroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if (self.item_menu.is_some() || self.feed.menu)
+            && matches!(
+                e.keystroke.key.as_str(),
+                "escape" | "tab" | "w" | "k" | "left" | "right"
+            )
+        {
+            self.item_menu = None;
+            self.feed.menu = false;
+            cx.notify();
+            if e.keystroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.notifications.open && e.keystroke.key == "escape" {
+            self.close_notifications(cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.media.viewer.is_some() {
             self.image_key(&e.keystroke.key, cx);
             cx.stop_propagation();
             return;
         }
         if self.panel.is_empty() && self.note_key(e, window, cx) {
+            return;
+        }
+        if self.palette_key(&e.keystroke, cx) {
             return;
         }
         let typing = self.field_focused(window, cx);
@@ -1451,6 +1225,7 @@ impl Board {
                     | Field::CommitMessage
                     | Field::GitMessage
                     | Field::BaseBranch
+                    | Field::ReviewerSearch
                     | Field::RepoName
             )
         ) && self.nav_key(&e.keystroke.key, cx)
@@ -1666,85 +1441,90 @@ fn toggle(set: &mut HashSet<String>, key: &str) {
         set.insert(key.to_owned());
     }
 }
+const TAB_BAR_HEIGHT: f32 = 42.;
+const TITLEBAR_HEIGHT: f32 = if cfg!(windows) { TAB_BAR_HEIGHT } else { 0. };
+#[cfg(windows)]
+const WINDOW_BUTTON_WIDTH: f32 = 46.;
+
+fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
+    let mut viewport = window.viewport_size();
+    viewport.height -= px(TITLEBAR_HEIGHT);
+    viewport
+}
+
+#[cfg(windows)]
+fn titlebar(window: &Window, tabs: Option<Div>) -> Div {
+    use gpui::WindowControlArea::{Close, Drag, Max, Min};
+
+    // GPUI maps these regions to native Windows hit tests, including Snap Layouts.
+    let maximize = if window.is_maximized() {
+        "\u{e923}"
+    } else {
+        "\u{e922}"
+    };
+    row()
+        .flex_none()
+        .h(px(TITLEBAR_HEIGHT))
+        .bg(rgb(SURFACE))
+        .child(
+            row()
+                .w(px(SIDEBAR_WIDTH))
+                .flex_none()
+                .h_full()
+                .pt(px(CONTENT_INSET))
+                .justify_center()
+                .window_control_area(Drag)
+                .child(login::app_icon(20.)),
+        )
+        .children(tabs)
+        .child(div().flex_1().h_full().window_control_area(Drag))
+        .children(
+            [
+                ("minimize", Min, "\u{e921}", CONTROL_LINE),
+                ("maximize", Max, maximize, CONTROL_LINE),
+                ("close", Close, "\u{e8bb}", 0xc42b1c),
+            ]
+            .map(|(id, area, glyph, hover)| {
+                row()
+                    .id(id)
+                    .w(px(WINDOW_BUTTON_WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .justify_center()
+                    .font_family("Segoe MDL2 Assets")
+                    .text_size(px(10.))
+                    .text_color(rgb(FG))
+                    .hover(move |el| el.bg(rgb(hover)))
+                    .window_control_area(area)
+                    .child(glyph)
+            }),
+        )
+}
+
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = 2. * (CONTENT_INSET + CONTENT_BORDER);
-        let content_width = f32::from(window.viewport_size().width)
-            - SIDEBAR_WIDTH
-            - CONTENT_INSET
-            - 2. * CONTENT_BORDER;
-        self.compact = content_width < 800.;
-        let root = col()
-            .relative()
-            .track_focus(self.focus.as_ref().unwrap())
-            .on_key_down(cx.listener(Self::key))
-            // A click anywhere drops a text selection; selectable text sets a new one.
-            .capture_any_mouse_down(cx.listener(|b, _, _, cx| {
-                if b.text_sel.take().is_some() {
-                    cx.notify()
-                }
-            }))
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(|b, _, _, _| {
-                    if let Some(s) = b.text_sel.as_mut() {
-                        s.dragging = false
-                    }
-                    if b.text_sel.as_ref().is_some_and(|s| s.anchor == s.head) {
-                        b.text_sel = None
-                    }
-                }),
-            )
-            // A click outside every text field takes the focus away from them.
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|b, _, window, cx| {
-                    if let Some(f) = &b.focus
-                        && b.autofocus.is_none()
-                    {
-                        f.focus(window, cx)
-                    }
-                }),
-            )
-            .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(FG))
-            .font_family("Geist")
-            .text_size(px(14.))
-            .line_height(px(20.));
-        if self.api.is_none() {
-            return root
-                .child(ambient::scene(false, self.accent))
-                .child(self.login_screen(window, cx));
-        }
-        self.sync_tabs(cx);
-        self.sync_worktree(cx);
-        self.media.next_frame();
-        self.sync_fields(window, cx);
-        self.sync_note(window, cx);
-        {
-            let menu = self.open_menu();
-            let nav = self.nav.get_mut();
-            nav.drawn = std::mem::take(&mut nav.picks);
-            if nav.menu != menu {
-                nav.menu = menu;
-                nav.index = None;
-                nav.drawn.clear()
-            }
-        }
-        {
-            let rows = self.rows.get_mut();
-            rows.1 = std::mem::take(&mut rows.0);
-        }
-        if self.tabs.current().is_none() {
-            self.follow_cursor(window);
-        }
-        if window.is_window_active()
-            && let Some(id) = self.tabs.chat_id()
-        {
-            self.read_chat(id, cx);
-        }
-        let closing = self.closing_layer(window, cx);
+        set_white(self.preferences.theme.is_white(window.appearance()));
+        let content = self.render_content(window, cx);
+        #[cfg(windows)]
+        let content = {
+            let tabs = if self.api.is_some() {
+                self.tab_strip(window, cx)
+            } else {
+                None
+            };
+            col()
+                .size_full()
+                .child(self.tab_header(titlebar(window, tabs), cx))
+                .child(content)
+        };
+        content
+    }
+}
+
+impl Board {
+    fn page_content(&self, content_width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let secondary = self.tabs.rendering.is_some();
+        let split = self.tabs.split().is_some();
         let detail = self.tabs.current();
         let page_id = detail.map_or(self.tab, |t| t.id + 6);
         let (scroll, fade) = detail.map_or(
@@ -1758,9 +1538,7 @@ impl Render for Board {
         let chat_open = self.tabs.chat_id().is_some() || (detail.is_none() && self.tab == 4);
         let mut main = col()
             .w_full()
-            .when(wide, |el| {
-                el.h(window.viewport_size().height + px(132. - frame - self.tabs.height()))
-            })
+            .when(wide, |el| el.h_full().min_h_0().overflow_hidden())
             .max_w(px(if wide {
                 1752.
             } else if detail.is_some() {
@@ -1769,7 +1547,7 @@ impl Render for Board {
                 912.
             }))
             .mx_auto()
-            .py(px(PAGE_TOP))
+            .py(px(if wide { 12. } else { PAGE_TOP }))
             .gap(px(GROUP_GAP));
         if let Some(e) = self.polling.error {
             main = main.child(retry_row("sync-retry", e, cx, |b, cx| b.manual_refresh(cx)));
@@ -1815,12 +1593,11 @@ impl Render for Board {
             main = main.child(motion::reveal(match self.tab {
                 1 => self.review_page(content_width, cx),
                 2 => self.actions(cx),
-                3 => self.notifications_page(window, cx),
                 5 => self.notes_page(window, cx),
                 _ => self.home(cx),
             }))
         }
-        let content = col()
+        col()
             .relative()
             .flex_1()
             .min_w_0()
@@ -1850,46 +1627,172 @@ impl Render for Board {
             .child(
                 div()
                     .id(("page", page_id))
-                    .track_scroll(scroll)
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .pl(px(PAGE_LEFT))
-                    .pr(px(if wide { 34. } else { PAGE_RIGHT }))
+                    .when(wide, |el| el.overflow_hidden())
+                    .when(!wide, |el| el.track_scroll(scroll).overflow_y_scroll())
+                    .pl(px(if split { 14. } else { PAGE_LEFT }))
+                    .pr(px(if split {
+                        18.
+                    } else if wide {
+                        34.
+                    } else {
+                        PAGE_RIGHT
+                    }))
                     .child(motion::page(main, page_id)),
             )
-            .when(chat_open, |el| {
+            .when(chat_open && !secondary, |el| {
                 el.child(self.chat_footer(
-                    f32::from(window.viewport_size().height) - self.tabs.height(),
+                    f32::from(content_size(window).height) - self.tabs.height(),
                     window,
                     cx,
                 ))
             })
-            .when(detail.is_some() || self.tab != 1 || wide, |el| {
+            .when(!wide && (detail.is_some() || self.tab != 1), |el| {
                 el.child(workspace::page_scroll_track(scroll, fade, cx))
             })
             .when_some(self.tabs.note_id(), |el, id| {
                 el.child(self.note_options_button(id, cx))
             })
-            .children(self.note_actions(cx));
-        root.children(self.tab_strip(f32::from(window.viewport_size().width), cx))
-            .child(
-                row()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .bg(rgb(SURFACE))
-                    .p(px(CONTENT_INSET))
-                    .pl(px(SIDEBAR_WIDTH))
-                    .child(content)
-                    .child(self.sidebar(cx)),
+            .when(!secondary, |el| el.children(self.note_actions(cx)))
+    }
+    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let content_width = f32::from(window.viewport_size().width)
+            - SIDEBAR_WIDTH
+            - CONTENT_INSET
+            - 2. * CONTENT_BORDER;
+        self.compact = if self.tabs.split().is_some() {
+            content_width < 1608.
+        } else {
+            content_width < 800.
+        };
+        let root = col()
+            .relative()
+            .track_focus(self.focus.as_ref().unwrap())
+            .on_key_down(cx.listener(Self::key))
+            // A click anywhere drops a text selection; selectable text sets a new one.
+            .capture_any_mouse_down(cx.listener(|b, _, _, cx| {
+                if b.text_sel.take().is_some() {
+                    cx.notify()
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|b, _, _, _| {
+                    if let Some(s) = b.text_sel.as_mut() {
+                        s.dragging = false
+                    }
+                    if b.text_sel.as_ref().is_some_and(|s| s.anchor == s.head) {
+                        b.text_sel = None
+                    }
+                }),
             )
-            .when(!self.panel.is_empty(), |el| {
-                el.child(self.overlay_layer(window, cx))
-            })
-            .children(closing)
-            .children(self.lightbox(window.viewport_size(), cx))
+            // A click outside every text field takes the focus away from them.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|b, _, window, cx| {
+                    if let Some(f) = &b.focus
+                        && b.autofocus.is_none()
+                    {
+                        f.focus(window, cx)
+                    }
+                }),
+            )
+            .w_full()
+            .h(content_size(window).height)
+            .bg(rgb(BG))
+            .text_color(rgb(FG))
+            .font_family("Geist")
+            .text_size(px(14.))
+            .line_height(px(20.));
+        if self.api.is_none() {
+            return root
+                .child(ambient::scene(false, self.accent))
+                .child(self.login_screen(window, cx));
+        }
+        self.sync_tabs(cx);
+        #[cfg(windows)]
+        self.sync_dictation();
+        self.sync_worktree(cx);
+        self.media.next_frame();
+        self.sync_fields(window, cx);
+        self.sync_note(window, cx);
+        {
+            let menu = self.open_menu();
+            let nav = self.nav.get_mut();
+            nav.drawn = std::mem::take(&mut nav.picks);
+            if nav.menu != menu {
+                nav.menu = menu;
+                nav.index = None;
+                nav.drawn.clear()
+            }
+        }
+        {
+            let rows = self.rows.get_mut();
+            rows.1 = std::mem::take(&mut rows.0);
+        }
+        if self.tabs.current().is_none() {
+            self.follow_cursor(window);
+        }
+        if window.is_window_active()
+            && let Some(id) = self.tabs.chat_id()
+        {
+            self.read_chat(id, cx);
+        }
+        let closing = self.closing_layer(window, cx);
+        let content = if let Some(pair) = self.tabs.split() {
+            let width = (content_width - 8.) / 2.;
+            let mut panes = row().flex_1().min_h_0().gap(px(8.));
+            for id in pair {
+                let secondary = self.tabs.current().is_some_and(|p| p.id != id);
+                if secondary {
+                    self.tabs.rendering = Some(id);
+                    self.sync_note(window, cx);
+                }
+                let pane = self.page_content(width, window, cx);
+                self.tabs.rendering = None;
+                panes = panes.child(
+                    col()
+                        .id(("pane", id))
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .capture_any_mouse_down(cx.listener(move |b, _, _, cx| {
+                            if b.tabs.current().is_some_and(|p| p.id != id) {
+                                b.tabs.visit(Some(id));
+                                cx.notify()
+                            }
+                        }))
+                        .child(pane),
+                );
+            }
+            panes.min_w_0().h_full()
+        } else {
+            self.page_content(content_width, window, cx)
+        };
+        #[cfg(not(windows))]
+        let root = root.children(self.tab_strip(window, cx));
+        root.child(
+            row()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .bg(rgb(SURFACE))
+                .p(px(CONTENT_INSET))
+                .pl(px(SIDEBAR_WIDTH))
+                .child(content)
+                .child(self.sidebar(cx))
+                .when(self.notifications.open && self.panel.is_empty(), |row| {
+                    row.child(self.notification_popover(window, cx))
+                }),
+        )
+        .when(!self.panel.is_empty(), |el| {
+            el.child(self.overlay_layer(window, cx))
+        })
+        .children(closing)
+        .children(self.lightbox(content_size(window), cx))
     }
 }
 impl Board {
@@ -1956,15 +1859,18 @@ impl Board {
     }
     fn overlay_layer(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if matches!(self.panel.as_str(), "profile" | "finish") {
-            self.overlay(window.viewport_size(), cx).into_any_element()
+            self.overlay(content_size(window), cx).into_any_element()
         } else {
-            motion::backdrop(self.overlay(window.viewport_size(), cx)).into_any_element()
+            motion::backdrop(self.overlay(content_size(window), cx)).into_any_element()
         }
     }
     /// A panel that just closed fades and slides out instead of vanishing.
     fn closing_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         if self.panel != self.last_panel {
-            self.leaving = if self.panel.is_empty() && !self.last_panel.is_empty() {
+            self.leaving = if self.panel.is_empty()
+                && !self.last_panel.is_empty()
+                && self.last_panel != "palette"
+            {
                 Some((self.last_panel.clone(), std::time::Instant::now()))
             } else {
                 None
@@ -2022,6 +1928,7 @@ fn main() {
                 window_min_size: Some(size(px(540.), px(360.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Gitboard".into()),
+                    appears_transparent: cfg!(windows),
                     ..Default::default()
                 }),
                 ..Default::default()

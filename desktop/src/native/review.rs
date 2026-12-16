@@ -268,6 +268,7 @@ impl Board {
                                         .size(px(19.))
                                         .rounded(px(SMALL_RADIUS))
                                         .bg(rgb(board.accent.base))
+                                        .text_color(rgb(board.accent.foreground()))
                                         .justify_center()
                                         .invisible()
                                         .group_hover("diff-row", |s| s.visible())
@@ -362,7 +363,7 @@ impl Board {
 
     pub(super) fn comments_panel(
         &self,
-        width: f32,
+        width: Option<f32>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let state = self.tabs.review();
@@ -373,12 +374,18 @@ impl Board {
             .unwrap_or("");
         let mut panel = col()
             .id("comments")
+            .min_h_0()
             .overflow_y_scroll()
             .flex_none()
-            .w(px(width))
+            .when_some(width, |el, w| el.w(px(w)).h_full())
+            .when(width.is_none(), |el| {
+                el.w_full().max_h(gpui::relative(0.28))
+            })
             .gap(px(GROUP_GAP))
             .child(label("Comments", FG, 13.).font_weight(FontWeight::SEMIBOLD));
-        if let Some((a, b)) = state.selected {
+        if let Some((a, b)) = state.selected
+            && self.tabs.rendering.is_none()
+        {
             let range = if a == b {
                 format!("Line {}", a.number)
             } else {
@@ -596,16 +603,9 @@ impl Board {
                     }),
                 ),
         );
-        let top = (231.
-            + self.tabs.height()
-            + f32::from(
-                self.tabs
-                    .current()
-                    .map(|p| p.scroll.offset().y)
-                    .unwrap_or_default(),
-            ))
-        .min(f32::from(viewport.height) - 390.)
-        .max(12.);
+        let top = (211. + self.tabs.height())
+            .min(f32::from(viewport.height) - 390.)
+            .max(12.);
         let right = ((f32::from(viewport.width) - 1810.).max(0.) / 2.) + 34.;
         let popup = col()
             .id("finish-popup")
@@ -779,4 +779,26 @@ fn virtual_rows_keep_line_numbers_across_hunks_and_reuse_the_index() {
     assert_eq!(p.rows[6].1.unwrap().number, 4);
     assert!(Arc::ptr_eq(&p, &cache.get(text)));
     assert!(cache.get("").rows.is_empty());
+}
+
+#[test]
+#[ignore = "local performance measurement"]
+fn measure_diff() {
+    let cache = PatchCache::default();
+    let source = format!(
+        "@@ -0,0 +1,50000 @@\n{}",
+        "+const sample = 42;\n".repeat(50000)
+    );
+    let start = std::time::Instant::now();
+    let patch = cache.get(&source);
+    let cold = start.elapsed();
+    assert!(patch.rows.len() >= 50000);
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        assert!(Arc::ptr_eq(&patch, &cache.get(&source)));
+    }
+    println!(
+        "50000 lines: parse {cold:?}, 100 cache hits {:?}",
+        start.elapsed()
+    );
 }

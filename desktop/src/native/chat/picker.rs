@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Catalog {
     pub items: Vec<Arc<V>>,
+    pub repositories: Vec<String>,
     pub loading: bool,
     pub failed: bool,
     updated: Option<Instant>,
@@ -32,34 +33,64 @@ pub(super) fn group(url: &str) -> &'static str {
     "attached"
 }
 fn query(scope: &str) -> V {
-    let fields = "pullRequests(first:COUNT, states:[OPEN], orderBy:{field:UPDATED_AT,direction:DESC}){nodes{__typename title url}} issues(first:COUNT, states:[OPEN], orderBy:{field:UPDATED_AT,direction:DESC}){nodes{__typename title url}}";
+    let fields = "nameWithOwner pullRequests(first:COUNT, states:[OPEN], orderBy:{field:UPDATED_AT,direction:DESC}){nodes{__typename title url}} issues(first:COUNT, states:[OPEN], orderBy:{field:UPDATED_AT,direction:DESC}){nodes{__typename title url}}";
     if let Some((owner, name)) = scope.split_once('/') {
         json!({"query":"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){FIELDS}}".replace("FIELDS",&fields.replace("COUNT","100")),"variables":{"owner":owner,"name":name}})
     } else {
         json!({"query":"query{viewer{repositories(first:30,ownerAffiliations:[OWNER,COLLABORATOR,ORGANIZATION_MEMBER],orderBy:{field:PUSHED_AT,direction:DESC}){nodes{FIELDS}}}}".replace("FIELDS",&fields.replace("COUNT","10"))})
     }
 }
-fn parse(reply: &V) -> Result<Vec<Arc<V>>> {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    name_with_owner: String,
+    issues: Connection,
+    pull_requests: Connection,
+}
+#[derive(serde::Deserialize)]
+struct Connection {
+    nodes: Vec<Option<CatalogItem>>,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+struct CatalogItem {
+    #[serde(rename = "__typename")]
+    kind: String,
+    title: String,
+    url: String,
+}
+struct SearchResults {
+    items: Vec<Arc<V>>,
+    repositories: Vec<String>,
+}
+fn parse(reply: &V) -> Result<SearchResults> {
+    use serde::Deserialize;
     let data = &reply["data"];
+    let error = "Could not load repositories.";
     let repos = if data["repository"].is_object() {
         std::slice::from_ref(&data["repository"])
     } else {
         data["viewer"]["repositories"]["nodes"]
             .as_array()
-            .ok_or("Could not load repositories.")?
+            .ok_or(error)?
             .as_slice()
     };
-    Ok(repos
-        .iter()
-        .flat_map(|repo| {
-            ["pullRequests", "issues"]
+    let mut results = SearchResults {
+        items: Vec::new(),
+        repositories: Vec::new(),
+    };
+    for node in repos.iter().filter(|n| !n.is_null()) {
+        let repo = Repository::deserialize(node).map_err(|_| error)?;
+        results.repositories.push(repo.name_with_owner);
+        results.items.extend(
+            repo.pull_requests
+                .nodes
                 .into_iter()
-                .flat_map(move |key| nodes(&repo[key]["nodes"]))
-        })
-        .filter(|v| v["url"].is_string())
-        .cloned()
-        .map(Arc::new)
-        .collect())
+                .chain(repo.issues.nodes)
+                .flatten()
+                .map(|item| Arc::new(json!(item))),
+        );
+    }
+    Ok(results)
 }
 impl Board {
     pub(super) fn load_picker(&mut self, cx: &mut Context<Self>) {
@@ -109,11 +140,15 @@ impl Board {
                 };
                 cache.loading = false;
                 match result {
-                    Ok(items) => {
-                        cache.items = items;
+                    Ok(results) => {
+                        cache.items = results.items;
+                        cache.repositories = results.repositories;
                         cache.updated = Some(Instant::now());
                     }
                     Err(_) => cache.failed = true,
+                }
+                if scope.is_empty() && b.panel == "palette" {
+                    b.index_palette();
                 }
                 cx.notify()
             });
@@ -122,13 +157,23 @@ impl Board {
     }
 }
 #[test]
+fn catalog_keeps_empty_repos_and_rejects_malformed_data() {
+    let reply = json!({"data":{"repository":{"nameWithOwner":"team/empty","issues":{"nodes":[]},"pullRequests":{"nodes":[]}}}});
+    let parsed = parse(&reply).unwrap();
+    assert_eq!(parsed.repositories, ["team/empty"]);
+    assert!(parsed.items.is_empty());
+    assert!(parse(&json!({"data":{"repository":{}}})).is_err());
+}
+#[test]
 fn includes_unassigned_items_and_separates_sources() {
-    let repo = json!({"issues":{"nodes":[{"url":"https://github.com/a/b/issues/1"}]},"pullRequests":{"nodes":[{"url":"https://github.com/a/b/pull/2"}]}});
+    let repo = json!({"nameWithOwner":"a/b","issues":{"nodes":[{"__typename":"Issue","title":"One","url":"https://github.com/a/b/issues/1"}]},"pullRequests":{"nodes":[{"__typename":"PullRequest","title":"Two","url":"https://github.com/a/b/pull/2"}]}});
     for reply in [
         json!({"data":{"repository":repo}}),
         json!({"data":{"viewer":{"repositories":{"nodes":[repo]}}}}),
     ] {
-        let rows = parse(&reply).unwrap();
+        let results = parse(&reply).unwrap();
+        assert_eq!(results.repositories, ["a/b"]);
+        let rows = results.items;
         assert_eq!(rows.len(), 2);
         assert_eq!(group(text(&rows[0], "url")), "chat-pr");
         assert_eq!(group(text(&rows[1], "url")), "chat-issue");

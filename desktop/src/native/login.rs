@@ -12,7 +12,7 @@ fn logo() -> Arc<gpui::Image> {
     .clone()
 }
 
-fn app_icon(size: f32) -> Div {
+pub(super) fn app_icon(size: f32) -> Div {
     // Match the rounded corners of the 310 px asset at both display sizes.
     let radius = px(size * 73. / 310.);
     div()
@@ -39,7 +39,7 @@ fn app_icon(size: f32) -> Div {
 
 impl Board {
     pub(super) fn login_screen(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let small = window.viewport_size().height < px(480.);
+        let small = content_size(window).height < px(480.);
         let mut content = col()
             .flex_none()
             .items_center()

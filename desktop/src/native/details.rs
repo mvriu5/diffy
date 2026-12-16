@@ -17,7 +17,6 @@ pub(super) struct Detail {
     previews: std::cell::RefCell<HashMap<usize, review::PatchCache>>,
     generation: usize,
     rerunning: bool,
-    more: bool,
     message: Option<&'static str>,
 }
 
@@ -130,7 +129,7 @@ fn conversation(api: &api::Backend, item: &V) -> Result<(V, Vec<V>)> {
     sort_history(&mut history);
     Ok((extra, history))
 }
-fn checks(item: &V) -> &V {
+pub(super) fn checks(item: &V) -> &V {
     &item["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
 }
 fn runs(item: &V) -> &[V] {
@@ -586,16 +585,14 @@ impl Board {
                 .open_row
                 .as_ref()
                 .is_some_and(|key| key.splitn(3, '-').nth(2) == Some(id.as_str()))
-            {
-                if d.version != text(item, "updatedAt")
+                && (d.version != text(item, "updatedAt")
                     || d.state != text(checks(item), "state")
                     || d.sha != text(item, "headRefOid")
                     || matches!(d.state.as_str(), "PENDING" | "EXPECTED")
                     || d.tab == 3
-                    || d.extra.is_none()
-                {
-                    active = Some(item.clone());
-                }
+                    || d.extra.is_none())
+            {
+                active = Some(item.clone());
             }
             if d.sha != text(item, "headRefOid") {
                 d.extra = None;
@@ -799,10 +796,11 @@ impl Board {
         } else {
             let url = text(item, "url").to_owned();
             let issue_title = text(item, "title").to_owned();
-            actions =
-                actions.child(button("Build").id("build-issue").on_click(
+            if !self.data.has_pull(item) {
+                actions = actions.child(button("Build").id("build-issue").on_click(
                     cx.listener(move |b, _, _, cx| b.build_issue(&url, &issue_title, cx)),
                 ));
+            }
             actions = actions.child(button("Create pull request").id("create-pr").on_click(
                 cx.listener(move |b, _, _, cx| {
                     b.options_open = false;
@@ -810,52 +808,11 @@ impl Board {
                 }),
             ));
         }
-        if !review && (item["state"].is_null() || item["state"] == "OPEN") {
-            actions = self.item_buttons(actions, item, cx)
-        }
-        if item["state"].is_null() || item["state"] == "OPEN" {
+        if (item["state"].is_null() || item["state"] == "OPEN") && !self.pending_pulls.hidden(id) {
             if pr(item) {
-                let key = id.to_owned();
-                let url = text(item, "url").to_owned();
-                let mut menu = row()
-                    .gap(px(4.))
-                    .flex_wrap()
-                    .id("pr-more")
-                    .on_mouse_down_out(cx.listener({
-                        let key = key.clone();
-                        move |b, _, _, cx| {
-                            if let Some(d) = b.details.get_mut(&key)
-                                && d.more
-                            {
-                                d.more = false;
-                                cx.notify();
-                            }
-                        }
-                    }))
-                    .child(
-                        ghost()
-                            .child("More")
-                            .child(motion::dropdown(d.more))
-                            .id("toggle-more")
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                if let Some(d) = b.details.get_mut(&key) {
-                                    d.more = !d.more;
-                                    cx.notify();
-                                }
-                            })),
-                    );
-                if d.more {
-                    menu =
-                        menu.child(button("Copy link").id("copy-pr").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()))
-                        }));
-                    if !review {
-                        menu = menu.child(self.close_control(item, cx));
-                    }
-                }
-                actions = actions.child(menu);
+                actions = self.item_buttons(actions, item, cx);
             }
-            head = head.child(actions);
+            head = head.child(actions.child(self.more_menu(item, review, cx)));
         }
         let retry = |e: &'static str, cx: &mut Context<Self>| {
             if d.loading && active != 2 || d.loading_files && active == 2 {
@@ -1087,11 +1044,23 @@ impl Board {
         }
         list
     }
-    pub(super) fn rerequest(&mut self, item: &V, login: &str, cx: &mut Context<Self>) {
+    pub(super) fn request_reviewer(
+        &mut self,
+        item: &V,
+        user: &V,
+        new: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(api) = self.api.clone() else { return };
-        let key = format!("{}:{login}", text(item, "id"));
+        let id = text(item, "id").to_owned();
+        let login = text(user, "login").to_owned();
+        let key = format!("{id}:{login}");
         if !self.rerequested.insert(key.clone()) {
             return;
+        }
+        if new {
+            self.edits.add_reviewer(&id, user.clone());
+            self.load_user_avatars(std::iter::once(user), cx);
         }
         let path = format!(
             "/repos/{}/pulls/{}/requested_reviewers",
@@ -1099,18 +1068,35 @@ impl Board {
             number(item)
         );
         let body = json!({ "reviewers": [login] });
+        let owner = api.clone();
         let task = cx.background_spawn(async move { api.json(&path, Some(body)) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
+                if !b.api.as_ref().is_some_and(|api| Arc::ptr_eq(api, &owner)) {
+                    return;
+                }
                 b.rerequested.remove(&key);
                 match result {
-                    Ok(_) => {
+                    Ok(response) => {
                         b.edits.seq += 1;
                         b.edits.requested.insert(key, b.edits.seq);
+                        if new
+                            && let Some(person) = nodes(&response["requested_reviewers"])
+                                .iter()
+                                .find(|person| text(person, "login").eq_ignore_ascii_case(&login))
+                        {
+                            let user =
+                                json!({"login":person["login"],"avatarUrl":person["avatar_url"]});
+                            b.load_user_avatars(std::iter::once(&user), cx);
+                            b.edits.add_reviewer(&id, user);
+                        }
                         b.refresh(cx)
                     }
-                    Err(e) => b.error = Some(e),
+                    Err(e) => {
+                        b.edits.forget_reviewer(&id, &login);
+                        b.error = Some(e);
+                    }
                 }
                 cx.notify()
             });

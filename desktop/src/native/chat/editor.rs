@@ -134,14 +134,16 @@ fn app_icon(path: &Path) -> Option<Arc<gpui::Image>> {
         if !(1..=512).contains(&w) || !(1..=512).contains(&h) {
             return None;
         }
-        let mut layout = BITMAPINFO::default();
-        layout.bmiHeader = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
+        let mut layout = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -166,10 +168,10 @@ fn app_icon(path: &Path) -> Option<Arc<gpui::Image>> {
         if rows != h {
             return None;
         }
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
-        if rgba.chunks_exact(4).all(|p| p[3] == 0) {
+        if rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
             return None;
         }
         image::RgbaImage::from_raw(w as u32, h as u32, rgba)
@@ -252,6 +254,9 @@ impl Board {
                     Ok(()) => {
                         b.chat.store.editor = name.into();
                         b.save_chat();
+                        if portable::update(|file| file.editor = name.into()).is_err() {
+                            b.error = Some("Could not save your editor preference.");
+                        }
                     }
                     Err(e) => {
                         if let Some(t) = b.chat.get_mut(id) {

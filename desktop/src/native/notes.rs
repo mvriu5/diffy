@@ -376,13 +376,15 @@ impl Board {
     }
 
     pub(super) fn sync_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.notes.actions.as_ref().is_some_and(|a| {
-            if a.in_editor {
-                self.tabs.note_id() != Some(a.id)
-            } else {
-                self.tabs.current().is_some() || self.tab != 5
-            }
-        }) {
+        if self.tabs.rendering.is_none()
+            && self.notes.actions.as_ref().is_some_and(|a| {
+                if a.in_editor {
+                    self.tabs.note_id() != Some(a.id)
+                } else {
+                    self.tabs.current().is_some() || self.tab != 5
+                }
+            })
+        {
             self.notes.actions = None;
         }
         let Some(id) = self.tabs.note_id() else {
@@ -401,7 +403,7 @@ impl Board {
             });
         }
         let editor = doc.editor.as_ref().unwrap();
-        let height = px((f32::from(window.viewport_size().height)
+        let height = px((f32::from(content_size(window).height)
             - self.tabs.height()
             - 160.
             - if !doc.links.is_empty() || doc.body.contains('@') || doc.body.contains("github.com/")
@@ -418,7 +420,7 @@ impl Board {
                 cx.notify();
             });
         }
-        if std::mem::take(&mut self.notes.focus_title) {
+        if self.tabs.rendering.is_none() && std::mem::take(&mut self.notes.focus_title) {
             editor
                 .title
                 .read(cx)
@@ -456,7 +458,7 @@ impl Board {
             && let Some(action) = match k.key.as_str() {
                 "b" => Some("**"),
                 "i" => Some("*"),
-                "k" => Some("link"),
+                "k" if !k.modifiers.shift => Some("link"),
                 _ => None,
             }
             && editor.body.read(cx).selection().is_some()
@@ -487,6 +489,9 @@ impl Board {
         } else if k.key == "escape" {
             self.focus.as_ref().unwrap().focus(window, cx);
         } else {
+            if k.key == "k" && (k.modifiers.control || k.modifiers.platform) {
+                return false;
+            }
             // Let the input handle text without triggering board shortcuts.
             return true;
         }
@@ -494,6 +499,17 @@ impl Board {
         true
     }
 
+    pub(super) fn create_note(&mut self, cx: &mut Context<Self>) {
+        let id = self.notes.create();
+        self.notes.create_failed = id.is_none();
+        if let Some(id) = id {
+            self.tabs.open_note(id, "Untitled".into());
+            self.notes.focus_title = true;
+        } else {
+            self.visit_section(5, cx)
+        }
+        cx.notify()
+    }
     pub(super) fn notes_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         if self.notes.db.is_none() {
             return retry_row(
@@ -522,13 +538,7 @@ impl Board {
                     submit("+ New note", self.accent, false)
                         .id("new-note")
                         .on_click(cx.listener(|b, _, _, cx| {
-                            let id = b.notes.create();
-                            b.notes.create_failed = id.is_none();
-                            if let Some(id) = id {
-                                b.tabs.open_note(id, "Untitled".into());
-                                b.notes.focus_title = true;
-                            }
-                            cx.notify();
+                            b.create_note(cx);
                         })),
                 ),
         );
@@ -759,24 +769,17 @@ impl Board {
             .pr(px(42.))
             .child(editor.title.clone());
         let mut page = col().w_full().max_w(px(840.)).mx_auto().gap(px(20.)).child(
-            row()
-                .child(title.flex_1().min_w_0())
-                .when(!doc.failed, |el| {
+            row().child(title.flex_1().min_w_0()).when(
+                !doc.failed && doc.pending.is_some(),
+                |el| {
                     el.child(
-                        label(
-                            if doc.pending.is_some() {
-                                "Saving..."
-                            } else {
-                                "Saved"
-                            },
-                            DIM,
-                            12.,
-                        )
-                        .w(px(62.))
-                        .flex_none()
-                        .mr(px(36.)),
+                        label("Saving...", DIM, 12.)
+                            .w(px(62.))
+                            .flex_none()
+                            .mr(px(36.)),
                     )
-                }),
+                },
+            ),
         );
         if doc.failed {
             page = page.child(retry_row("retry-note", "Not saved", cx, move |b, cx| {
@@ -809,7 +812,7 @@ impl Board {
                         .px(px(9.))
                         .h(px(24.))
                         .rounded_full()
-                        .bg(gpui::rgba((color << 8) | 0x20))
+                        .bg(tinted(color, 0x20))
                         .child(icon(if link.pull { "pr" } else { "issue" }, color))
                         .child(label(link.token, color, 12.))
                         .when(i < doc.links.len(), |badge| {
@@ -961,4 +964,12 @@ fn superseded_note_writes_cannot_replace_the_latest_edit() {
     let other = Connection::open(&path).unwrap();
     assert!(!stale.write(&other));
     assert_eq!(State::load(path).get(id).unwrap().body, "after");
+}
+
+impl State {
+    pub(super) fn searchable(&self) -> impl Iterator<Item = (i64, String, &str)> {
+        self.documents
+            .iter()
+            .map(|d| (d.id, d.name(), d.body.as_str()))
+    }
 }

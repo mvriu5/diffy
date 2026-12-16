@@ -41,7 +41,7 @@ pub(super) fn indicator(tint: u32, id: &'static str) -> gpui::Stateful<Div> {
         .mx(px(-6.))
         .justify_center()
         .rounded_full()
-        .hover(move |s| s.bg(gpui::rgba((tint << 8) | 0x24)))
+        .hover(move |s| s.bg(tinted(tint, 0x24)))
         .child(dot(tint))
 }
 

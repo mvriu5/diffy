@@ -28,7 +28,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup update stable --no-self-update
+      - run: rustup component add clippy --toolchain stable
       - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --release --locked
       - run: cargo +stable build --release --locked
       - name: Package macOS application

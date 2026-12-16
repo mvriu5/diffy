@@ -45,7 +45,8 @@ pub(super) fn page_data(api: &Backend, path: &str, number: Option<u64>) -> Resul
     } else {
         r#"query($owner:String!,$name:String!){
         repository(owner:$owner,name:$name){
-          nameWithOwner description visibility primaryLanguage{name} defaultBranchRef{name} stargazerCount forkCount
+          nameWithOwner description visibility primaryLanguage{name} stargazerCount forkCount
+          defaultBranchRef{name target{... on Commit{tree{oid entries{name type oid}}}}}
           issues(first:30,states:[OPEN],orderBy:{field:UPDATED_AT,direction:DESC}){
             totalCount nodes{number title updatedAt author{login}}
           }

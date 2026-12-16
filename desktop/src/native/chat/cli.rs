@@ -341,6 +341,16 @@ pub struct Progress {
     message_start: usize,
 }
 impl Progress {
+    pub fn prepend_cards(&mut self, cards: &str) {
+        self.text.insert_str(0, cards);
+        self.message_start += cards.len();
+        for (offset, _) in &mut self.steps {
+            *offset += cards.len();
+        }
+    }
+    pub fn last_message(&self) -> &str {
+        &self.text[self.message_start..]
+    }
     pub fn status(&mut self, label: &str) {
         if self.steps.len() < 256
             && !self

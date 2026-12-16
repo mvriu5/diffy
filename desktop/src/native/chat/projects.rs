@@ -1012,6 +1012,54 @@ impl Tree {
 mod tests {
     use super::*;
     #[test]
+    fn parallel_chats_edit_the_same_file_on_four_distinct_heads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-b", "main"]).unwrap();
+        git(&root, &["config", "user.email", "fixture@example.invalid"]).unwrap();
+        git(&root, &["config", "user.name", "Gitboard Test"]).unwrap();
+        git(&root, &["config", "commit.gpgsign", "false"]).unwrap();
+        let project = Project {
+            name: "o/r".into(),
+            path: root.clone(),
+        };
+        let mut heads = vec![];
+        for i in 0..4 {
+            std::fs::write(root.join("test.txt"), i.to_string()).unwrap();
+            git(&root, &["add", "test.txt"]).unwrap();
+            git(&root, &["commit", "-m", "fixture"]).unwrap();
+            heads.push(git(&root, &["rev-parse", "HEAD"]).unwrap());
+        }
+        std::thread::scope(|scope| {
+            for (i, head) in heads.into_iter().enumerate() {
+                let project = &project;
+                let path = tmp.path().join(format!("chat-{i}"));
+                scope.spawn(move || {
+                    let tree = project
+                        .create_at(
+                            path,
+                            format!("pr-{i}"),
+                            format!("codex/gitboard-{i}"),
+                            head.clone(),
+                        )
+                        .unwrap();
+                    assert_eq!(tree.head().unwrap(), head);
+                    let file = tree.path.join("test.txt");
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), i.to_string());
+                    std::fs::write(file, format!("edit-{i}")).unwrap();
+                });
+            }
+        });
+        for i in 0..4 {
+            assert_eq!(
+                std::fs::read_to_string(tmp.path().join(format!("chat-{i}/test.txt"))).unwrap(),
+                format!("edit-{i}")
+            );
+        }
+        assert!(git(&root, &["status", "--porcelain"]).unwrap().is_empty());
+    }
+    #[test]
     fn agent_fetch_only_updates_selected_remote_ref() {
         let tmp = tempfile::tempdir().unwrap();
         let local = tmp.path().join("local");

@@ -1,4 +1,5 @@
 use super::*;
+mod files;
 mod split;
 use split::*;
 
@@ -227,6 +228,8 @@ pub(super) struct Tabs {
 }
 
 pub(super) struct Page {
+    files: Option<Box<files::Browser>>,
+    expanded: [bool; 2],
     #[cfg(windows)]
     preview_servers: chat::preview_server::Servers,
     pub id: usize,
@@ -420,6 +423,10 @@ impl Tabs {
         self.current_mut().unwrap().saved_title = title;
         self.dirty = true;
     }
+    pub fn background_chat(&mut self, id: u64, title: String) {
+        self.add_page(Target::chat(id), None, false, title);
+        self.dirty = true;
+    }
     pub fn rename_chat(&mut self, id: u64, title: String) {
         if let Some(page) = self
             .pages
@@ -492,6 +499,11 @@ impl Tabs {
             .filter_map(|p| p.value.as_ref())
     }
     fn activate(&mut self, id: Option<usize>) {
+        if self.active != id
+            && let Some(page) = id.and_then(|id| self.by_id(id))
+        {
+            page.expanded = [false; 2];
+        }
         self.dirty = true;
         self.active = id;
     }
@@ -536,12 +548,25 @@ impl Tabs {
             self.visit(Some(id));
             return None;
         }
+        self.add_page(target, value, review, String::new());
+        self.visit(Some(self.next));
+        Some(self.next)
+    }
+    fn add_page(
+        &mut self,
+        target: Target,
+        value: Option<Arc<V>>,
+        review: bool,
+        saved_title: String,
+    ) {
         self.next += 1;
         self.pages.push(Page {
+            files: None,
+            expanded: [false; 2],
             #[cfg(windows)]
             preview_servers: Default::default(),
             id: self.next,
-            saved_title: String::new(),
+            saved_title,
             target,
             review: review.then(Default::default),
             value,
@@ -553,8 +578,6 @@ impl Tabs {
             scroll: Default::default(),
             fade: Default::default(),
         });
-        self.visit(Some(self.next));
-        Some(self.next)
     }
     fn close_all(&mut self) {
         self.menu_position = None;
@@ -930,6 +953,9 @@ impl Board {
                         let cache_target = page.target.clone();
                         let renamed = page.item_title() != text(&item, "title");
                         let previous = page.value.replace(item.clone());
+                        if page.target.number.is_none() {
+                            files::sync_root(page, &item);
+                        }
                         if page.review.is_some() {
                             b.load_review(id, item.clone(), api.clone(), cx);
                         } else if page.target.number.is_some() {
@@ -1612,18 +1638,38 @@ impl Board {
             .when_some(v["description"].as_str(), |el, s| {
                 el.child(label(s.to_owned(), MUTED, 14.).whitespace_normal())
             })
-            .child(meta);
+            .child(meta)
+            .child(self.repository_files(page, v, cx));
         for (pull, key, title) in [
             (true, "pullRequests", "Open pull requests"),
             (false, "issues", "Open issues"),
         ] {
             let items = nodes(&v[key]["nodes"]);
             let count = v[key]["totalCount"].as_u64().unwrap_or_default() as usize;
+            let index = pull as usize;
+            let open = page.expanded[index];
+            let id = page.id;
             let mut list = card().child(
-                section_header(title, count).when(count > items.len(), |el| {
-                    el.child(label("30 most recently updated", DIM, 12.).ml_auto())
-                }),
+                section_header(title, count)
+                    .id(key)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(div().flex_1())
+                    .when(open && count > items.len(), |el| {
+                        el.child(label("30 most recently updated", DIM, 12.))
+                    })
+                    .child(motion::chevron(open, MUTED))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        if let Some(page) = b.tabs.by_id(id) {
+                            page.expanded[index] ^= true;
+                            cx.notify();
+                        }
+                    })),
             );
+            if !open {
+                body = body.child(list);
+                continue;
+            }
             if items.is_empty() {
                 list = list.child(label("Nothing open", DIM, 13.).p(px(14.)));
             }
@@ -1647,6 +1693,19 @@ fn badge(name: &str, tint: u32) -> Div {
 mod tests {
     use super::*;
 
+    #[test]
+    fn child_tabs_preserve_parent_focus_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tabs = Tabs::load(dir.path().join("tabs.json"));
+        tabs.chat(1, "Coordinator".into());
+        for id in 2..=5 {
+            tabs.background_chat(id, format!("PR {id}"));
+        }
+        assert_eq!(tabs.chat_id(), Some(1));
+        assert_eq!(tabs.pages.len(), 5);
+        tabs.navigate(false);
+        assert_eq!(tabs.chat_id(), None);
+    }
     #[test]
     fn retired_notification_page_restores_home() {
         let dir = tempfile::tempdir().unwrap();

@@ -297,6 +297,17 @@ and cached image downloads. Authenticated downloads stay in memory.
    **Settings → Notifications → Chat response complete** controls the tab dot and sound.
    Stop requests interrupt the CLI. Inspect partial edits before retrying.
 
+**Parallel tasks.** In a regular Agent chat, attach PRs or paste their GitHub
+links and describe the shared change. For example, “Split these four PRs into
+separate chats. Update the test fixtures in each and run the affected tests.”
+The agent can also split independent tasks on its own. A batch supports two to
+eight chats. With multiple PRs the parent coordinates in read-only mode.
+Each child starts from its own PR head in a separate worktree, with the parent
+conversation, shared attachments and its assigned PR. Local uncommitted changes
+and per-chat full access do not carry over. Connect each repository first.
+Open a child from its tab or the status list in the parent to review its changes,
+send follow-ups, stop it or publish separately.
+
 **Recent chats** shows each conversation once. Agent chats include their status,
 project and worktree branch when available. Hover over the project line to see
 the full path. While an agent works, the row shows a spinner and its current
@@ -438,7 +449,7 @@ and accordions. The following example uses illustrative data.
 | `image`, `gallery`, `imagecompare`, `designvariants` | Use relative PNG, JPEG, GIF or WebP paths inside the active worktree or project. Select thumbnails, drag the divider or choose a design. |
 | `devicepreview` | On Windows, switch the embedded browser between approximate 390, 768 and 1440 CSS pixel widths using zoom. Other platforms open the URL in the default browser. |
 | `sequence`, `timeline`, `kanban`, `accordion` | Follow messages between actors, group tasks by status or expand nested cards. |
-| `repository`, `issue`, `pullrequest` | Select a card to open its GitHub page. Ask again for current data. |
+| `repository`, `issue`, `pullrequest` | Open the repository file browser, issue or pull request in a Gitboard tab. |
 | `pipeline`, `gitgraph`, `docker`, `agentstatus` | Inspect snapshots provided by the agent or expand attached logs. |
 | `commit` | Edit and copy the proposed message. With an active worktree and an empty commit draft, transfer it to Changes for review. |
 

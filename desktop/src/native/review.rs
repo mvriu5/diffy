@@ -713,7 +713,11 @@ pub(super) fn code_line(line: &str) -> gpui::StyledText {
     } else {
         line.to_owned()
     };
-    let code = code.replace('\t', "    ");
+    source_line(&code)
+}
+
+pub(super) fn source_line(line: &str) -> gpui::StyledText {
+    let code = line.replace('\t', "    ");
     let mut ranges = vec![];
     let mut it = code.char_indices().peekable();
     while let Some((start, ch)) = it.next() {

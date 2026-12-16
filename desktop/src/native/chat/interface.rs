@@ -1692,6 +1692,11 @@ impl Board {
             }
             return page;
         }
+        if let Some(parent) = &t.parent
+            && let Some(chat) = self.chat.get(parent.id)
+        {
+            page = page.child(self.related_chat(chat, "Parent chat", cx));
+        }
         let mut pending = 0;
         for (idx, turn) in t.turns.iter().enumerate() {
             if turn.user && turn.sent_at.is_some() {
@@ -1713,6 +1718,23 @@ impl Board {
                 }
             } else {
                 page = page.child(self.response(t, idx, messages, cx));
+                for child in self.chat.store.threads.iter().rev().filter(|child| {
+                    child
+                        .parent
+                        .as_ref()
+                        .is_some_and(|p| p.id == t.id && p.turn == idx)
+                }) {
+                    let status = if child.busy {
+                        "Running"
+                    } else if child.needs_attention {
+                        "Needs attention"
+                    } else if child.turns.last().is_some_and(|turn| !turn.user) {
+                        "Finished"
+                    } else {
+                        "Stopped"
+                    };
+                    page = page.child(self.related_chat(child, status, cx));
+                }
             }
         }
         let messages = &t.turns[t.turns.len() - pending..];

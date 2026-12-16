@@ -166,14 +166,7 @@ fn github_tile(
         body.id(element_id(key))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER)))
-            .on_click(cx.listener(move |b, _, _, cx| {
-                if cfg!(windows) {
-                    b.chat_mut().inspector.open_url(url.clone());
-                    cx.notify();
-                } else {
-                    cx.open_url(&url);
-                }
-            })),
+            .on_click(cx.listener(move |b, _, _, cx| b.open_target(&url, cx))),
     )
 }
 
@@ -185,7 +178,7 @@ impl RepoCard {
         let header = line()
             .child(badge("Repo", MUTED))
             .child(title(self.repo.clone()))
-            .child(icon("open-external", DIM));
+            .child(icon("right", DIM));
         github_tile(key, self.repo.clone(), self.detail.as_deref(), header, cx)
     }
 }
@@ -232,7 +225,7 @@ impl Github {
                             .truncate(),
                     )
                     .child(badge(self.state.clone(), color))
-                    .child(icon("open-external", DIM)),
+                    .child(icon("right", DIM)),
             )
             .child(title(self.title.clone()).flex_none());
         github_tile(

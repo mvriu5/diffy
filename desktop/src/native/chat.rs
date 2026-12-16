@@ -13,6 +13,7 @@ mod changes;
 mod cleanup;
 mod components;
 mod context;
+mod delegation;
 #[cfg(windows)]
 mod dictation;
 mod editor;
@@ -82,6 +83,8 @@ struct Turn {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Thread {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<delegation::Parent>,
     id: u64,
     title: String,
     pinned: bool,
@@ -498,10 +501,7 @@ impl Board {
         self.attach(url.to_owned(), cx)
     }
     fn start_thread(&mut self, mut thread: Thread) {
-        thread.id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64;
+        thread.id = self.chat.next_id();
         self.tabs.chat(thread.id, thread.title.clone());
         self.chat.store.threads.insert(0, thread);
     }
@@ -767,8 +767,10 @@ impl Board {
         let Some(t) = self.chat.get_mut(id) else {
             return;
         };
-        let full = t.has_full_access(self.preferences.agent_full_access);
-        let write = t.mode == Mode::Agent;
+        let delegation = delegation::Scope::new(t, &prompt);
+        let coordinate = delegation.as_ref().is_some_and(|s| s.pulls.len() > 1);
+        let full = !coordinate && t.has_full_access(self.preferences.agent_full_access);
+        let write = t.mode == Mode::Agent && !coordinate;
         t.partial = Default::default();
         t.inspector.start();
         t.notice.clear();
@@ -783,8 +785,7 @@ impl Board {
         t.turns.push(Turn::request(prompt, &t.files, &t.links));
         let links = t.links.clone();
         let files = t.files.clone();
-        let turns = t.turns.clone();
-        let mode = t.mode;
+        let mode = if coordinate { Mode::Ask } else { t.mode };
         let project = t.project.clone();
         let mut start_issue = project
             .as_ref()
@@ -797,11 +798,17 @@ impl Board {
         let base = t.base.trim().to_owned();
         let target_pr = t.target_pr.clone();
         let feedback = t.feedback;
-        let head_only = t.feedback && !t.resolve_conflicts;
+        let head_only = !t.resolve_conflicts;
         let mut tree = t.tree.clone();
         let generation = t.generation;
         let cancel = Arc::new(AtomicBool::new(false));
         t.cancel = Some(cancel.clone());
+        let turns = self.chat.context_turns(id);
+        let guide = delegation.as_ref().map(|scope| scope.guide(coordinate)).or_else(|| {
+            self.chat.get(id)?.parent.as_ref().map(|_| {
+                format!("This is an isolated child chat. Only implement your assigned task in this worktree. Parent messages provide context about other assignments. Do not delegate further. Your PR target: {target_pr}\n")
+            })
+        });
         if self.chat.save().is_err() {
             let t = self.chat.get_mut(id).unwrap();
             t.busy = false;
@@ -828,7 +835,7 @@ impl Board {
             let run = || -> Result<ai::chat_cli::Progress> {
                 let verified = ai::chat_cli::verify(&provider, &model)?;
                 let github = lookup.map(|query| query.load(&client));
-                let input = context::prepare(
+                let mut input = context::prepare(
                     &client,
                     &data,
                     context::Sources {
@@ -843,6 +850,9 @@ impl Board {
                     mode,
                     &cancel,
                 )?;
+                if let Some(guide) = guide {
+                    input.insert_str(0, &guide);
+                }
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Stopped.");
                 }
@@ -885,10 +895,7 @@ impl Board {
                 let prefix = github.as_ref().map_or("", |g| g.cards.as_str());
                 let with_cards = |mut progress: ai::chat_cli::Progress| {
                     if !prefix.is_empty() {
-                        progress.text.insert_str(0, prefix);
-                        for (offset, _) in &mut progress.steps {
-                            *offset += prefix.len();
-                        }
+                        progress.prepend_cards(prefix);
                     }
                     progress
                 };
@@ -943,7 +950,13 @@ impl Board {
                                 let _ = events.try_send(Event::ProjectStatus(ok));
                             }));
                         }
-                        let _ = tx.try_send(Event::Text(with_cards(s)));
+                        if !s
+                            .last_message()
+                            .trim_start()
+                            .starts_with("{\"gitboard_chats\"")
+                        {
+                            let _ = tx.try_send(Event::Text(with_cards(s)));
+                        }
                     },
                 )
                 .map(with_cards);
@@ -996,7 +1009,27 @@ impl Board {
                                 t.partial = s;
                                 persist = false;
                             }
-                            Event::Done(result, snapshot) => {
+                            Event::Done(mut result, snapshot) => {
+                                let mut children = Vec::new();
+                                if let Some(scope) = &delegation
+                                    && let Ok(progress) = &mut result
+                                    && let Some(plan) = scope.parse(progress.last_message())
+                                {
+                                    if t.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                        result = Err("Stopped.");
+                                    } else {
+                                        match plan.and_then(|tasks| b.chat.children(id, tasks)) {
+                                            Ok(batch) => {
+                                                progress.text = format!("{} separate chats created. Follow their progress below.", batch.len());
+                                                progress.steps.clear();
+                                                progress.details.clear();
+                                                children = batch;
+                                            }
+                                            Err(message) => result = Err(message),
+                                        }
+                                    }
+                                }
+                                let t = b.chat.get_mut(id).unwrap();
                                 t.busy = false;
                                 if result.is_err()
                                     || t.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
@@ -1027,6 +1060,7 @@ impl Board {
                                             steps: text.steps,
                                             details: text.details,
                                         });
+                                        b.launch_children(children, api.clone(), cx);
                                         if b.start_next_run(id, api.clone(), cx) {
                                             return;
                                         }

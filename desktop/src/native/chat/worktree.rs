@@ -24,11 +24,38 @@ impl Live {
             "D" => "Remove",
             _ => "Update",
         };
-        let name = first.name.replace(['\r', '\n'], " ");
+        let path = std::path::Path::new(&first.name);
+        let area = path
+            .ancestors()
+            .skip(1)
+            .find(|dir| {
+                self.files
+                    .iter()
+                    .all(|file| std::path::Path::new(&file.name).starts_with(dir))
+            })
+            .and_then(|dir| dir.file_name())
+            .or_else(|| path.file_stem().filter(|_| self.files.len() == 1))
+            .and_then(|name| name.to_str())
+            .unwrap_or("repo");
+        let scope = area
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .to_ascii_lowercase();
+        let scope = if scope.is_empty() { "repo" } else { &scope };
+        // File status alone cannot establish whether a change fixes a bug.
+        let kind = if self.files.iter().any(|file| file.status == "A") {
+            "feat"
+        } else {
+            "fix"
+        };
+        let prefix = format!("{kind}({scope}):");
         if self.files.len() == 1 {
-            return format!("{} {name}", verb(first));
+            let name = first.name.replace(['\r', '\n'], " ");
+            return format!("{prefix} {} {name}", verb(first).to_ascii_lowercase());
         }
-        let mut msg = format!("Update {} files", self.files.len());
+        let mut msg = format!("{prefix} update {} files", self.files.len());
         msg.push('\n');
         for file in self.files.iter().take(8) {
             msg.push_str(&format!(
@@ -905,5 +932,16 @@ fn diff_groups_files_and_counts_only_hunks() {
         files,
         ..Default::default()
     };
+    assert!(
+        live.local_message()
+            .starts_with("feat(repo): update 2 files\n\n")
+    );
     assert!(live.local_message().contains("Add new.txt (+1, -0)"));
+    let mut live = live;
+    live.files.truncate(1);
+    live.files[0].name = "src/Sign_In/form.rs".into();
+    assert_eq!(
+        live.local_message(),
+        "fix(sign-in): update src/Sign_In/form.rs"
+    );
 }

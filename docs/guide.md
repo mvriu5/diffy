@@ -503,9 +503,13 @@ retries the saved local commit. Existing PRs update their own branch.
 After pushing a new branch, choose **Open Pull Request** or **Create draft PR**.
 Gitboard assigns the new PR to your GitHub account and warns
 if GitHub does not confirm the assignment. Opening this tab automatically sends filtered diff excerpts to
-the active AI provider for an editable English commit message. Suggestions
-refresh when the diff changes until you edit the message. If generation
-fails, Gitboard builds a local summary from file names and change types.
+the active AI provider for an editable English commit message. The subject
+uses `feat(scope): description` or `fix(scope): description`, for example
+`fix(auth): reject expired tokens`. Suggestions refresh when the diff changes
+until you edit the message. If generation fails or the format is invalid,
+Gitboard builds a local summary from file names and change types. Local
+suggestions use `feat` when any file was added and `fix` otherwise. Check
+the type before committing, since file status alone cannot identify a bug fix.
 
 On an open PR, **Review local changes** uses the connected checkout directly
 when the PR branch is checked out and includes the current PR head. This

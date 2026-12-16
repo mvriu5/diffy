@@ -218,6 +218,7 @@ enum Field {
     Body,
     Comment,
     Summary,
+    AgentSummary,
     Note,
     Query,
     Blocker,
@@ -233,7 +234,7 @@ enum Field {
     DockerImage,
     DockerFilter,
 }
-const FIELDS: [(Field, &str, bool); 19] = [
+const FIELDS: [(Field, &str, bool); 20] = [
     (Field::Palette, "Search work or type > for commands", false),
     (
         Field::Prompt,
@@ -259,6 +260,7 @@ const FIELDS: [(Field, &str, bool); 19] = [
     (Field::Title, "Title", false),
     (Field::Body, "Description · Markdown", true),
     (Field::Comment, "Write a comment … · Markdown", true),
+    (Field::AgentSummary, "Review summary · Markdown", true),
     (Field::Summary, "Summary (optional) · Markdown", true),
     (Field::Note, "Write a comment …", true),
     (Field::Query, "PR link, org/repo#42 or title", false),
@@ -1117,6 +1119,7 @@ impl Board {
             let disabled = match field {
                 Field::Title | Field::Body => self.form.busy,
                 Field::Comment => self.comment.posting,
+                Field::AgentSummary => self.chat_mut().review_locked(),
                 Field::Summary => self.tabs.review().sending,
                 _ => false,
             };
@@ -1258,6 +1261,7 @@ impl Board {
                     | Field::Comment
                     | Field::Note
                     | Field::Summary
+                    | Field::AgentSummary
                     | Field::Prompt
                     | Field::ChatTitle
                     | Field::ChatSearch

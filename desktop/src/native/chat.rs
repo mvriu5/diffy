@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 pub(super) const PROMPT_HEIGHT: f32 = 76.;
+mod agent_review;
 mod attachments;
 mod branch;
 use branch::IssueBranch;
@@ -95,9 +96,17 @@ pub(super) struct Thread {
     issue_title: String,
     #[serde(alias = "conflict_pr")]
     target_pr: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    agent_review: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_draft: Option<agent_review::Draft>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(super) review_summary: String,
     feedback: bool,
     resolve_conflicts: bool,
     review_threads: context::Feedback,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    selected_threads: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     needs_attention: bool,
     project: Option<Project>,
@@ -214,6 +223,8 @@ impl Thread {
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
+    last_model: Option<(String, String)>,
+    #[serde(default)]
     editor: String,
     projects: Vec<Project>,
     threads: Vec<Thread>,
@@ -305,6 +316,23 @@ impl State {
         })
     }
 
+    fn agent_review_thread(&self, url: &str) -> Option<Thread> {
+        let (repo, tail) = context::parse(url)?;
+        let number = tail.strip_prefix("pull/")?.parse::<u64>().ok()?;
+        Some(Thread {
+            title: title(&format!("Agent Review · {repo}#{number}")),
+            project: self.project_for_link(url),
+            target_pr: url.to_owned(),
+            links: vec![url.to_owned()],
+            mode: Mode::Ask,
+            agent_review: true,
+            prompt: format!(
+                "Review {url} for bugs, regressions and missing tests. Focus on issues introduced by the diff. Prioritize actionable findings by severity, with file and line, a concrete failure scenario and a suggested inline comment for each. State any coverage limits and finish with a review recommendation. If there are no findings, say so. Do not edit files or publish anything on GitHub."
+            ),
+            ..Thread::default()
+        })
+    }
+
     fn pr_thread(&self, url: &str, task: PrTask) -> Option<Thread> {
         let (repo, tail) = context::parse(url)?;
         let number = tail.strip_prefix("pull/")?.parse::<u64>().ok()?;
@@ -357,7 +385,10 @@ impl State {
     }
     pub(super) fn has_running_session(&self) -> bool {
         // A Git action also owns its worktree until its result is applied.
-        self.store.threads.iter().any(|t| t.busy)
+        self.store
+            .threads
+            .iter()
+            .any(|t| t.busy || t.sending_review())
     }
     #[cfg(windows)]
     pub(super) fn stop_dictation(&mut self) {
@@ -379,7 +410,7 @@ impl State {
             .store
             .threads
             .iter()
-            .position(|t| t.id == id && !t.busy)
+            .position(|t| t.id == id && !t.busy && !t.sending_review())
         else {
             return Ok(false);
         };
@@ -415,7 +446,11 @@ enum Event {
     Tree(Tree),
     Baseline(worktree::Baseline),
     Text(ai::chat_cli::Progress),
-    Done(Result<ai::chat_cli::Progress>, context::Feedback),
+    Done(
+        Result<ai::chat_cli::Progress>,
+        context::Feedback,
+        Option<Box<agent_review::Draft>>,
+    ),
 }
 fn title(prompt: &str) -> String {
     let line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -528,6 +563,36 @@ impl Board {
             cx.notify();
             return;
         };
+        self.open_linked_task(thread, cx);
+    }
+
+    pub(super) fn open_agent_review(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(thread) = self.chat.agent_review_thread(url) {
+            self.open_linked_task(thread, cx);
+        } else {
+            self.error = Some("Cannot review without a valid pull request link.");
+            cx.notify();
+        }
+    }
+
+    pub(super) fn implement_review(
+        &mut self,
+        url: &str,
+        selected: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut thread) = self.chat.pr_thread(url, PrTask::Feedback) else {
+            self.error = Some("Cannot start Agent without a valid pull request link.");
+            cx.notify();
+            return;
+        };
+        if selected.is_empty() {
+            return;
+        }
+        thread.selected_threads = selected;
+        thread.prompt = format!(
+            "Implement only the selected review threads on {url} in this isolated PR worktree. Check each request against the current code, run relevant tests and summarize changes and any skipped or blocked points. Leave publishing and resolving to Gitboard."
+        );
         self.open_linked_task(thread, cx);
     }
 
@@ -798,12 +863,28 @@ impl Board {
         let base = t.base.trim().to_owned();
         let target_pr = t.target_pr.clone();
         let feedback = t.feedback;
+        let agent_review = t.agent_review && !coordinate;
+        let draft_review = agent_review
+            && mode == Mode::Ask
+            && t.review_draft.is_none()
+            && links.contains(&target_pr);
+        let selected = t.selected_threads.clone();
+        if write && !selected.is_empty() {
+            t.review_threads.clear();
+        }
         let head_only = !t.resolve_conflicts;
         let mut tree = t.tree.clone();
         let generation = t.generation;
         let cancel = Arc::new(AtomicBool::new(false));
         t.cancel = Some(cancel.clone());
-        let turns = self.chat.context_turns(id);
+        let mut turns = self.chat.context_turns(id);
+        let thread = self.chat.get(id).unwrap();
+        let offset = turns.len() - thread.turns.len();
+        if let Some(draft) = &thread.review_draft
+            && let Some(turn) = turns[offset..].get_mut(draft.turn)
+        {
+            draft.append_context(&mut turn.text, &thread.review_summary);
+        }
         let guide = delegation.as_ref().map(|scope| scope.guide(coordinate)).or_else(|| {
             self.chat.get(id)?.parent.as_ref().map(|_| {
                 format!("This is an isolated child chat. Only implement your assigned task in this worktree. Parent messages provide context about other assignments. Do not delegate further. Your PR target: {target_pr}\n")
@@ -832,18 +913,24 @@ impl Board {
         let (tx, rx) = async_channel::unbounded();
         cx.background_spawn(async move {
             let mut snapshot = context::Feedback::new();
+            let mut review = None;
             let run = || -> Result<ai::chat_cli::Progress> {
                 let verified = ai::chat_cli::verify(&provider, &model)?;
+                if draft_review {
+                    review = Some(agent_review::Source::load(&client, &target_pr)?);
+                }
                 let github = lookup.map(|query| query.load(&client));
                 let mut input = context::prepare(
                     &client,
                     &data,
                     context::Sources {
+                        review: review.as_ref(),
                         github: github.as_ref(),
                         issue_branch: issue_branch.as_mut(),
                         links: &links,
                         files: &files,
                         feedback: feedback.then_some(target_pr.as_str()),
+                        selected: &selected,
                         snapshot: &mut snapshot,
                     },
                     &turns,
@@ -859,7 +946,7 @@ impl Board {
                 if let Some(p) = &project {
                     p.check()?;
                 }
-                if write && tree.is_none() {
+                if (write || (agent_review && project.is_some())) && tree.is_none() {
                     let project = project.as_ref().unwrap();
                     let merge = if target_pr.is_empty() {
                         None
@@ -879,6 +966,19 @@ impl Board {
                     tree = Some(new.clone());
                     tx.send_blocking(Event::Tree(new))
                         .map_err(|_| "Session closed.")?;
+                }
+                if agent_review && mode == Mode::Ask {
+                    if let Some(target) = tree.as_ref().and_then(|w| w.merge.as_ref()) {
+                        input.push_str(&format!(
+                            "\nInspect the complete PR diff with git diff {}...{} and verify findings against those revisions.",
+                            target.base, target.head
+                        ));
+                    } else {
+                        input.push_str("\nNo local checkout is attached. The supplied patches may be incomplete. State exactly what you could review.");
+                    }
+                }
+                if let Some(source) = &review {
+                    source.instruct(&mut input, tree.as_ref())?;
                 }
                 let cwd = if let Some(w) = &tree {
                     w.check()?;
@@ -954,6 +1054,7 @@ impl Board {
                             .last_message()
                             .trim_start()
                             .starts_with("{\"gitboard_chats\"")
+                            && !(draft_review && s.last_message().contains(agent_review::MARKER))
                         {
                             let _ = tx.try_send(Event::Text(with_cards(s)));
                         }
@@ -966,8 +1067,18 @@ impl Board {
                 }
                 answer
             };
-            let result = run();
-            let _ = tx.try_send(Event::Done(result, snapshot));
+            let mut result = run();
+            if write
+                && !selected.is_empty()
+                && let Ok(progress) = &mut result
+            {
+                context::reported_fixes(progress, &mut snapshot);
+            }
+            let draft = review.and_then(|source| {
+                let progress = result.as_mut().ok()?;
+                Some(Box::new(source.finish(progress)))
+            });
+            let _ = tx.try_send(Event::Done(result, snapshot, draft));
         })
         .detach();
         cx.spawn(async move |this, cx| {
@@ -1009,7 +1120,7 @@ impl Board {
                                 t.partial = s;
                                 persist = false;
                             }
-                            Event::Done(mut result, snapshot) => {
+                            Event::Done(mut result, snapshot, draft) => {
                                 let mut children = Vec::new();
                                 if let Some(scope) = &delegation
                                     && let Ok(progress) = &mut result
@@ -1043,6 +1154,11 @@ impl Board {
                                 t.partial = Default::default();
                                 match result {
                                     Ok(text) => {
+                                        if let Some(mut draft) = draft {
+                                            draft.turn = t.turns.len();
+                                            t.review_summary = std::mem::take(&mut draft.summary);
+                                            t.review_draft = Some(*draft);
+                                        }
                                         t.inspector.update_components(&text.text, false);
                                         let document =
                                             std::mem::take(&mut t.inspector.live_components);
@@ -1267,6 +1383,10 @@ impl Board {
                             t.live.head = s.clone();
                             t.pushed = s;
                             t.review_threads.clear();
+                            if !t.selected_threads.is_empty() {
+                                t.feedback = false;
+                                t.selected_threads.clear();
+                            }
                             t.needs_attention = remaining > 0;
                             t.notice = if remaining > 0 {
                                 format!(
@@ -1486,6 +1606,19 @@ mod tests {
     }
 
     #[test]
+    fn agent_review_is_an_unsent_read_only_pr_draft() {
+        let state = State::default();
+        let url = "https://github.com/org/app/pull/42";
+        let t = state.agent_review_thread(url).unwrap();
+        assert!(t.agent_review && t.mode == Mode::Ask && !t.has_full_access(true));
+        assert!(t.turns.is_empty() && !t.busy && t.prompt.contains(url));
+        assert_eq!(t.target_pr, url);
+        assert_eq!(t.links, [url]);
+        assert!(!t.feedback && !t.resolve_conflicts && t.review_threads.is_empty());
+        assert!(state.agent_review_thread("org/app/issues/42").is_none());
+    }
+
+    #[test]
     fn pr_task_combines_conflicts_and_feedback_in_one_thread() {
         assert_eq!(PrTask::select(false, false), None);
         assert_eq!(PrTask::select(true, false), Some(PrTask::Feedback));
@@ -1609,6 +1742,31 @@ mod tests {
         t.provider = "claude".into();
         t.send_followup("other provider".into());
         assert_eq!(t.queued[0].provider, "claude");
+    }
+
+    #[test]
+    fn last_chat_model_survives_restart_and_applies_to_review_and_idle_chats() {
+        let mut b = Board::default();
+        b.settings = json!({"active":"claude","models":{"claude":"luna"}});
+        b.chat.store = serde_json::from_value(json!({"projects":[],"threads":[]})).unwrap();
+        assert_eq!(b.chat_model(&b.chat.draft), ("claude", "luna"));
+        b.select_chat_model("codex", "chosen");
+        let saved = serde_json::to_vec(&b.chat.store).unwrap();
+        b.chat = State::default();
+        b.chat.store = serde_json::from_slice(&saved).unwrap();
+        let review = b.chat.agent_review_thread("org/app/pull/42").unwrap();
+        assert_eq!(b.chat_model(&review), ("codex", "chosen"));
+        assert_eq!(b.chat_model(&b.chat.draft), ("codex", "chosen"));
+        let mut other = Thread {
+            provider: "claude".into(),
+            model: "old".into(),
+            ..Default::default()
+        };
+        assert_eq!(b.chat_model(&other), ("codex", "chosen"));
+        other.busy = true;
+        assert_eq!(b.chat_model(&other), ("claude", "old"));
+        b.select_chat_model("claude", "");
+        assert_eq!(b.chat_model(&review), ("claude", ""));
     }
 
     #[test]

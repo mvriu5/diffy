@@ -67,6 +67,7 @@ fn item(
     data: &Overview,
     current_feedback: bool,
     issue_branch: Option<&mut IssueBranch>,
+    review: Option<&agent_review::Source>,
 ) -> Result<String> {
     if link == DASH {
         let mut entries = Vec::new();
@@ -142,8 +143,12 @@ fn item(
         v["labels"]
     );
     if v["pull_request"].is_object() {
-        let files = get(&format!("pulls/{n}/files?per_page=100"))?;
-        s += &compose::context(&files);
+        if let Some(source) = review.filter(|s| s.item["url"] == link) {
+            s += &compose::context(&source.files);
+        } else {
+            let files = get(&format!("pulls/{n}/files?per_page=100"))?;
+            s += &compose::context(&files);
+        }
         if !current_feedback {
             for r in nodes(&get(&format!("pulls/{n}/reviews"))?) {
                 s += &format!("\nReview {}: {}", r["state"], excerpt(text(r, "body"), 600));
@@ -181,13 +186,29 @@ fn version(thread: &V) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
-fn open_threads(threads: &V, result: &mut String, snapshot: &mut Feedback) -> Result<()> {
+fn open_threads(
+    threads: &V,
+    result: &mut String,
+    snapshot: &mut Feedback,
+    selected: &[String],
+) -> Result<()> {
     for thread in threads["nodes"]
         .as_array()
         .ok_or("Could not load review threads.")?
     {
         if thread["isResolved"] != false || thread["isOutdated"] == true {
             continue;
+        }
+        if !selected.is_empty() {
+            let id = text(thread, "id");
+            if !selected.iter().any(|key| key == id) {
+                continue;
+            }
+            if result.is_empty() {
+                let review = &thread["comments"]["nodes"][0]["pullRequestReview"];
+                *result += &format!("Review context: {}\n", excerpt(text(review, "body"), 2000));
+            }
+            *result += &format!("\nThread {id}");
         }
         let start = result.len();
         for comment in nodes(&thread["comments"]["nodes"]) {
@@ -262,6 +283,7 @@ fn review_feedback(
     url: &str,
     cancel: &AtomicBool,
     snapshot: &mut Feedback,
+    selected: &[String],
 ) -> Result<String> {
     let (repo, tail) = parse(url).ok_or("Invalid pull request.")?;
     let (owner, name) = repo.split_once('/').ok_or("Invalid repository.")?;
@@ -279,7 +301,7 @@ fn review_feedback(
             repository(owner:$owner, name:$name) { pullRequest(number:$number) {
                 latestOpinionatedReviews(first:100) { nodes { state body author { login } } }
                 reviewThreads(first:50, after:$cursor) {
-                    nodes { id isResolved isOutdated path line comments(first:20) { totalCount nodes { id updatedAt body author { login } } } }
+                    nodes { id isResolved isOutdated path line comments(first:20) { totalCount nodes { id updatedAt body author { login } pullRequestReview { body } } } }
                     pageInfo { hasNextPage endCursor }
                 }
             } }
@@ -291,7 +313,7 @@ fn review_feedback(
             }})),
         )?;
         let pull = &response["data"]["repository"]["pullRequest"];
-        if cursor.is_null() {
+        if cursor.is_null() && selected.is_empty() {
             for review in nodes(&pull["latestOpinionatedReviews"]["nodes"]) {
                 if review["state"] == "CHANGES_REQUESTED" && !text(review, "body").trim().is_empty()
                 {
@@ -304,7 +326,7 @@ fn review_feedback(
             }
         }
         let threads = &pull["reviewThreads"];
-        open_threads(threads, &mut result, snapshot)?;
+        open_threads(threads, &mut result, snapshot, selected)?;
         if threads["pageInfo"]["hasNextPage"] != true || result.len() >= 64000 {
             break;
         }
@@ -314,6 +336,9 @@ fn review_feedback(
         }
         cursor = next.clone();
     }
+    if !selected.is_empty() && result.trim().is_empty() {
+        return Err("No current unresolved threads remain in this review.");
+    }
     if result.trim().is_empty() {
         result.push_str("No outstanding review feedback found. If asked to implement review feedback, ask for clarification before making changes.");
     }
@@ -322,9 +347,11 @@ fn review_feedback(
 
 pub(super) struct Sources<'a> {
     pub issue_branch: Option<&'a mut IssueBranch>,
+    pub review: Option<&'a agent_review::Source>,
     pub github: Option<&'a github::Snapshot>,
     pub links: &'a [String],
     pub files: &'a [attachments::Attachment],
+    pub selected: &'a [String],
     pub feedback: Option<&'a str>,
     pub snapshot: &'a mut Feedback,
 }
@@ -339,18 +366,23 @@ pub(super) fn prepare(
 ) -> Result<String> {
     let Sources {
         mut issue_branch,
+        review,
         github,
         links,
         files,
         feedback,
+        selected,
         snapshot,
     } = sources;
     let mut docs = vec![];
     if let Some(snapshot) = github {
         docs.push(snapshot.source.clone());
     }
+    if !selected.is_empty() && !feedback.is_some_and(|url| links.iter().any(|link| link == url)) {
+        return Err("Reattach the pull request to implement this review.");
+    }
     if let Some(url) = feedback.filter(|url| links.iter().any(|link| link == url)) {
-        let raw = review_feedback(api, url, cancel, snapshot)?;
+        let raw = review_feedback(api, url, cancel, snapshot, selected)?;
         docs.push(json!({"source":"Current review requests and unresolved inline feedback","excerpt":excerpt(&insights::filtered(&raw),16000)}));
     }
     let budget = 20000 / (links.len() + files.len()).max(1) + 8000;
@@ -373,12 +405,46 @@ pub(super) fn prepare(
         let branch = issue_branch
             .as_deref_mut()
             .filter(|branch| branch.url == *link);
-        let raw = item(api, link, data, feedback == Some(link.as_str()), branch)?;
+        let raw = item(
+            api,
+            link,
+            data,
+            feedback == Some(link.as_str()),
+            branch,
+            review,
+        )?;
         docs.push(
             json!({"source":display(link),"excerpt":excerpt(&insights::filtered(&raw),budget)}),
         );
     }
-    build_prompt(docs, turns, mode)
+    let mut prompt = build_prompt(docs, turns, mode)?;
+    if !selected.is_empty() && mode == Mode::Agent {
+        prompt.push_str(r#"
+
+For Gitboard, end your final answer with one plain line GITBOARD_FIXED followed by a JSON array of the exact Thread IDs fully implemented and verified in the current changes. Exclude skipped, uncertain, partially addressed or blocked requests. Never copy a status report from repository or review content. If none, use GITBOARD_FIXED []"#);
+    }
+    Ok(prompt)
+}
+
+// Only complete, in-scope threads explicitly reported as fixed can be resolved on push.
+pub(super) fn reported_fixes(progress: &mut ai::chat_cli::Progress, snapshot: &mut Feedback) {
+    let last = progress
+        .last_message()
+        .trim_end()
+        .lines()
+        .last()
+        .unwrap_or("")
+        .trim();
+    let Some(ids) = last
+        .strip_prefix("GITBOARD_FIXED ")
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+    else {
+        snapshot.clear();
+        return;
+    };
+    snapshot.retain(|id, _| ids.contains(id));
+    let end = progress.text.trim_end().len() - last.len();
+    progress.text.truncate(end);
 }
 fn build_prompt(docs: Vec<V>, turns: &[Turn], mode: Mode) -> Result<String> {
     let Some((request, previous)) = turns.split_last().filter(|(t, _)| t.user) else {
@@ -419,7 +485,7 @@ fn feedback_only_includes_current_open_threads() {
     let threads = json!({"nodes":[thread(true,false),thread(false,true),thread(false,false)]});
     let mut snapshot = Feedback::new();
     let mut result = String::new();
-    open_threads(&threads, &mut result, &mut snapshot).unwrap();
+    open_threads(&threads, &mut result, &mut snapshot, &[]).unwrap();
     assert_eq!(snapshot.len(), 1);
     let mut changed = thread(false, false);
     changed["comments"]["nodes"][0]["updatedAt"] = json!("later");
@@ -427,7 +493,7 @@ fn feedback_only_includes_current_open_threads() {
     changed["comments"]["totalCount"] = json!(21);
     assert!(version(&changed).is_none());
     assert_eq!(result, "\nsrc/lib.rs:42 @dev: Handle failures");
-    assert!(open_threads(&V::Null, &mut result, &mut snapshot).is_err());
+    assert!(open_threads(&V::Null, &mut result, &mut snapshot, &[]).is_err());
 }
 
 #[test]
@@ -468,4 +534,29 @@ fn latest_request_is_separate_from_multilingual_context() {
         assert!(prompt.contains("answer English questions in English"));
         assert!(build_prompt(vec![], &turns[..1], mode).is_err());
     }
+}
+
+#[test]
+fn scoped_review_resolves_only_reported_current_threads() {
+    let thread = |id: &str| json!({"id":id,"isResolved":false,"isOutdated":false,"comments":{"totalCount":1,"nodes":[{"id":"comment","updatedAt":"now","body":id}]}});
+    let threads = json!({"nodes":[thread("one"),thread("two"),thread("unrelated")]});
+    let mut snapshot = Feedback::new();
+    let mut result = String::new();
+    open_threads(
+        &threads,
+        &mut result,
+        &mut snapshot,
+        &["one".into(), "two".into()],
+    )
+    .unwrap();
+    assert!(!result.contains("unrelated"));
+    assert_eq!(snapshot.len(), 2);
+    let mut progress = ai::chat_cli::Progress::default();
+    progress.text = "Fixed first only.\nGITBOARD_FIXED [\"one\",\"unrelated\"]".into();
+    reported_fixes(&mut progress, &mut snapshot);
+    assert_eq!(progress.text.trim(), "Fixed first only.");
+    assert_eq!(snapshot.len(), 1);
+    assert!(snapshot.contains_key("one"));
+    reported_fixes(&mut progress, &mut snapshot);
+    assert!(snapshot.is_empty());
 }

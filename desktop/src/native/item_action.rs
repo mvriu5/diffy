@@ -200,7 +200,21 @@ impl Board {
                             format!("merge-blocked-{}", text(item, "id")),
                             self,
                             cx,
-                            || tooltip_label(reason, FG),
+                            || {
+                                let open = self
+                                    .details
+                                    .get(text(item, "id"))
+                                    .map_or(0, |d| d.unresolved());
+                                col().gap(px(4.)).child(tooltip_label(reason, FG)).when(
+                                    open > 0,
+                                    |el| {
+                                        el.child(tooltip_label(
+                                            format!("History · Unresolved review threads: {open}"),
+                                            GOLD,
+                                        ))
+                                    },
+                                )
+                            },
                         ),
                 );
             }
@@ -322,6 +336,12 @@ impl Board {
         }
         self.open_row = None;
         self.panel.clear();
+        let issues = if merge {
+            self.pending_pulls
+                .begin_merge_issues(Arc::make_mut(&mut self.data), &item)
+        } else {
+            vec![]
+        };
         let saved = self
             .pending_pulls
             .begin_remove(Arc::make_mut(&mut self.data), &id);
@@ -347,6 +367,14 @@ impl Board {
                     saved,
                     result.is_ok(),
                 );
+                for (issue, row) in issues.into_iter().rev() {
+                    b.pending_pulls.finish_remove(
+                        Arc::make_mut(&mut b.data),
+                        &issue,
+                        row,
+                        result.is_ok(),
+                    );
+                }
                 if let Err(e) = result {
                     b.error = Some(e);
                 } else {

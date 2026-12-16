@@ -25,7 +25,7 @@ pub struct Tree {
 pub struct PullTarget {
     url: String,
     pub head: String,
-    base: String,
+    pub(super) base: String,
     pub repo: String,
     pub branch: String,
     pub pending: bool,

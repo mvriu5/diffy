@@ -103,7 +103,7 @@ query($q:String!, $cursor:String){
  }
  }
 }"#;
-const PULL_DETAILS: &str = r#" id updatedAt createdAt PR_FIELDS repository{nameWithOwner viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
+const PULL_DETAILS: &str = r#" id updatedAt createdAt PR_FIELDS repository{nameWithOwner defaultBranchRef{name} viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
  isDraft mergeable mergeStateStatus reviewDecision headRefOid baseRefName baseRefOid
  closingIssuesReferences(first:10){nodes{id number}}
  commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){totalCount}}}}}
@@ -757,6 +757,50 @@ impl PendingPulls {
     pub fn hidden(&self, id: &str) -> bool {
         self.removed.contains_key(id)
     }
+    pub fn begin_merge_issues(
+        &mut self,
+        data: &mut Overview,
+        pull: &V,
+    ) -> Vec<(String, RemovedPull)> {
+        let base = text(pull, "baseRefName");
+        let default = text(&pull["repository"]["defaultBranchRef"], "name");
+        if !default.is_empty() && base != default {
+            return vec![];
+        }
+        // Detail pages call this connection "related". A plain Refs link or
+        // a matching branch name groups rows but doesn't close an issue.
+        let mut ids = HashSet::new();
+        for field in ["closingIssuesReferences", "related"] {
+            for r in nodes(&pull[field]["nodes"]) {
+                ids.insert(text(r, "id"));
+            }
+        }
+        let targets: Vec<_> = data
+            .assigned
+            .iter()
+            .filter(|row| !pr(row))
+            .filter(|issue| {
+                ids.contains(text(issue, "id"))
+                    || nodes(&issue["closedByPullRequestsReferences"]["nodes"])
+                        .iter()
+                        .any(|r| r["id"] == pull["id"])
+                    || (repo(issue) == repo(pull)
+                        && text(pull, "body").lines().any(|line| {
+                            line.trim()
+                                .eq_ignore_ascii_case(&format!("Closes #{}", number(issue)))
+                        }))
+            })
+            .map(|issue| text(issue, "id").to_owned())
+            .filter(|id| !id.is_empty() && !self.hidden(id))
+            .collect();
+        targets
+            .into_iter()
+            .map(|id| {
+                let saved = self.begin_remove(data, &id);
+                (id, saved)
+            })
+            .collect()
+    }
     pub fn begin_remove(&mut self, data: &mut Overview, id: &str) -> RemovedPull {
         self.removed.insert(id.to_owned(), None);
         RemovedPull::take(data, id)
@@ -1081,4 +1125,38 @@ fn refreshed_pulls_keep_explicit_issue_links_after_cache_reuse() {
     assert!(same_version(&old, &fresh));
     restore_fields(&mut fresh, &old);
     assert_eq!(referenced_issues(&fresh).collect::<Vec<_>>(), [452]);
+}
+
+#[test]
+fn merge_hides_closing_issues_and_restores_order_on_failure() {
+    let pull = json!({"id":"P","__typename":"PullRequest","baseRefName":"main","repository":{"nameWithOwner":"org/app","defaultBranchRef":{"name":"main"}},"closingIssuesReferences":{"nodes":[{"id":"I"}]},"body":"Refs #3"});
+    let mut data = Overview {
+        assigned: vec![
+            Arc::new(json!({"id":"I"})),
+            Arc::new(pull.clone()),
+            Arc::new(json!({"id":"J","closedByPullRequestsReferences":{"nodes":[{"id":"P"}]}})),
+            Arc::new(json!({"id":"K","number":3,"repository":{"nameWithOwner":"org/app"}})),
+        ],
+        ..Default::default()
+    };
+    let original = data.assigned.clone();
+    let mut pending = PendingPulls::default();
+    let saved = pending.begin_merge_issues(&mut data, &pull);
+    assert_eq!(
+        data.assigned,
+        vec![original[1].clone(), original[3].clone()]
+    );
+    for (id, row) in saved.into_iter().rev() {
+        pending.finish_remove(&mut data, &id, row, false);
+    }
+    assert_eq!(data.assigned, original);
+    let mut other = pull.clone();
+    other["baseRefName"] = json!("develop");
+    assert!(pending.begin_merge_issues(&mut data, &other).is_empty());
+    for (id, row) in pending.begin_merge_issues(&mut data, &pull) {
+        pending.finish_remove(&mut data, &id, row, true);
+    }
+    data.assigned = original;
+    pending.reconcile(&mut data);
+    assert_eq!(data.assigned.len(), 2);
 }

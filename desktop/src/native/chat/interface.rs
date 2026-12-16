@@ -903,10 +903,7 @@ impl Board {
                     )
                     .when(chosen, |el| el.child(icon("check", self.accent.light)))
                     .on_click(cx.listener(move |b, _, _, cx| {
-                        let t = b.chat_mut();
-                        t.provider = provider.into();
-                        t.model = model.clone();
-                        t.menu = "";
+                        b.select_chat_model(provider, &model);
                         b.save_chat();
                         cx.notify()
                     })),
@@ -920,7 +917,21 @@ impl Board {
         }
         col().child(list)
     }
+    pub(super) fn select_chat_model(&mut self, provider: &str, model: &str) {
+        self.chat.store.last_model = Some((provider.into(), model.into()));
+        let t = self.chat_mut();
+        t.provider = provider.into();
+        t.model = model.into();
+        t.menu = "";
+    }
+
     pub(super) fn chat_model<'a>(&'a self, t: &'a Thread) -> (&'a str, &'a str) {
+        // Live follow-ups and queued messages belong to the running thread.
+        if !t.busy
+            && let Some((provider, model)) = &self.chat.store.last_model
+        {
+            return (provider, model);
+        }
         if t.provider.is_empty() {
             let p = text(&self.settings, "active");
             (p, text(&self.settings["models"], p))
@@ -1718,6 +1729,9 @@ impl Board {
                 }
             } else {
                 page = page.child(self.response(t, idx, messages, cx));
+                if let Some(draft) = t.review_draft.as_ref().filter(|d| d.turn == idx) {
+                    page = page.child(self.agent_review_panel(t, draft, cx));
+                }
                 for child in self.chat.store.threads.iter().rev().filter(|child| {
                     child
                         .parent

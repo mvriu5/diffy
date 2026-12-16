@@ -1,3 +1,4 @@
+mod threads;
 use super::*;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -14,6 +15,9 @@ pub(super) struct Detail {
     state: String,
     comments: Option<Result<Vec<V>>>,
     outgoing: Option<Comment>,
+    resolving: HashSet<String>,
+    thread_errors: HashMap<String, &'static str>,
+    only_open: bool,
     files: Option<Result<Vec<V>>>,
     loading_files: bool,
     sha: String,
@@ -39,15 +43,45 @@ query Comments($id:ID!,$cursor:String){
  ... on PullRequest {
  body
  ...Pipeline
+ reviewThreads(first:50){pageInfo{hasNextPage endCursor} nodes{...Thread}}
  timelineItems(last:100,itemTypes:[ISSUE_COMMENT,PULL_REQUEST_REVIEW,PULL_REQUEST_COMMIT]){nodes{
  ... on IssueComment{...C}
  ... on PullRequestCommit{id url commit{abbreviatedOid messageHeadline committedDate author{name user{login avatarUrl(size:40)}}}}
  ... on PullRequestReview{id url state body createdAt:submittedAt author{login avatarUrl(size:40)}
- comments(first:50){nodes{path body url}}}
+ }
  }}
  }
  }
 }"#;
+
+fn review_requested(item: &V, review: bool, data: &Overview) -> bool {
+    review
+        || data
+            .reviews
+            .iter()
+            .any(|r| item["id"].is_string() && r["id"] == item["id"])
+        || nodes(&item["reviewRequests"]["nodes"]).iter().any(|r| {
+            r["requestedReviewer"]["login"].is_string()
+                && r["requestedReviewer"]["login"] == data.viewer["login"]
+        })
+}
+
+#[test]
+fn agent_review_matches_personal_requests_and_the_review_queue() {
+    let mut data = Overview {
+        viewer: json!({"login":"me"}),
+        ..Default::default()
+    };
+    let mut item =
+        json!({"id":"P","reviewRequests":{"nodes":[{"requestedReviewer":{"login":"other"}}]}});
+    assert!(!review_requested(&item, false, &data));
+    assert!(review_requested(&item, true, &data));
+    data.reviews.push(Arc::new(item.clone()));
+    assert!(review_requested(&item, false, &data));
+    data.reviews.clear();
+    item["reviewRequests"]["nodes"][0]["requestedReviewer"]["login"] = json!("me");
+    assert!(review_requested(&item, false, &data));
+}
 
 fn sort_history(rows: &mut [V]) {
     rows.sort_by_cached_key(|row| {
@@ -76,7 +110,7 @@ fn history_interleaves_commits_and_reviews_newest_first() {
 fn conversation(api: &api::Backend, item: &V) -> Result<(V, Vec<V>)> {
     let mut result = api.json(
         "/graphql",
-        Some(json!({"query":format!("{PIPELINE}\n{CONVERSATION}"),"variables":{"id":item["id"]}})),
+        Some(json!({"query":format!("{PIPELINE}\n{CONVERSATION}\n{}", threads::FRAGMENTS),"variables":{"id":item["id"]}})),
     )?;
     let key = if pr(item) {
         "timelineItems"
@@ -125,11 +159,15 @@ fn conversation(api: &api::Backend, item: &V) -> Result<(V, Vec<V>)> {
             v["id"].is_string()
                 && (v["state"].is_null()
                     || !text(v, "body").trim().is_empty()
-                    || !nodes(&v["comments"]["nodes"]).is_empty()
+                    || v["state"] == "COMMENTED"
                     || matches!(text(v, "state"), "APPROVED" | "CHANGES_REQUESTED"))
         })
         .cloned()
         .collect();
+    if pr(item) {
+        let threads = threads::load(api, item, extra["reviewThreads"].take())?;
+        threads::attach(&mut history, threads);
+    }
     sort_history(&mut history);
     Ok((extra, history))
 }
@@ -597,7 +635,15 @@ impl Board {
                 if let Ok(comments) = &result {
                     let urls: HashSet<String> = comments
                         .iter()
+                        .flat_map(|row| {
+                            std::iter::once(row).chain(
+                                nodes(&row["threads"])
+                                    .iter()
+                                    .flat_map(|t| nodes(&t["comments"]["nodes"])),
+                            )
+                        })
                         .map(|c| avatar_url(&c["author"]))
+                        .filter(|url| !url.is_empty())
                         .filter(|u| !b.avatars.contains_key(*u))
                         .map(str::to_owned)
                         .collect();
@@ -833,6 +879,9 @@ impl Board {
                         .rounded_full(),
                 )
             }
+            if idx == 1 && d.unresolved() > 0 {
+                tab = tab.child(label(format!("{} unresolved", d.unresolved()), GOLD, 11.));
+            }
             if idx == 3 {
                 tab = tab.child(self.pipeline_dot(item, "tab-pipeline", cx))
             }
@@ -845,11 +894,7 @@ impl Board {
         if pr(item) {
             let failed = initial_tab(item) == 3;
             let feedback = changes_requested(item);
-            let requested = review
-                || nodes(&item["reviewRequests"]["nodes"]).iter().any(|r| {
-                    r["requestedReviewer"]["login"].is_string()
-                        && r["requestedReviewer"]["login"] == self.data.viewer["login"]
-                });
+            let requested = review_requested(item, review, &self.data);
             if failed {
                 let key = id.to_owned();
                 actions = actions.child(
@@ -888,6 +933,14 @@ impl Board {
                     button(task.label())
                         .id("run-pr-task")
                         .on_click(cx.listener(move |b, _, _, cx| b.run_pr_task(&url, task, cx))),
+                );
+            }
+            if requested {
+                let url = text(item, "url").to_owned();
+                actions = actions.child(
+                    button("Agent Review")
+                        .id("agent-review")
+                        .on_click(cx.listener(move |b, _, _, cx| b.open_agent_review(&url, cx))),
                 );
             }
             if !feedback {
@@ -1031,8 +1084,17 @@ impl Board {
         } else if rows.is_empty() {
             list = list.child(label("No activity yet.", MUTED, 13.))
         }
+        let d = &self.details[text(item, "id")];
+        let only_open = d.only_open && d.unresolved() > 0;
         let mut commits: Vec<(usize, &V)> = vec![];
         for (i, c) in rows.iter().enumerate() {
+            if only_open
+                && !nodes(&c["threads"])
+                    .iter()
+                    .any(|t| t["isResolved"] == false)
+            {
+                continue;
+            }
             if c["commit"].is_object() {
                 commits.push((i, c));
                 if rows.get(i + 1).is_some_and(|n| n["commit"].is_object()) {
@@ -1066,12 +1128,15 @@ impl Board {
             let subject = text(item, "id").to_owned();
             let mut comment = col()
                 .gap(px(ICON_GAP))
-                .when(c["state"] == "CHANGES_REQUESTED", |el| {
-                    el.border_1()
-                        .border_color(rgb(RED))
-                        .rounded(px(CARD_RADIUS))
-                        .p(px(10.))
-                })
+                .when(
+                    matches!(text(c, "state"), "APPROVED" | "CHANGES_REQUESTED"),
+                    |el| {
+                        el.border_1()
+                            .border_color(rgb(if c["state"] == "APPROVED" { GREEN } else { RED }))
+                            .rounded(px(CARD_RADIUS))
+                            .p(px(10.))
+                    },
+                )
                 .child(
                     row()
                         .gap(px(ICON_GAP))
@@ -1110,24 +1175,29 @@ impl Board {
                     cx,
                 ))
             }
-            for inline in nodes(&c["comments"]["nodes"]) {
+            let mut selected = vec![];
+            for thread in nodes(&c["threads"]) {
+                if !only_open || thread["isResolved"] == false {
+                    comment = comment.child(self.thread_card(item, thread, cx));
+                }
+                if thread["isResolved"] == false
+                    && thread["isOutdated"] != true
+                    && let Some(id) = thread["id"].as_str()
+                {
+                    selected.push(id.to_owned());
+                }
+            }
+            if !selected.is_empty() && (item["state"].is_null() || item["state"] == "OPEN") {
+                let url = text(item, "url").to_owned();
                 comment = comment.child(
-                    card()
-                        .p(px(12.))
-                        .gap(px(ICON_GAP))
-                        .child(
-                            label(text(inline, "path").to_owned(), MUTED, 12.)
-                                .font_family("Geist Mono")
-                                .truncate(),
-                        )
-                        .child(markdown::selectable(
-                            self,
-                            &format!("{}-{}", text(c, "id"), text(inline, "url")),
-                            text(inline, "body"),
-                            Some(item),
-                            cx,
-                        )),
-                )
+                    row().justify_end().child(
+                        button("Implement with Agent")
+                            .id(("implement-review", i))
+                            .on_click(cx.listener(move |b, _, _, cx| {
+                                b.implement_review(&url, selected.clone(), cx)
+                            })),
+                    ),
+                );
             }
             list = list.child(
                 row()
@@ -1138,13 +1208,44 @@ impl Board {
             );
         }
         let subject = text(item, "id").to_owned();
-        col().gap(px(GROUP_GAP)).child(list).child(
-            row().child(
-                button("Write a comment")
-                    .id("compose-comment")
-                    .on_click(cx.listener(move |b, _, _, cx| b.start_comment(&subject, "", cx))),
-            ),
-        )
+        col()
+            .gap(px(GROUP_GAP))
+            .when(d.unresolved() > 0, |el| {
+                let key = subject.clone();
+                el.child(
+                    row()
+                        .gap(px(10.))
+                        .child(label(
+                            format!("Unresolved threads: {}", d.unresolved()),
+                            GOLD,
+                            13.,
+                        ))
+                        .child(
+                            button(if only_open {
+                                "Show full history"
+                            } else {
+                                "Show unresolved only"
+                            })
+                            .id("filter-threads")
+                            .on_click(cx.listener(
+                                move |b, _, _, cx| {
+                                    if let Some(d) = b.details.get_mut(&key) {
+                                        d.only_open = !only_open;
+                                    }
+                                    cx.notify()
+                                },
+                            )),
+                        ),
+                )
+            })
+            .child(list)
+            .child(
+                row().child(
+                    button("Write a comment").id("compose-comment").on_click(
+                        cx.listener(move |b, _, _, cx| b.start_comment(&subject, "", cx)),
+                    ),
+                ),
+            )
     }
 
     /// Commits pushed between two comments, as compact lines like on GitHub.
@@ -1473,15 +1574,16 @@ impl Board {
 #[derive(Default)]
 pub(super) struct Comment {
     subject: String,
+    thread: Option<String>,
     pub body: String,
-    /// The comment being answered, shown above the input and quoted on send.
+    /// Only top-level replies need a Markdown quote on send.
     quote: String,
     pub posting: bool,
     error: Option<&'static str>,
 }
 impl Comment {
     fn message(&self) -> String {
-        if self.quote.is_empty() {
+        if self.thread.is_some() || self.quote.is_empty() {
             self.body.trim().to_owned()
         } else {
             format!(
@@ -1494,12 +1596,22 @@ impl Comment {
 }
 impl Board {
     fn start_comment(&mut self, subject: &str, quote: &str, cx: &mut Context<Self>) {
+        self.compose_comment(subject, quote, None, cx)
+    }
+    fn compose_comment(
+        &mut self,
+        subject: &str,
+        quote: &str,
+        thread: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let detail = self.details.entry(subject.to_owned()).or_default();
         if detail.outgoing.as_ref().is_some_and(|c| c.posting) {
             return;
         }
         self.comment = detail.outgoing.take().unwrap_or_else(|| Comment {
             subject: subject.into(),
+            thread,
             quote: quote.trim().to_owned(),
             ..Default::default()
         });
@@ -1560,7 +1672,9 @@ impl Board {
             )
             .child(
                 label(
-                    if quote.is_empty() {
+                    if self.comment.thread.is_some() {
+                        "Reply to review thread"
+                    } else if quote.is_empty() {
                         "Write a comment"
                     } else {
                         "Reply"
@@ -1644,14 +1758,25 @@ impl Board {
         cx.notify();
         let subject = self.comment.subject.clone();
         let text = self.comment.message();
+        let thread = self.comment.thread.clone();
         let owner = api.clone();
         let detail = self.details.entry(subject.clone()).or_default();
         detail.outgoing = Some(std::mem::take(&mut self.comment));
         self.panel.clear();
-        let body = json!({"query":"mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{id body url createdAt author{login avatarUrl(size:40)}}}}}","variables":{"input":{"subjectId":subject,"body":text}}});
+        let (body, path) = if let Some(id) = thread {
+            (
+                json!({"query":"mutation($input:AddPullRequestReviewThreadReplyInput!){addPullRequestReviewThreadReply(input:$input){comment{id body url createdAt author{login avatarUrl(size:40)}}}}","variables":{"input":{"pullRequestReviewThreadId":id,"body":text}}}),
+                "/data/addPullRequestReviewThreadReply/comment",
+            )
+        } else {
+            (
+                json!({"query":"mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{id body url createdAt author{login avatarUrl(size:40)}}}}}","variables":{"input":{"subjectId":subject,"body":text}}}),
+                "/data/addComment/commentEdge/node",
+            )
+        };
         let task = cx.background_spawn(async move {
             api.json("/graphql", Some(body)).and_then(|v| {
-                v.pointer("/data/addComment/commentEdge/node")
+                v.pointer(path)
                     .filter(|c| c["id"].is_string())
                     .cloned()
                     .ok_or("The comment was not created.")
@@ -1724,12 +1849,21 @@ impl Detail {
     fn finish_comment(&mut self, result: Result<V>) {
         match result {
             Ok(c) => {
-                self.outgoing = None;
+                let thread = self.outgoing.take().and_then(|draft| draft.thread);
                 // A conversation fetched before the mutation must not erase the new comment.
                 self.generation += 1;
                 self.loading = false;
                 self.requested = None;
                 if let Some(Ok(rows)) = &mut self.comments {
+                    if let Some(id) = thread {
+                        if let Some(t) = threads::find(rows, &id)
+                            && let Some(messages) = t["comments"]["nodes"].as_array_mut()
+                            && !messages.iter().any(|m| m["id"] == c["id"])
+                        {
+                            messages.push(c);
+                        }
+                        return;
+                    }
                     rows.retain(|row| row["id"] != c["id"]);
                     rows.insert(0, c);
                     sort_history(rows);

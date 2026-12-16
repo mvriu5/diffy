@@ -38,6 +38,20 @@ impl Line {
     }
 }
 
+pub(super) fn contains_line(patch: &str, number: usize, side: &str) -> bool {
+    patch_lines(patch).any(|(_, pos)| pos.is_some_and(|p| p.number == number && p.side() == side))
+}
+
+pub(super) fn publish(api: &api::Backend, item: &V, payload: V) -> Result<()> {
+    let path = format!("/repos/{}/pulls/{}", repo(item), number(item));
+    let current = api.json(&path, None)?;
+    if text(item, "headRefOid").is_empty() || current["head"]["sha"] != item["headRefOid"] {
+        return Err("The branch changed. Please start a new review.");
+    }
+    api.json(&format!("{path}/reviews"), Some(payload))
+        .map(|_| ())
+}
+
 fn patch_lines(patch: &str) -> impl Iterator<Item = (&str, Option<Line>)> {
     let (mut hunk, mut old, mut new) = (0, 0, 0);
     patch.lines().map(move |line| {
@@ -642,18 +656,7 @@ impl Board {
         self.error = None;
         cx.notify();
         let task = cx.background_spawn(async move {
-            let current = api.json(
-                &format!("/repos/{}/pulls/{}", repo(&item), number(&item)),
-                None,
-            )?;
-            if current["head"]["sha"] != item["headRefOid"] {
-                return Err("The branch changed. Please reopen the review.");
-            }
-            let result = api.json(
-                &format!("/repos/{}/pulls/{}/reviews", repo(&item), number(&item)),
-                Some(payload),
-            );
-            result.map(|_| comments(&api, &item))
+            publish(&api, &item, payload).map(|_| comments(&api, &item))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

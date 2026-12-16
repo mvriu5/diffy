@@ -5,11 +5,14 @@ impl Board {
             let entity = cx.new(|cx| {
                 let mut t = textfield::TextField::new(placeholder, multiline, cx);
                 t.plain = matches!(field, Field::Query | Field::Prompt);
-                t.max_height = matches!(field, Field::Body | Field::Prompt | Field::CommitMessage)
-                    .then_some(px(200.));
+                t.max_height = matches!(
+                    field,
+                    Field::Body | Field::Prompt | Field::CommitMessage | Field::AgentSummary
+                )
+                .then_some(px(200.));
                 t.min_height = match field {
                     Field::Body | Field::Comment | Field::CommitMessage => 120.,
-                    Field::Summary => 96.,
+                    Field::Summary | Field::AgentSummary => 96.,
                     Field::Prompt => chat::PROMPT_HEIGHT,
                     _ => 72.,
                 };
@@ -42,6 +45,7 @@ impl Board {
             Field::Title => &mut self.form.title,
             Field::Body => &mut self.form.body,
             Field::Comment => &mut self.comment.body,
+            Field::AgentSummary => &mut self.chat_mut().review_summary,
             Field::Summary => &mut self.tabs.review_mut().summary,
             Field::Note => &mut self.tabs.review_mut().note,
             Field::Query => &mut self.query,
@@ -55,6 +59,7 @@ impl Board {
     }
     pub(crate) fn field_changed(&mut self, field: Field, cx: &mut Context<Self>) {
         match field {
+            Field::AgentSummary => self.save_chat(),
             Field::Palette => self.filter_palette(),
             Field::CommitMessage => self.chat_mut().edit_commit_message(),
             Field::Prompt if self.chat_mut().can_pick_context() => {

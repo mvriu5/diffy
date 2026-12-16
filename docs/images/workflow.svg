@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="164" viewBox="0 0 1000 164" role="img" aria-labelledby="title desc">
+  <title id="title">From issue to pull request</title>
+  <desc id="desc">Build from a GitHub issue in a local worktree, review the diff, then push and open a linked pull request.</desc>
+  <rect width="1000" height="164" rx="18" fill="#121619"/>
+  <g fill="none" stroke="#66747c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M159 48h179l-6-6m6 6-6 6M409 48h179l-6-6m6 6-6 6M659 48h179l-6-6m6 6-6 6"/>
+    <g fill="#18372e" stroke="#285846">
+      <circle cx="125" cy="48" r="26"/><circle cx="375" cy="48" r="26"/>
+      <circle cx="625" cy="48" r="26"/><circle cx="875" cy="48" r="26"/>
+    </g>
+    <g stroke="#74e4ae" stroke-width="2.5">
+      <circle cx="125" cy="48" r="11"/><circle cx="125" cy="48" r="2" fill="#74e4ae"/>
+      <path d="M368 37v15m0 0c0-7 14-1 14-11"/>
+      <circle cx="368" cy="56" r="3.5"/><circle cx="382" cy="38" r="3.5"/>
+      <rect x="614" y="37" width="22" height="22" rx="3"/><path d="M620 44h10m-5-4v8m-5 5h10"/>
+      <path d="M868 42v10m14 0v-9q0-4-4-4h-3m3-3-3 3 3 3"/>
+      <circle cx="868" cy="39" r="3"/><circle cx="868" cy="56" r="3"/><circle cx="882" cy="56" r="3"/>
+    </g>
+  </g>
+  <g font-family="Segoe UI,Arial,sans-serif" text-anchor="middle">
+    <g fill="#f3f6f7" font-size="21" font-weight="600">
+      <text x="125" y="105">Pick an issue</text><text x="375" y="105">Build locally</text>
+      <text x="625" y="105">Review the diff</text><text x="875" y="105">Open a PR</text>
+    </g>
+    <g fill="#acb9c1" font-size="16">
+      <text x="125" y="132">GitHub dashboard</text><text x="375" y="132">Separate Git worktree</text>
+      <text x="625" y="132">Check changed files</text><text x="875" y="132">Link back to the issue</text>
+    </g>
+  </g>
+</svg>

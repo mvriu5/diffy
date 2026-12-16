@@ -11,6 +11,7 @@ mod workflow;
 use developer::*;
 use developer::{badge, title};
 use interactive::*;
+#[cfg(windows)]
 pub(super) use pictures::device_buttons;
 use pictures::*;
 use workflow::*;
@@ -484,6 +485,8 @@ impl Board {
     }
 
     pub(super) fn component_preview(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
+        #[cfg(not(windows))]
+        let _ = (t, cx);
         #[cfg(windows)]
         if let Some(url) = &t.inspector.url {
             return self.browser_preview(t, url, cx);

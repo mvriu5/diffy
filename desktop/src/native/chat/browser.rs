@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use super::*;
 
 pub(crate) fn http_url(raw: &str) -> Option<String> {

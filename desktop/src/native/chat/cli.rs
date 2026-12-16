@@ -988,6 +988,8 @@ pub fn chat(
         // A host that disallows nested jobs should still be able to run chats.
         let _ = job.assign(&child, false);
     }
+    #[cfg(unix)]
+    let process_group = format!("-{}", child.id());
     let freeze = |paused: bool| {
         #[cfg(windows)]
         {
@@ -996,11 +998,7 @@ pub fn chat(
         #[cfg(unix)]
         {
             Command::new("/bin/kill")
-                .args([
-                    if paused { "-STOP" } else { "-CONT" },
-                    "--",
-                    &format!("-{}", child.id()),
-                ])
+                .args([if paused { "-STOP" } else { "-CONT" }, "--", &process_group])
                 .status()
                 .is_ok_and(|s| s.success())
         }

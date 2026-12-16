@@ -22,6 +22,7 @@ pub(crate) struct Inspector {
     pub(super) commit_editors: HashMap<String, gpui::Entity<textfield::TextField>>,
     opened: HashSet<String>,
     open: bool,
+    slide: Option<(Instant, f32)>,
     width: Option<f32>,
     pub(super) collapsed: HashSet<String>,
     tab: Tab,
@@ -57,16 +58,50 @@ fn sidebar_fits_small_windows_and_keeps_chat_visible_when_docked() {
     assert_eq!(sidebar_width(1400., Some(690.)), 690.);
 }
 
+#[test]
+fn sidebar_reverses_without_jumping_and_finishes_at_each_edge() {
+    let mut panel = Inspector::default();
+    let start = Instant::now();
+    let duration = Duration::from_millis(motion::DIALOG_MS);
+    assert_eq!(panel.visible_fraction(start), 0.);
+    panel.set_open(true, start);
+    assert_eq!(panel.visible_fraction(start + duration), 1.);
+    let halfway = start + duration / 2;
+    let visible = panel.visible_fraction(halfway);
+    assert!(visible > 0. && visible < 1.);
+    panel.set_open(false, halfway);
+    assert_eq!(panel.visible_fraction(halfway), visible);
+    assert!(panel.visible_fraction(start + duration) < visible);
+    assert_eq!(panel.visible_fraction(halfway + duration), 0.);
+}
+
 impl Inspector {
+    fn visible_fraction(&self, now: Instant) -> f32 {
+        let target = if self.open { 1. } else { 0. };
+        let Some((start, from)) = self.slide else {
+            return target;
+        };
+        let elapsed = now.duration_since(start).as_secs_f32() * 1000.;
+        let t = (elapsed / motion::DIALOG_MS as f32).min(1.);
+        target + (from - target) * (1. - t).powi(3)
+    }
+
+    fn set_open(&mut self, open: bool, now: Instant) {
+        if self.open != open {
+            self.slide = Some((now, self.visible_fraction(now)));
+            self.open = open;
+        }
+    }
+
     pub(super) fn open_changes(&mut self) {
-        self.open = true;
+        self.set_open(true, Instant::now());
         self.tab = Tab::Changes;
     }
     pub(crate) fn open_url(&mut self, url: String) {
         self.device_width = None;
         self.navigation = self.navigation.wrapping_add(1);
         self.url = Some(url);
-        self.open = true;
+        self.set_open(true, Instant::now());
         self.tab = Tab::Preview;
     }
 
@@ -139,16 +174,30 @@ impl Board {
                 )
             })
             .on_click(cx.listener(move |b, _, _, cx| {
-                b.chat_mut().inspector.open = !open;
+                b.chat_mut().inspector.set_open(!open, Instant::now());
                 b.hover_tip("toggle-inspector", false, cx);
                 cx.notify();
             }))
     }
 
-    pub(crate) fn chat_inspector(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn chat_inspector(
+        &self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let t = self.conversation();
         let state = &t.inspector;
-        if !state.open {
+        let target = if state.open { 1. } else { 0. };
+        let visible = if cx.reduce_motion() {
+            target
+        } else {
+            state.visible_fraction(Instant::now())
+        };
+        if visible != target {
+            window.request_animation_frame();
+        }
+        if visible == 0. {
             return None;
         }
         let info = if t.cancel.is_some() {
@@ -158,6 +207,8 @@ impl Board {
         };
         let narrow = width < 850.;
         let size = sidebar_width(width, state.width);
+        // Keep the panel at full width while the chat takes up the hidden portion.
+        let offset = px(size * (visible - 1.));
         let id = t.id;
         let handle = div()
             .absolute()
@@ -228,7 +279,7 @@ impl Board {
                 .px_0()
                 .child(icon("close", MUTED))
                 .on_click(cx.listener(|b, _, _, cx| {
-                    b.chat_mut().inspector.open = false;
+                    b.chat_mut().inspector.set_open(false, Instant::now());
                     cx.notify()
                 })),
         );
@@ -381,7 +432,8 @@ impl Board {
                 .border_l_1()
                 .border_color(rgb(LINE))
                 .bg(rgb(SURFACE))
-                .when(narrow, |el| el.absolute().top_0().right_0().shadow_lg())
+                .when(narrow, |el| el.absolute().top_0().right(offset).shadow_lg())
+                .when(!narrow, |el| el.mr(offset))
                 .on_drag_move(cx.listener(
                     move |b, event: &gpui::DragMoveEvent<ResizeInspector>, _, cx| {
                         if event.drag(cx).0 == id && b.conversation().id == id {

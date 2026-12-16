@@ -1677,7 +1677,7 @@ impl Board {
             })
             .when(chat_open, |el| el.child(self.chat_header(cx)));
         let inspector = if chat_open {
-            self.chat_inspector(content_width, cx)
+            self.chat_inspector(content_width, window, cx)
         } else if self.docker_visible() {
             self.docker_inspector(content_width, cx)
         } else {

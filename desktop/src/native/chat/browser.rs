@@ -365,6 +365,8 @@ mod native {
             body.child(
                 gpui::canvas(
                     move |bounds, window, cx| {
+                        // WebView2 does not inherit the sliding panel's GPUI clip.
+                        let bounds = bounds.intersect(&window.content_mask().bounds);
                         if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
                             return;
                         }
@@ -437,10 +439,10 @@ fn embedded_browser_runs_local_app() {
     let finished = done.clone();
     struct Sample(gpui::Entity<Board>, String);
     impl Render for Sample {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.0.update(cx, |b, cx| {
                 b.browsers.begin_frame();
-                let panel = b.chat_inspector(1100., cx);
+                let panel = b.chat_inspector(1100., window, cx);
                 b.browsers.end_frame();
                 col()
                     .w(px(850.))

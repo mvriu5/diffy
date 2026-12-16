@@ -47,6 +47,22 @@ impl Thread {
 }
 
 impl Board {
+    fn show_cleanup_alert(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(4));
+        let task = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |board, cx| {
+                board.cleanup_alert = None;
+                cx.notify();
+            });
+        });
+        // Replacing the task cancels the previous alert's timer.
+        self.cleanup_alert = Some((message, task));
+        cx.notify();
+    }
+
     pub(super) fn delete_chat_with_worktree(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(t) = self.chat.get(id) else { return };
         let managed = t.tree.as_ref().is_some_and(|tree| !tree.direct());
@@ -66,7 +82,10 @@ impl Board {
         if let Some((tree, pushed)) = candidate {
             self.cleanup_tree(id, tree, pushed, true, cx);
         } else if managed {
-            self.error = Some("Chat deleted. Could not verify worktree ownership. Files kept.");
+            self.show_cleanup_alert(
+                "Chat deleted. Could not verify worktree ownership. Files kept.",
+                cx,
+            );
         }
     }
 
@@ -107,7 +126,7 @@ impl Board {
                 if b.chat.file != owner { return; }
                 if deleted {
                     if result.is_err() {
-                        b.error = Some("Chat deleted. Worktree kept because Gitboard could not safely remove it.");
+                        b.show_cleanup_alert("Chat deleted. Worktree kept because Gitboard could not safely remove it.", cx);
                     }
                 } else if let Some(t) = b.chat.get_mut(id) {
                     t.busy = false;

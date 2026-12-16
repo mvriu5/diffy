@@ -344,6 +344,7 @@ struct Board {
     saved: bool,
     scroll: [gpui::ScrollHandle; 7],
     error: Option<&'static str>,
+    cleanup_alert: Option<(&'static str, gpui::Task<()>)>,
     tab: usize,
     filter: usize,
     compact: bool,
@@ -1877,6 +1878,28 @@ impl Board {
         })
         .children(closing)
         .children(self.lightbox(content_size(window), cx))
+        .children(self.cleanup_alert.as_ref().map(|(message, _)| {
+            row()
+                .absolute()
+                .bottom(px(24.))
+                .left(px(16.))
+                .right(px(16.))
+                .justify_center()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(rgb(GOLD))
+                        .text_size(px(13.))
+                        .child(*message)
+                        .bg(rgb(BG))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .rounded(px(10.))
+                        .px(px(16.))
+                        .py(px(10.))
+                        .shadow_md(),
+                )
+        }))
     }
 }
 impl Board {

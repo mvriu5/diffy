@@ -480,20 +480,16 @@ impl Board {
             );
         }
         // Page actions sit on the todo page itself, right of the filters.
-        let reloading = self.busy && self.api.is_some();
+        let reloading = self.busy && self.api.is_some() && self.polling.show_loading();
         let refresh = ghost()
             .id("refresh")
-            .when(reloading, |el| {
-                el.tab_stop(false)
-                    .cursor_default()
-                    .child(motion::spin(icon("refresh", MUTED)))
-            })
+            .when(reloading, |el| el.child(motion::spin(icon("refresh", MUTED))))
             .when(!reloading, |el| el.child(icon("refresh", MUTED)))
             .w(px(BUTTON_HEIGHT))
             .px_0()
             .justify_center()
             .side_tip("refresh", self, cx, || tooltip_label("Refresh", FG))
-            .when(!reloading && self.api.is_some(), |el| {
+            .when(self.api.is_some(), |el| {
                 el.on_click(cx.listener(|b, _, _, cx| b.action("refresh", cx)))
             });
         let actions = row()
@@ -513,6 +509,13 @@ impl Board {
                 .child(div().flex_1())
                 .child(actions),
         );
+        if self.busy
+            && data.assigned.is_empty()
+            && data.reviews.is_empty()
+            && self.polling.show_loading()
+        {
+            return body.child(motion::loading(dashboard_placeholder()));
+        }
         let statuses = self.status_sources();
         let grouped = filtered_groups(data, self.filter, self.preferences.group_bots());
         for section in self.preferences.order {

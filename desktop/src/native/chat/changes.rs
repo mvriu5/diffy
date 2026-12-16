@@ -1,5 +1,43 @@
 use super::*;
 
+#[derive(Debug, PartialEq, Eq)]
+enum PublishStep {
+    CommitPush,
+    Push,
+    NewPull,
+    Done,
+}
+
+fn publish_step(dirty: bool, existing: bool, head: &str, start: &str, pushed: &str) -> PublishStep {
+    if dirty {
+        PublishStep::CommitPush
+    } else if head.is_empty() || head == start {
+        PublishStep::Done
+    } else if head != pushed {
+        PublishStep::Push
+    } else if !existing {
+        PublishStep::NewPull
+    } else {
+        PublishStep::Done
+    }
+}
+
+#[test]
+fn publish_actions_follow_the_destination_and_commit_state() {
+    use PublishStep::*;
+    for existing in [true, false] {
+        assert_eq!(publish_step(true, existing, "old", "old", ""), CommitPush);
+        assert_eq!(publish_step(false, existing, "old", "old", ""), Done);
+        assert_eq!(publish_step(false, existing, "new", "old", ""), Push);
+        assert_eq!(
+            publish_step(true, existing, "new", "old", "new"),
+            CommitPush
+        );
+    }
+    assert_eq!(publish_step(false, true, "new", "old", "new"), Done);
+    assert_eq!(publish_step(false, false, "new", "old", "new"), NewPull);
+}
+
 #[derive(Default)]
 pub(super) enum CommitState {
     #[default]
@@ -63,6 +101,11 @@ impl Board {
         if t.busy || t.diff.is_empty() || !matches!(t.commit_state, CommitState::Empty) {
             return;
         }
+        if t.tree.as_ref().is_some_and(Tree::direct) {
+            t.commit_message = t.live.local_message();
+            t.commit_state = CommitState::Generated;
+            return;
+        }
         let request = Arc::new(());
         t.commit_state = CommitState::Pending(request.clone());
         let files = V::Array(self.tabs.review().files.clone());
@@ -91,57 +134,93 @@ impl Board {
             return col().child(label("Worktree unavailable.", MUTED, 14.));
         };
         let id = t.id;
-        let mut page = col()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(
-                row()
-                    .gap(px(8.))
-                    .child(
-                        ghost()
-                            .id("return-chat")
-                            .child(icon("left", MUTED))
-                            .child("Chat")
-                            .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx))),
-                    )
-                    .child(
-                        self.repo_link(&tree.project.name, MUTED, 13., cx)
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .when(!t.origin_issue.is_empty(), |el| {
-                        let url = t.origin_issue.clone();
-                        el.child(
-                            ghost()
-                                .id("origin-issue")
-                                .child("Issue")
-                                .on_click(cx.listener(move |b, _, _, cx| b.open_target(&url, cx))),
+        let mut page =
+            col()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .when(!tree.direct(), |el| {
+                            el.child(
+                                ghost()
+                                    .id("return-chat")
+                                    .child(icon("left", MUTED))
+                                    .child("Chat")
+                                    .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx))),
+                            )
+                        })
+                        .when(!t.target_pr.is_empty() || !t.pr.is_empty(), |el| {
+                            let url = if t.target_pr.is_empty() {
+                                t.pr.clone()
+                            } else {
+                                t.target_pr.clone()
+                            };
+                            el.child(
+                                ghost().id("existing-pull").child("View PR").on_click(
+                                    cx.listener(move |b, _, _, cx| b.open_target(&url, cx)),
+                                ),
+                            )
+                        })
+                        .child(
+                            self.repo_link(&tree.project.name, MUTED, 13., cx)
+                                .min_w_0()
+                                .truncate(),
                         )
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        ghost()
-                            .size(px(28.))
-                            .px_0()
-                            .id("refresh-worktree")
-                            .child(icon("refresh", MUTED))
-                            .side_tip("refresh-worktree", self, cx, || {
-                                tooltip_label("Refresh changes", FG)
-                            })
-                            .on_click(cx.listener(|b, _, _, cx| {
-                                b.chat.watch = None;
-                                cx.notify()
-                            })),
-                    ),
-            )
-            .child(
-                label(format!("{} → {}", tree.branch, tree.base), FG, HEADING)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(28.))
-                    .truncate()
-                    .flex_none(),
-            );
+                        .when(!t.origin_issue.is_empty(), |el| {
+                            let url = t.origin_issue.clone();
+                            el.child(
+                                ghost().id("origin-issue").child("Issue").on_click(
+                                    cx.listener(move |b, _, _, cx| b.open_target(&url, cx)),
+                                ),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            ghost()
+                                .size(px(28.))
+                                .px_0()
+                                .id("refresh-worktree")
+                                .child(icon("refresh", MUTED))
+                                .side_tip("refresh-worktree", self, cx, || {
+                                    tooltip_label("Refresh changes", FG)
+                                })
+                                .on_click(cx.listener(|b, _, _, cx| {
+                                    b.chat.watch = None;
+                                    cx.notify()
+                                })),
+                        ),
+                )
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .flex_none()
+                        .child(label("Commit to", MUTED, 13.))
+                        .child(
+                            label(tree.branch.clone(), FG, HEADING)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(px(28.))
+                                .whitespace_normal(),
+                        ),
+                )
+                .when(!tree.direct(), |page| {
+                    let (caption, branch) = if let Some(target) = &tree.merge {
+                        ("Push to", &target.branch)
+                    } else if t.pr.is_empty() {
+                        ("PR target", &tree.base)
+                    } else {
+                        ("PR created against", &tree.base)
+                    };
+                    page.child(
+                        row()
+                            .gap(px(8.))
+                            .flex_none()
+                            .child(label(caption, MUTED, 13.))
+                            .child(label(branch.clone(), FG, 13.).min_w_0().whitespace_normal()),
+                    )
+                });
         if !self.chat.store.projects.contains(&tree.project) {
             return page.child(label("Reconnect this repository in Settings.", MUTED, 13.));
         }
@@ -204,7 +283,7 @@ impl Board {
                     .min_h(px(96.))
                     .child(icon("check", GREEN))
                     .child(label(
-                        if tree.merge.as_ref().is_some_and(|m| m.pending) {
+                        if tree.merging() {
                             "No file changes. Commit to finish the merge."
                         } else {
                             "No uncommitted changes"
@@ -240,8 +319,12 @@ impl Board {
                 "Running Git…"
             }));
         }
-        let dirty = !t.diff.is_empty() || tree.merge.as_ref().is_some_and(|m| m.pending);
-        let pushed = !t.pushed.is_empty();
+        let dirty = !t.diff.is_empty() || tree.merging();
+        let existing = tree.merge.is_some() || !t.target_pr.is_empty() || !t.pr.is_empty();
+        let step = publish_step(dirty, existing, &t.live.head, &tree.start, &t.pushed);
+        if step == PublishStep::Done && t.notice.is_empty() {
+            panel = panel.child(label("No changes to push", MUTED, 13.));
+        }
         if dirty
             && self
                 .tabs
@@ -257,28 +340,37 @@ impl Board {
         }
         if let Some(action) = t.live.confirm {
             let (title, question) = match action {
-                Action::Commit => (
-                    "Commit",
-                    format!(
-                        "Commit all non-ignored changes to {} with message “{}”?",
-                        tree.branch, t.commit_message
-                    ),
-                ),
-                Action::Push => (
-                    "Push",
-                    match &tree.merge {
+                Action::CommitPush | Action::Push => {
+                    let destination = match &tree.merge {
+                        Some(m) if !t.review_threads.is_empty() => format!(
+                            "Push to {} on {} and resolve unchanged review threads ({})?",
+                            m.branch,
+                            m.repo,
+                            t.review_threads.len()
+                        ),
                         Some(m) => format!(
                             "Update the existing pull request by pushing to {} on {}?",
                             m.branch, m.repo
                         ),
                         None => format!("Push {} to {}?", tree.branch, tree.project.name),
-                    },
-                ),
+                    };
+                    if action == Action::CommitPush {
+                        (
+                            "Commit and Push",
+                            format!(
+                                "Commit all non-ignored changes as “{}”. {destination}",
+                                t.commit_message
+                            ),
+                        )
+                    } else {
+                        ("Push", destination)
+                    }
+                }
                 Action::Pr { draft } => (
                     if draft {
                         "Create draft PR"
                     } else {
-                        "Create PR"
+                        "Open Pull Request"
                     },
                     format!(
                         "Create “{}” from {} into {} on {}{} and assign it to you?",
@@ -287,10 +379,22 @@ impl Board {
                         tree.base,
                         tree.project.name,
                         t.issue_number(&tree.project.name)
-                            .map(|n| format!(" with ‘Refs #{n}’ in the description"))
+                            .map(|n| format!(" with ‘Closes #{n}’ in the description"))
                             .unwrap_or_default()
                     ),
                 ),
+                Action::RenameBranch => {
+                    let Some(issue) = t.legacy_issue_branch() else {
+                        return panel;
+                    };
+                    (
+                        "Rename branch",
+                        format!(
+                            "Rename this local branch to {}? A numeric suffix is added if the name is taken. Your changes stay in this worktree.",
+                            issue.name
+                        ),
+                    )
+                }
                 Action::Remove => (
                     "Remove worktree",
                     "Remove this clean worktree? The branch will be kept.".to_string(),
@@ -329,7 +433,45 @@ impl Board {
                         ),
                 );
         }
-        if dirty || (pushed && t.pr.is_empty()) {
+        if t.legacy_issue_branch().is_some() {
+            panel = panel.child(
+                ghost()
+                    .id("rename-issue-branch")
+                    .child("Use issue branch name")
+                    .on_click(cx.listener(|b, _, _, cx| {
+                        b.chat_mut().live.confirm = Some(Action::RenameBranch);
+                        cx.notify();
+                    })),
+            );
+        }
+        if !existing
+            && !tree.direct()
+            && let Some(base) = &t.live.suggested_target
+            && base != &tree.base
+        {
+            let id = t.id;
+            let base = base.clone();
+            panel = panel.child(
+                ghost().id("use-default-target")
+                    .child(format!("Use {base} as PR target"))
+                    .side_tip("use-default-target", self, cx, || tooltip_label("Changes only the proposed PR target. Files and commits stay unchanged.", FG))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        if let Some(thread) = b.chat.get_mut(id)
+                            && !thread.busy && thread.pr.is_empty() && thread.target_pr.is_empty()
+                            && thread.live.suggested_target.as_ref() == Some(&base)
+                            && let Some(tree) = thread.tree.as_mut()
+                            && tree.merge.is_none() && !tree.direct()
+                        {
+                            tree.base = base.clone();
+                            thread.live.confirm = None;
+                            thread.live.suggested_target = None;
+                            b.save_chat();
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        if dirty || step == PublishStep::NewPull {
             panel = panel
                 .child(label(
                     if dirty {
@@ -365,45 +507,22 @@ impl Board {
                 }
             }
         }
-        for (action, key, caption, enabled) in [
-            (
-                Action::Commit,
-                "commit",
-                "Commit",
-                dirty && !t.commit_message.trim().is_empty(),
-            ),
-            (Action::Push, "push", "Push", !dirty),
-            (
-                Action::Pr { draft: false },
-                "pr",
-                "Create PR",
-                !dirty && pushed && t.pr.is_empty() && !t.message.trim().is_empty(),
-            ),
-            (
-                Action::Pr { draft: true },
-                "draft-pr",
-                "Create draft PR",
-                !dirty && pushed && t.pr.is_empty() && !t.message.trim().is_empty(),
-            ),
-        ] {
-            if matches!(action, Action::Pr { draft: true }) && (!pushed || !t.pr.is_empty()) {
-                continue;
-            }
-            if matches!(action, Action::Pr { .. }) && !t.pr.is_empty() {
-                let url = t.pr.clone();
-                panel = panel.child(
-                    button("Open pull request")
-                        .id("open-pr")
-                        .on_click(cx.listener(move |b, _, _, cx| b.open_target(&url, cx))),
-                );
-                continue;
-            }
-            let highlight = match action {
-                Action::Commit => dirty,
-                Action::Push => !pushed,
-                Action::Pr { draft } => pushed && !draft,
-                _ => false,
+        let actions: &[(Action, &str, &str)] = match step {
+            PublishStep::CommitPush => &[(Action::CommitPush, "commit-push", "Commit and Push")],
+            PublishStep::Push => &[(Action::Push, "push", "Push")],
+            PublishStep::NewPull => &[
+                (Action::Pr { draft: false }, "pr", "Open Pull Request"),
+                (Action::Pr { draft: true }, "draft-pr", "Create draft PR"),
+            ],
+            PublishStep::Done => &[],
+        };
+        for &(action, key, caption) in actions {
+            let enabled = match action {
+                Action::CommitPush => !t.commit_message.trim().is_empty(),
+                Action::Pr { .. } => !t.message.trim().is_empty(),
+                _ => true,
             };
+            let highlight = !matches!(action, Action::Pr { draft: true });
             panel = panel.child(
                 button(caption)
                     .id(key)
@@ -419,16 +538,19 @@ impl Board {
                     }),
             );
         }
-        panel.when(!dirty, |el| {
-            el.child(
-                ghost()
-                    .id("remove-worktree")
-                    .child("Remove worktree…")
-                    .on_click(cx.listener(|b, _, _, cx| {
-                        b.chat_mut().live.confirm = Some(Action::Remove);
-                        cx.notify()
-                    })),
-            )
-        })
+        panel.when(
+            !dirty && !tree.direct() && step != PublishStep::Push,
+            |el| {
+                el.child(
+                    ghost()
+                        .id("remove-worktree")
+                        .child("Remove worktree…")
+                        .on_click(cx.listener(|b, _, _, cx| {
+                            b.chat_mut().live.confirm = Some(Action::Remove);
+                            cx.notify()
+                        })),
+                )
+            },
+        )
     }
 }

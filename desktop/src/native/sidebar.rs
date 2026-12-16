@@ -19,10 +19,11 @@ impl Board {
             (4, "chat", "Chat"),
             (5, "notes", "Notes"),
             (2, "actions", "Actions"),
+            (docker::PAGE, "docker", "Docker"),
             (1, "review", "Review"),
             (3, "notifications", "Notifications"),
-            (6, "settings", "Settings"),
-            (7, "profile", "Profile"),
+            (7, "settings", "Settings"),
+            (8, "profile", "Profile"),
         ] {
             if name == "notifications" {
                 rail = rail.child(div().flex_1());
@@ -114,7 +115,7 @@ impl Board {
                 .side_tip(name, self, cx, || tooltip_label(title, FG))
                 .on_click(cx.listener(move |b, _, _, cx| {
                     b.hover_tip(name, false, cx);
-                    if index < 6 {
+                    if index <= docker::PAGE {
                         b.visit_section(index, cx)
                     } else {
                         b.action(name, cx)

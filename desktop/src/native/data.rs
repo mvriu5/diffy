@@ -36,7 +36,7 @@ pub(super) fn page_data(api: &Backend, path: &str, number: Option<u64>) -> Resul
               PROJECT
             }
             ... on PullRequest {
-              pullState:state headRefName additions deletions PULL_DETAILS
+              pullState:state additions deletions PULL_DETAILS
             }
           }
         }}"#.replace("PULL_DETAILS",PULL_DETAILS)
@@ -114,7 +114,7 @@ const PROJECT: &str = r#"projectItems(first:1,includeArchived:false){nodes{id pr
 // Only reuse fields versioned by the item. CI, permissions, project status,
 // blockers, review decisions and links are fetched even when updatedAt is unchanged.
 const ISSUE_FIELDS: &str = "number title url author{login avatarUrl(size:40)}";
-const PR_FIELDS: &str = "number title url author{login avatarUrl(size:40)} changedFiles assignees(first:10){nodes{login avatarUrl(size:40)}}";
+const PR_FIELDS: &str = "number title body url author{login avatarUrl(size:40)} changedFiles assignees(first:10){nodes{login avatarUrl(size:40)}}";
 pub(super) const SNAPSHOT: &str = "overview-v1";
 
 #[derive(Default, Clone)]
@@ -132,6 +132,7 @@ fn same_version(old: &V, new: &V) -> bool {
         && old["headRefOid"] == new["headRefOid"]
         && old["__typename"] == new["__typename"]
         && repo(old) == repo(new)
+        && (!pr(old) || old["body"].is_string())
         && old["title"].is_string()
         && old["number"].is_number()
         && old["url"].is_string()
@@ -141,6 +142,7 @@ fn restore_fields(item: &mut V, old: &V) {
     for key in [
         "number",
         "title",
+        "body",
         "url",
         "author",
         "changedFiles",
@@ -288,7 +290,7 @@ impl Overview {
         if rows.is_empty() {
             return false;
         }
-        let query = "query($ids:[ID!]!){viewer{login} nodes(ids:$ids){id ... on Issue{updatedAt repository{nameWithOwner}} ... on PullRequest{updatedAt headRefOid repository{nameWithOwner}}}}";
+        let query = "query($ids:[ID!]!){viewer{login} nodes(ids:$ids){id ... on Issue{updatedAt repository{nameWithOwner}} ... on PullRequest{updatedAt headRefOid baseRefOid mergeable mergeStateStatus repository{nameWithOwner}}}}";
         for batch in rows.chunks(100) {
             let ids: Vec<_> = batch.iter().map(|v| &v["id"]).collect();
             let Ok(reply) = request(json!({"query":query,"variables":{"ids":ids}})) else {
@@ -304,6 +306,9 @@ impl Overview {
                         && v["updatedAt"] == old["updatedAt"]
                         && repo(v) == repo(old)
                         && v["headRefOid"] == old["headRefOid"]
+                        && v["baseRefOid"] == old["baseRefOid"]
+                        && v["mergeable"] == old["mergeable"]
+                        && v["mergeStateStatus"] == old["mergeStateStatus"]
                 })
             {
                 return false;
@@ -313,8 +318,39 @@ impl Overview {
     }
 }
 
-pub fn overview(api: &Backend, previous: Option<&Overview>) -> Result<Overview> {
-    overview_with(&|body| api.json("/graphql", Some(body)), previous)
+#[derive(Clone, Copy)]
+pub enum SearchPart {
+    Reviews,
+    Assigned,
+    Authored,
+}
+
+impl Overview {
+    pub fn include(&mut self, part: SearchPart, mut rows: Vec<Arc<V>>) {
+        match part {
+            SearchPart::Reviews => {
+                self.reviews = rows;
+                return;
+            }
+            SearchPart::Assigned => std::mem::swap(&mut self.assigned, &mut rows),
+            SearchPart::Authored => {}
+        }
+        let known: HashSet<_> = self
+            .assigned
+            .iter()
+            .map(|v| text(v, "id").to_owned())
+            .collect();
+        self.assigned
+            .extend(rows.into_iter().filter(|v| !known.contains(text(v, "id"))));
+    }
+}
+
+pub fn overview(
+    api: &Backend,
+    previous: Option<&Overview>,
+    publish: impl Fn(SearchPart, &V, &[Arc<V>]) + Sync,
+) -> Result<Overview> {
+    stream_overview(&|body| api.json("/graphql", Some(body)), previous, publish)
 }
 
 // The assignee search misses PRs assigned to a teammate. Load only missing
@@ -390,9 +426,18 @@ fn add_linked_pulls(
     Ok(())
 }
 
+#[cfg(test)]
 fn overview_with(
     request: &(impl Fn(V) -> Result<V> + Sync),
     previous: Option<&Overview>,
+) -> Result<Overview> {
+    stream_overview(request, previous, |_, _, _| {})
+}
+
+fn stream_overview(
+    request: &(impl Fn(V) -> Result<V> + Sync),
+    previous: Option<&Overview>,
+    publish: impl Fn(SearchPart, &V, &[Arc<V>]) + Sync,
 ) -> Result<Overview> {
     let index: Index = previous
         .into_iter()
@@ -406,6 +451,7 @@ fn overview_with(
                 "is:open is:pr review-requested:@me archived:false sort:updated-desc",
                 &index,
             )
+            .inspect(|(viewer, rows)| publish(SearchPart::Reviews, viewer, rows))
         });
         // Issues you opened belong on your list too, even when nobody assigned them to you.
         let authored = scope.spawn(|| {
@@ -414,26 +460,25 @@ fn overview_with(
                 "is:open is:issue author:@me archived:false sort:updated-desc",
                 &index,
             )
+            .inspect(|(viewer, rows)| publish(SearchPart::Authored, viewer, rows))
         });
         let assigned = search(
             request,
             "is:open assignee:@me archived:false sort:updated-desc",
             &index,
-        );
+        )
+        .inspect(|(viewer, rows)| publish(SearchPart::Assigned, viewer, rows));
         let (_, reviews) = reviews.join().map_err(|_| "GitHub search failed.")??;
         let (viewer, mut assigned) = assigned?;
         let (_, authored) = authored.join().map_err(|_| "GitHub search failed.")??;
         add_linked_pulls(request, &mut assigned, &reviews, &index)?;
-        for item in authored {
-            if !assigned.iter().any(|a| a["id"] == item["id"]) {
-                assigned.push(item)
-            }
-        }
-        Ok::<_, &'static str>(Overview {
+        let mut data = Overview {
             viewer,
             assigned,
             reviews,
-        })
+        };
+        data.include(SearchPart::Authored, authored);
+        Ok::<_, &'static str>(data)
     })
 }
 
@@ -550,17 +595,49 @@ pub fn filtered_groups(
     grouped
 }
 
+pub(super) fn branch_issue(branch: &str) -> Option<u64> {
+    let (kind, slug) = branch.split_once('/')?;
+    if !matches!(kind, "feature" | "feat" | "fix") || slug.contains('/') {
+        return None;
+    }
+    let slug = slug.strip_prefix('#').unwrap_or(slug);
+    let id = slug.split('-').next()?;
+    if !id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok().filter(|n| *n > 0)
+}
+
 fn referenced_issues(pull: &V) -> impl Iterator<Item = u64> + '_ {
-    text(pull, "body").lines().filter_map(|line| {
-        let line = line.trim().to_ascii_lowercase();
-        line.strip_prefix("closes #")
-            .or_else(|| line.strip_prefix("refs #"))?
-            .parse()
-            .ok()
-    })
+    let mut references = text(pull, "body")
+        .lines()
+        .filter_map(|line| {
+            let (keyword, id) = line.trim().split_once(" #")?;
+            if !keyword.eq_ignore_ascii_case("closes") && !keyword.eq_ignore_ascii_case("refs") {
+                return None;
+            }
+            id.parse().ok()
+        })
+        .peekable();
+    // Recover older PRs without an explicit link, including ones from the push banner.
+    let inferred = if references.peek().is_none()
+        && nodes(&pull["closingIssuesReferences"]["nodes"]).is_empty()
+    {
+        branch_issue(text(pull, "headRefName"))
+    } else {
+        None
+    };
+    references.chain(inferred)
 }
 
 impl Overview {
+    pub(super) fn issue(&self, repository: &str, n: u64) -> Option<&V> {
+        self.assigned
+            .iter()
+            .find(|row| !pr(row) && number(row) == n && repo(row).eq_ignore_ascii_case(repository))
+            .map(Arc::as_ref)
+    }
+
     pub fn has_pull(&self, issue: &V) -> bool {
         !nodes(&issue["related"]["nodes"]).is_empty()
             || !nodes(&issue["closedByPullRequestsReferences"]["nodes"]).is_empty()
@@ -667,7 +744,7 @@ impl PendingPulls {
         let pull = json!({
             "__typename":"PullRequest", "id":created["node_id"], "number":created["number"],
             "title":created["title"], "url":created["html_url"], "body":body,
-            "repository":{"nameWithOwner":repo_name}, "headRefOid":created["head"]["sha"],
+            "repository":{"nameWithOwner":repo_name}, "headRefOid":created["head"]["sha"], "headRefName":created["head"]["ref"],
             "isDraft":created["draft"], "author":data.viewer, "assignees":{"nodes":[data.viewer]},
             "reviewRequests":{"nodes":reviewers.iter().map(|login| json!({"requestedReviewer":{"login":login}})).collect::<Vec<_>>()}
         });
@@ -884,6 +961,31 @@ mod performance_tests {
     }
 
     #[test]
+    fn cached_conflict_requires_current_base_and_merge_status() {
+        let old = json!({"id":"p","__typename":"PullRequest","updatedAt":"t",
+            "headRefOid":"head","baseRefOid":"base","mergeable":"CONFLICTING",
+            "mergeStateStatus":"DIRTY","repository":{"nameWithOwner":"org/repo"}});
+        let data = Overview {
+            viewer: json!({"login":"me"}),
+            reviews: vec![Arc::new(old.clone())],
+            ..Default::default()
+        };
+        let valid = |row: &V| {
+            data.validate_with(|_| Ok(json!({"data":{"viewer":{"login":"me"},"nodes":[row]}})))
+        };
+        assert!(valid(&old));
+        for (field, value) in [
+            ("baseRefOid", "new"),
+            ("mergeable", "MERGEABLE"),
+            ("mergeStateStatus", "CLEAN"),
+        ] {
+            let mut fresh = old.clone();
+            fresh[field] = json!(value);
+            assert!(!valid(&fresh));
+        }
+    }
+
+    #[test]
     fn cached_preview_requires_access_to_every_item_and_the_same_viewer() {
         let data = Overview {
             viewer: json!({"login":"me"}),
@@ -900,4 +1002,82 @@ mod performance_tests {
         assert!(!valid("me", json!([row("B")])));
         assert!(!data.validate_with(|_| Err("offline")));
     }
+}
+
+#[test]
+fn partial_search_preserves_assigned_metadata_in_either_order() {
+    for assigned_first in [true, false] {
+        let mut data = Overview::default();
+        let assigned = vec![Arc::new(json!({"id":"one","links":true}))];
+        let authored = vec![Arc::new(json!({"id":"one"})), Arc::new(json!({"id":"two"}))];
+        if assigned_first {
+            data.include(SearchPart::Assigned, assigned);
+            data.include(SearchPart::Authored, authored);
+        } else {
+            data.include(SearchPart::Authored, authored);
+            data.include(SearchPart::Assigned, assigned);
+        }
+        assert_eq!(data.assigned.len(), 2);
+        assert_eq!(data.assigned[0]["links"], true);
+        assert_eq!(data.assigned[1]["id"], "two");
+    }
+}
+
+#[test]
+fn failed_issue_close_restores_its_position_after_refresh() {
+    let mut pending = PendingPulls::default();
+    let mut data = Overview {
+        assigned: vec![
+            Arc::new(json!({"id":"A"})),
+            Arc::new(json!({"id":"B","__typename":"Issue"})),
+        ],
+        ..Default::default()
+    };
+    let mut refresh = data.clone();
+    let saved = pending.begin_remove(&mut data, "B");
+    pending.reconcile(&mut refresh);
+    assert_eq!(refresh.assigned.len(), 1);
+    pending.finish_remove(&mut refresh, "B", saved, false);
+    assert_eq!(refresh.assigned[1]["id"], "B");
+    assert!(!pending.hidden("B"));
+}
+
+#[test]
+fn older_branch_links_are_scoped_and_explicit_references_win() {
+    let issue = Arc::new(json!({"id":"I","number":452,"repository":{"nameWithOwner":"a/b"}}));
+    let mut pull = Arc::new(
+        json!({"id":"P","__typename":"PullRequest","headRefName":"feature/452-test-login","repository":{"nameWithOwner":"a/b"}}),
+    );
+    let linked = |pull: &Arc<V>| links(&[&issue, pull]).1.contains("P");
+    assert!(linked(&pull));
+    let data = Overview {
+        assigned: vec![issue.clone(), pull.clone()],
+        ..Default::default()
+    };
+    assert!(data.has_pull(&issue));
+    assert_eq!(
+        filtered_groups(&data, 1, false).values().flatten().count(),
+        2
+    );
+    Arc::make_mut(&mut pull)["body"] = json!("Refs #453");
+    assert!(!linked(&pull));
+    Arc::make_mut(&mut pull)["body"] = json!("");
+    Arc::make_mut(&mut pull)["repository"]["nameWithOwner"] = json!("other/repo");
+    assert!(!linked(&pull));
+    assert_eq!(
+        branch_issue("feat/#446-require-current-password"),
+        Some(446)
+    );
+    assert_eq!(branch_issue("codex/gitboard-452-0"), None);
+    assert_eq!(branch_issue("fix/452x-something"), None);
+    assert_eq!(branch_issue("feature/0-test"), None);
+}
+
+#[test]
+fn refreshed_pulls_keep_explicit_issue_links_after_cache_reuse() {
+    let old = json!({"__typename":"PullRequest","id":"P","number":459,"url":"https://github.com/org/app/pull/459","title":"Login","updatedAt":"t","body":"Summary\n\nRefs #452","repository":{"nameWithOwner":"org/app"}});
+    let mut fresh = json!({"__typename":"PullRequest","id":"P","updatedAt":"t","headRefName":"feature/123-old","repository":{"nameWithOwner":"org/app"}});
+    assert!(same_version(&old, &fresh));
+    restore_fields(&mut fresh, &old);
+    assert_eq!(referenced_issues(&fresh).collect::<Vec<_>>(), [452]);
 }

@@ -67,21 +67,50 @@ fn git(dir: &Path, args: &[&str], auth: Option<&str>) -> Result<Output> {
         Err(FAILED)
     }
 }
-fn merge(dir: &Path, ancestor: &str, base: &str, head: &str, auth: Option<&str>) -> Result<String> {
-    let output = git(
+// Read existing objects through an alternate. Keep merge results, config and
+// merge drivers isolated from the checkout and its linked worktrees.
+pub fn local_conflicts(objects: &str, format: &str, base: &str, head: &str) -> Result<String> {
+    if objects.contains(['\n', '\r']) || !Path::new(objects).is_absolute() {
+        return Err(FAILED);
+    }
+    let temp = tempfile::tempdir().map_err(|_| FAILED)?;
+    let dir = temp.path();
+    git(
         dir,
         &[
-            "merge-tree",
-            "--write-tree",
-            "--name-only",
-            "--no-messages",
-            "-z",
-            &format!("--merge-base={ancestor}"),
-            base,
-            head,
+            "init",
+            "--bare",
+            "--template=",
+            &format!("--object-format={format}"),
         ],
-        auth,
+        None,
     )?;
+    std::fs::write(dir.join("objects/info/alternates"), format!("{objects}\n"))
+        .map_err(|_| FAILED)?;
+    merge(dir, None, base, head, None)
+}
+
+fn merge(
+    dir: &Path,
+    ancestor: Option<&str>,
+    base: &str,
+    head: &str,
+    auth: Option<&str>,
+) -> Result<String> {
+    let ancestor_arg = ancestor.map(|sha| format!("--merge-base={sha}"));
+    let mut args = vec![
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+    ];
+    args.extend(ancestor_arg.as_deref());
+    args.extend([base, head]);
+    let output = git(dir, &args, auth)?;
+    if ancestor.is_none() && output.status.success() {
+        return Ok("No merge conflicts.".into());
+    }
     let paths = output
         .stdout
         .split(|b| *b == 0)
@@ -154,7 +183,7 @@ impl Backend {
             ],
             Some(&auth),
         )?;
-        merge(dir, ancestor, base, head, Some(&auth))
+        merge(dir, Some(ancestor), base, head, Some(&auth))
     }
 }
 #[test]
@@ -185,8 +214,24 @@ fn lists_conflicts_not_every_changed_file() {
     run(&["checkout", "--detach", &ancestor]);
     std::fs::write(p.join("clean.txt"), "clean").unwrap();
     let head = commit("head\n");
+    let objects = String::from_utf8(
+        run(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    let format = String::from_utf8(run(&["rev-parse", "--show-object-format"]).stdout).unwrap();
+    let preview = |a, b| local_conflicts(objects.trim(), format.trim(), a, b).unwrap();
+    let before = run(&["count-objects"]).stdout;
+    assert_eq!(preview(&base, &head), "name with spaces.txt");
+    assert_eq!(preview(&ancestor, &head), "No merge conflicts.");
+    assert_eq!(run(&["count-objects"]).stdout, before);
     assert_eq!(
-        merge(p, &ancestor, &base, &head, None).unwrap(),
+        merge(p, Some(&ancestor), &base, &head, None).unwrap(),
         "name with spaces.txt"
     );
 }

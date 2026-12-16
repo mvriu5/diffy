@@ -4,6 +4,8 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Live {
+    pub head: String,
+    pub(super) suggested_target: Option<String>,
     pub confirm: Option<Action>,
     files: Vec<Change>,
     pub(super) error: Option<&'static str>,
@@ -47,6 +49,7 @@ pub(super) struct Change {
     added: usize,
     removed: usize,
     lines: Vec<String>,
+    columns: usize,
     truncated: bool,
 }
 fn parse(names: &str, patch: &str) -> Result<Vec<Change>> {
@@ -65,6 +68,7 @@ fn parse(names: &str, patch: &str) -> Result<Vec<Change>> {
                 added: 0,
                 removed: 0,
                 lines: Vec::new(),
+                columns: 0,
                 truncated: false,
             });
             hunk = false;
@@ -102,6 +106,9 @@ fn parse(names: &str, patch: &str) -> Result<Vec<Change>> {
                 file.truncated = true;
             }
             budget = budget.saturating_sub(shown.len() + 1);
+            file.columns = file
+                .columns
+                .max(shown.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum());
             file.lines.push(shown);
         } else {
             file.truncated = true;
@@ -189,6 +196,7 @@ impl Preview {
                 status: file.status,
                 added: file.added,
                 removed: file.removed,
+                columns: file.columns,
                 truncated: truncated || lines.len() < file.added + file.removed,
                 lines,
             });
@@ -304,6 +312,14 @@ fn preview_excludes_existing_work_and_limits_long_diffs() {
 }
 
 impl Change {
+    fn visible_rows(&self, collapsed: &HashSet<String>) -> usize {
+        if collapsed.contains(&self.name) {
+            1
+        } else {
+            1 + self.lines.len() + usize::from(self.truncated)
+        }
+    }
+
     fn counts(&self) -> Div {
         row()
             .flex_none()
@@ -444,12 +460,14 @@ impl Board {
                 let current = tree.clone();
                 let result = executor
                     .spawn(async move {
-                        let stamp = current.fingerprint()?;
+                        let (stamp, head) = current.fingerprint()?;
                         if Some(stamp) == previous {
                             return Ok(None);
                         }
                         let (names, patch) = current.live_patch()?;
-                        parse(&names, &patch).map(|changes| Some((stamp, changes, patch)))
+                        let target = (previous.is_none()).then(|| current.suggested_target());
+                        parse(&names, &patch)
+                            .map(|changes| Some((stamp, head, changes, patch, target)))
                     })
                     .await;
                 let Ok(Some(running)) = this.update(cx, |b, cx| {
@@ -459,8 +477,15 @@ impl Board {
                     }
 
                     match result {
-                        Ok(Some((stamp, files, patch))) => {
+                        Ok(Some((stamp, head, files, patch, target))) => {
+                            if let Some(target) = target {
+                                thread.live.suggested_target = target;
+                            }
                             previous = Some(stamp);
+                            if thread.live.head != head {
+                                thread.live.head = head;
+                                thread.live.confirm = None;
+                            }
                             if thread.diff != patch {
                                 thread.live.confirm = None;
                                 if patch.is_empty()
@@ -514,38 +539,15 @@ impl Board {
     pub(crate) fn chat_header(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         if t.id == 0 {
-            return div();
+            return row()
+                .justify_end()
+                .flex_none()
+                .px(px(18.))
+                .pt(px(8.))
+                .child(self.inspector_toggle(cx));
         }
         let mut controls = row().flex_wrap().gap(px(5.));
         if let Some(tree) = &t.tree {
-            controls = controls.child(
-                row()
-                    .gap(px(5.))
-                    .id("tree-name")
-                    .child(icon("branch", MUTED).size(px(14.)))
-                    .child(
-                        label(tree.branch.clone(), MUTED, 12.)
-                            .max_w(px(if self.compact { 150. } else { 300. }))
-                            .truncate(),
-                    )
-                    .side_tip("tree-name", self, cx, || {
-                        tips::Popup::Command(format!(
-                            "{} → {}\n{}",
-                            tree.branch,
-                            tree.base,
-                            tree.path.display()
-                        ))
-                    }),
-            );
-            let label =
-                if !self.chat.store.projects.contains(&tree.project) || t.live.error.is_some() {
-                    "Changes !".into()
-                } else if t.live.loaded {
-                    format!("Changes ({})", t.live.files.len())
-                } else {
-                    "Changes …".into()
-                };
-            controls = controls.child(self.tree_popup("tree-files", label, "review-tab", cx));
             if let Some(editor) = self
                 .chat
                 .editors
@@ -572,7 +574,7 @@ impl Board {
                                 })),
                         )
                         .when(self.chat.editors.len() > 1, |el| {
-                            el.child(self.tree_popup("tree-editors", String::new(), "", cx))
+                            el.child(self.editor_popup(cx))
                         }),
                 );
             } else {
@@ -614,25 +616,186 @@ impl Board {
                     .child(controls)
                     .when(!t.busy, |el| {
                         el.child(self.chat_icon("delete", "trash", "Delete chat", cx))
-                    }),
+                    })
+                    .child(self.inspector_toggle(cx)),
             )
     }
-    fn tree_popup(
-        &self,
-        key: &'static str,
-        title: String,
-        glyph: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn inspector_changes(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
+        let mut panel = col().flex_1().min_h_0().overflow_hidden();
+        let message = if t.tree.is_none() {
+            Some("File changes appear here when the agent works in a worktree.")
+        } else if t
+            .tree
+            .as_ref()
+            .is_some_and(|tree| !self.chat.store.projects.contains(&tree.project))
+        {
+            Some("Reconnect this project in Settings.")
+        } else if let Some(e) = t.live.error {
+            Some(e)
+        } else if !t.live.loaded {
+            Some("Reading worktree…")
+        } else if t.live.files.is_empty() {
+            Some("No uncommitted changes")
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            panel = panel.child(label(message, MUTED, 13.).whitespace_normal().p(px(16.)));
+        } else {
+            let id = t.id;
+            let (mut count, mut added, mut removed) = (0, 0, 0);
+            let mut offsets = Vec::with_capacity(t.live.files.len());
+            let mut columns = 0;
+            for file in &t.live.files {
+                if !t.inspector.collapsed.contains(&file.name) {
+                    columns = columns.max(file.columns);
+                }
+                offsets.push(count);
+                count += file.visible_rows(&t.inspector.collapsed);
+                added += file.added;
+                removed += file.removed;
+            }
+            let all_closed = t
+                .live
+                .files
+                .iter()
+                .all(|file| t.inspector.collapsed.contains(&file.name));
+            panel = panel.child(
+                row()
+                    .flex_none()
+                    .p(px(10.))
+                    .gap(px(6.))
+                    .child(
+                        ghost()
+                            .id("fold-all-changes")
+                            .px(px(5.))
+                            .child(motion::chevron(!all_closed, MUTED))
+                            .child(if all_closed {
+                                "Expand all"
+                            } else {
+                                "Collapse all"
+                            })
+                            .on_click(cx.listener(move |b, _, _, cx| {
+                                if let Some(thread) = b.chat.get_mut(id) {
+                                    thread.inspector.collapsed.clear();
+                                    if !all_closed {
+                                        thread.inspector.collapsed.extend(
+                                            thread.live.files.iter().map(|file| file.name.clone()),
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        label(format!("{} files", offsets.len()), MUTED, 12.)
+                            .min_w_0()
+                            .truncate()
+                            .flex_1(),
+                    )
+                    .child(label(format!("+{added}"), GREEN, 12.))
+                    .child(label(format!("−{removed}"), RED, 12.)),
+            );
+            let list = gpui::uniform_list(
+                ("side-diff", id),
+                count,
+                cx.processor(move |board, range: std::ops::Range<usize>, _, cx| {
+                    let Some(thread) = board.chat.get(id) else {
+                        return Vec::new();
+                    };
+                    range
+                        .map(|index| {
+                            let pos = offsets.partition_point(|start| *start <= index) - 1;
+                            let base = row()
+                                .h(px(24.))
+                                .min_w_full()
+                                .w(px(32. + columns as f32 * 7.3))
+                                .px(px(10.));
+                            let Some(file) = thread.live.files.get(pos) else {
+                                return base.into_any_element();
+                            };
+                            let line = index - offsets[pos];
+                            if line == 0 {
+                                let name = file.name.clone();
+                                let folded = thread.inspector.collapsed.contains(&name);
+                                let path = name.clone();
+                                return base
+                                    .id(("inspect-file", pos))
+                                    .child(
+                                        ghost()
+                                            .id(("fold-file", pos))
+                                            .size(px(23.))
+                                            .px_0()
+                                            .mr(px(4.))
+                                            .child(motion::chevron(!folded, FG))
+                                            .on_click(cx.listener(move |b, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(thread) = b.chat.get_mut(id) {
+                                                    let collapsed = &mut thread.inspector.collapsed;
+                                                    if !collapsed.remove(&path) {
+                                                        collapsed.insert(path.clone());
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                                    .child(file.title())
+                                    .child(icon("right", DIM))
+                                    .bg(rgb(ACTIVE))
+                                    .cursor_pointer()
+                                    .hover(|el| el.bg(rgb(HOVER)))
+                                    .on_click(cx.listener(move |b, _, _, cx| {
+                                        b.open_changes(Some(&name), cx)
+                                    }))
+                                    .into_any_element();
+                            }
+                            let Some(text) = file.lines.get(line - 1) else {
+                                return base
+                                    .child(label("Preview shortened", GOLD, 12.))
+                                    .into_any_element();
+                            };
+                            let bg = match text.as_bytes().first() {
+                                Some(b'+') => 0x102114,
+                                Some(b'-') => 0x231211,
+                                Some(b'@') => 0x0f1723,
+                                _ => BG,
+                            };
+                            base.bg(rgb(bg))
+                                .font_family("Geist Mono")
+                                .text_color(rgb(FG))
+                                .text_size(px(12.))
+                                .whitespace_nowrap()
+                                .child(review::code_line(text))
+                                .into_any_element()
+                        })
+                        .collect()
+                }),
+            )
+            .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+            .size_full();
+            panel = panel.child(div().flex_1().min_h_0().child(list));
+        }
+        panel.when(t.tree.is_some(), |el| {
+            el.child(
+                div()
+                    .mt_auto()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .p(px(8.))
+                    .child(self.manage_changes(cx)),
+            )
+        })
+    }
+
+    fn editor_popup(&self, cx: &mut Context<Self>) -> Div {
+        let key = "tree-editors";
         let t = self.conversation();
         let open = t.menu == key;
         let button = ghost()
             .px(px(6.))
             .gap(px(5.))
             .id(key)
-            .when(!glyph.is_empty(), |el| {
-                el.child(icon(glyph, MUTED).size(px(14.))).child(title)
-            })
             .child(motion::dropdown(open))
             .when(open, |el| el.bg(rgb(ACTIVE)))
             .on_click(cx.listener(move |b, _, _, cx| {
@@ -646,59 +809,16 @@ impl Board {
         if !open {
             return field;
         }
-        let tree = t.tree.as_ref().unwrap();
-        let mut popup = select_list("tree-menu", if key == "tree-editors" { 210. } else { 370. });
-        match key {
-            "tree-editors" => {
-                for (i, editor) in self.chat.editors.iter().cloned().enumerate() {
-                    popup = popup.child(
-                        select_option(("launch", i), false)
-                            .child(editor.icon())
-                            .child(editor.name)
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                b.open_tree_editor(editor.clone(), cx)
-                            })),
-                    );
-                }
-            }
-            _ => {
-                let mut files = col()
-                    .id("worktree-files")
-                    .max_h(px(268.))
-                    .overflow_y_scroll();
-                if !self.chat.store.projects.contains(&tree.project) {
-                    files = files
-                        .child(label("Reconnect this project in Settings.", MUTED, 13.).p(px(8.)));
-                } else if let Some(e) = t.live.error {
-                    files = files.child(label(e, RED, 12.).whitespace_normal().p(px(8.)));
-                } else if t.live.files.is_empty() {
-                    files = files.child(
-                        label(
-                            if t.live.loaded {
-                                "No uncommitted changes"
-                            } else {
-                                "Reading worktree…"
-                            },
-                            MUTED,
-                            13.,
-                        )
-                        .p(px(8.)),
-                    );
-                } else {
-                    for (i, file) in t.live.files.iter().enumerate() {
-                        let name = file.name.clone();
-                        files = files.child(
-                            select_option(("changed", i), false)
-                                .child(file.title())
-                                .on_click(cx.listener(move |b, _, _, cx| {
-                                    b.open_changes(Some(&name), cx);
-                                })),
-                        );
-                    }
-                }
-                popup = popup.child(files);
-                popup = popup.child(self.manage_changes(cx));
-            }
+        let mut popup = select_list("tree-menu", 210.);
+        for (i, editor) in self.chat.editors.iter().cloned().enumerate() {
+            popup = popup.child(
+                select_option(("launch", i), false)
+                    .child(editor.icon())
+                    .child(editor.name)
+                    .on_click(
+                        cx.listener(move |b, _, _, cx| b.open_tree_editor(editor.clone(), cx)),
+                    ),
+            );
         }
         field.child(floating(popup.on_mouse_down_out(cx.listener(
             move |b, _, _, cx| {
@@ -711,9 +831,8 @@ impl Board {
         ))))
     }
     fn manage_changes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        select_option("manage-changes", false)
-            .child(icon("branch", MUTED))
-            .child("Review & manage changes")
+        primary(self.accent, button("Review & manage changes").w_full())
+            .id("manage-changes")
             .on_click(cx.listener(|b, _, _, cx| {
                 b.open_changes(None, cx);
             }))
@@ -763,6 +882,19 @@ impl Board {
         state.loaded = true;
     }
 }
+#[test]
+fn collapsed_files_keep_the_header_when_the_diff_changes() {
+    let mut files = parse("a.rs\0b.rs\0", "diff --git a/a.rs b/a.rs\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/b.rs b/b.rs\n@@ -0,0 +1 @@\n+added").unwrap();
+    let closed = HashSet::from(["a.rs".to_string()]);
+    files[0].truncated = true;
+    assert_eq!(files[0].visible_rows(&closed), 1);
+    assert_eq!(files[1].visible_rows(&closed), 3);
+    files.swap(0, 1);
+    files[1].lines.push("+more".into());
+    assert_eq!(files[1].visible_rows(&closed), 1);
+    assert_eq!(files[1].visible_rows(&HashSet::new()), 6);
+}
+
 #[test]
 fn diff_groups_files_and_counts_only_hunks() {
     let files=parse("some file.rs\0new.txt\0","diff --git a/some file.rs b/some file.rs\n--- a/some file.rs\n+++ b/some file.rs\n@@ -1 +1 @@\n-before\n+after\ndiff --git a/new.txt b/new.txt\nnew file mode 100644\n@@ -0,0 +1 @@\n+new").unwrap();

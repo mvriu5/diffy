@@ -96,6 +96,9 @@ impl Board {
         if index == 2 {
             self.load_runs(cx)
         }
+        if index == docker::PAGE {
+            self.refresh_docker(cx);
+        }
         if index == 4 {
             self.autofocus = Some(Field::Prompt)
         }
@@ -128,6 +131,7 @@ impl Board {
             ("Dashboard", Action::Section(0)),
             ("Actions", Action::Section(2)),
             ("Notes", Action::Section(5)),
+            ("Docker", Action::Section(docker::PAGE)),
             ("Review requests", Action::Section(1)),
         ] {
             entries.push(Entry::new("Command", name, action))
@@ -351,7 +355,7 @@ impl Board {
                         },
                     ))),
             );
-        centered_dialog(panel)
+        centered_dialog(panel, cx)
     }
 }
 

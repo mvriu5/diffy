@@ -2,121 +2,84 @@ use super::*;
 fn muted(s: impl Into<gpui::SharedString>) -> Div {
     label(s, MUTED, 13.).whitespace_normal()
 }
-fn command_indices(steps: &[(usize, String)]) -> Vec<usize> {
-    steps
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (_, name))| (name == ai::chat_cli::COMMAND).then_some(i))
-        .collect()
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Text(std::ops::Range<usize>),
+    Activity(std::ops::Range<usize>),
+    Message(usize),
 }
 
-struct CommandPopover {
-    board: gpui::WeakEntity<Board>,
-    thread_id: u64,
-    index: usize,
-    expanded: std::collections::BTreeSet<usize>,
-}
-impl Render for CommandPopover {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(board) = self.board.upgrade() else {
-            return div();
-        };
-        let Some(t) = board.read(cx).chat.get(self.thread_id) else {
-            return div();
-        };
-        let (steps, details) = if let Some(turn) = t.turns.get(self.index) {
-            (&turn.steps, &turn.details)
-        } else {
-            (&t.partial.steps, &t.partial.details)
-        };
-        let commands = command_indices(steps);
-        let panel = tooltip_panel()
-            .w(px(
-                (f32::from(window.viewport_size().width) - 32.).clamp(140., 560.)
-            ))
-            .py(px(8.))
-            .gap(px(6.))
-            .child(
-                label(format!("Befehle ({})", commands.len()), FG, 13.)
-                    .font_weight(FontWeight::SEMIBOLD),
-            );
-        if !commands.iter().any(|i| details.contains_key(i)) {
-            return panel.child(muted(if self.index == t.turns.len() {
-                "Befehlsdetails werden geladen…"
-            } else {
-                "Befehlsdetails sind nur in der ursprünglichen Sitzung verfügbar."
-            }));
+fn timeline(text: &str, steps: &[(usize, String)], messages: &[Turn]) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut first = 0;
+    for i in 0..=messages.len() {
+        let (end, limit) = messages
+            .get(i)
+            .and_then(|m| m.sent_at)
+            .unwrap_or((text.len(), steps.len()));
+        let end = text.floor_char_boundary(end.min(text.len())).max(start);
+        let limit = limit.min(steps.len()).max(first);
+        while first < limit && steps[first].0 <= end {
+            let offset = steps[first].0;
+            let mut next = first + 1;
+            while next < limit && steps[next].0 == offset {
+                next += 1;
+            }
+            if let Some(chunk) = text.get(start..offset) {
+                if !chunk.trim().is_empty() {
+                    entries.push(Entry::Text(start..offset));
+                }
+                start = offset;
+                entries.push(Entry::Activity(first..next));
+            }
+            first = next;
         }
-        let mut list = col()
-            .id("command-list")
-            .w_full()
-            .gap(px(3.))
-            .max_h(px(
-                (f32::from(window.viewport_size().height) * 0.55).min(440.)
-            ))
-            .overflow_y_scroll();
-        for (number, i) in commands.into_iter().enumerate() {
-            let open = self.expanded.contains(&i);
-            let detail = details.get(&i);
-            let summary = detail
-                .and_then(|s| s.lines().find(|line| !line.trim().is_empty()))
-                .unwrap_or("Keine Details verfügbar");
-            let header = row()
-                .id(("command", i))
-                .gap(px(6.))
-                .px(px(6.))
-                .py(px(5.))
-                .rounded(px(5.))
-                .child(label(format!("{}", number + 1), MUTED, 12.))
-                .child(
-                    label(if open { "Befehl" } else { summary }.to_owned(), FG, 12.)
-                        .font_family("Geist Mono")
-                        .min_w_0()
-                        .flex_1()
-                        .truncate(),
-                )
-                .when(detail.is_some(), |el| {
-                    el.cursor_pointer()
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .child(icon(if open { "down" } else { "right" }, MUTED))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            cx.stop_propagation();
-                            if !view.expanded.remove(&i) {
-                                view.expanded.insert(i);
-                            }
-                            cx.notify()
-                        }))
-                });
-            list = list.child(col().flex_none().w_full().child(header).when_some(
-                detail.filter(|_| open),
-                |el, body| {
-                    el.child(
-                        label(body.replace('\t', "    "), FG, 12.)
-                            .font_family("Geist Mono")
-                            .whitespace_normal()
-                            .line_height(px(18.))
-                            .p(px(8.))
-                            .bg(rgb(BG))
-                            .rounded(px(6.))
-                            .min_w_0(),
-                    )
-                },
-            ));
+        if !text[start..end].trim().is_empty() {
+            entries.push(Entry::Text(start..end));
         }
-        panel.child(list)
+        start = end;
+        if i < messages.len() {
+            entries.push(Entry::Message(i));
+        }
     }
+    entries
 }
 
 #[test]
-fn commands_keep_their_detail_indices_across_other_activity() {
+fn live_messages_split_text_and_activity_in_send_order() {
+    let mut first = Turn::request("one".into(), &[], &[]);
+    first.sent_at = Some((2, 1));
+    let mut second = Turn::request("two".into(), &[], &[]);
+    second.sent_at = Some((2, 2));
     let steps = [
-        (0, "Denke nach".into()),
-        (0, ai::chat_cli::COMMAND.into()),
-        (4, "Lese Datei".into()),
-        (9, ai::chat_cli::COMMAND.into()),
+        (2, "Denke nach".into()),
+        (2, ai::chat_cli::COMMAND.into()),
+        (2, "Lese Datei".into()),
     ];
-    assert_eq!(command_indices(&steps), [1, 3]);
-    assert!(command_indices(&steps[..1]).is_empty());
+    use Entry::*;
+    assert_eq!(
+        timeline("ab", &steps[..1], &[first.clone()]),
+        [Text(0..2), Activity(0..1), Message(0)]
+    );
+    let saved = serde_json::to_string(&[first, second]).unwrap();
+    let messages: Vec<Turn> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(
+        timeline("abcd", &steps, &messages),
+        [
+            Text(0..2),
+            Activity(0..1),
+            Message(0),
+            Activity(1..2),
+            Message(1),
+            Activity(2..3),
+            Text(2..4)
+        ]
+    );
+    assert_eq!(
+        timeline("abcd", &steps, &[]),
+        [Text(0..2), Activity(0..3), Text(2..4)]
+    );
 }
 
 fn source_url(query: &str, kind: Option<bool>) -> Option<String> {
@@ -145,7 +108,6 @@ impl Board {
                     | "attached"
                     | "project"
                     | "model"
-                    | "tree-files"
                     | "tree-editors"
                     | "recent"
                     | "chat-mode"
@@ -158,87 +120,217 @@ impl Board {
         }
         false
     }
-    fn response(&self, thread: &Thread, index: usize, cx: &mut Context<Self>) -> Div {
-        let key = format!("chat-{}-{index}", thread.id);
+    fn user_message(&self, thread: &Thread, idx: usize, cx: &mut Context<Self>) -> Div {
+        let thread_id = thread.id;
+        let (text, attachments, queued) = if let Some(turn) = thread.turns.get(idx) {
+            (&turn.text, turn.attachment_names.as_slice(), false)
+        } else {
+            (
+                &thread.queued[idx - thread.turns.len()].prompt,
+                &[][..],
+                true,
+            )
+        };
+        let key = format!("copy-prompt-{thread_id}-{idx}-{queued}");
+        let bubble = col()
+            .gap(px(8.))
+            .when(!attachments.is_empty(), |bubble| {
+                let mut files = row().flex_wrap().gap(px(5.)).max_w_full();
+                for (i, name) in attachments.iter().enumerate() {
+                    let key = format!("sent-file-{}-{idx}-{i}", thread_id);
+                    files = files.child(
+                        row()
+                            .id(gpui::SharedString::from(key.clone()))
+                            .min_w_0()
+                            .max_w_full()
+                            .gap(px(5.))
+                            .rounded(px(6.))
+                            .bg(rgb(SURFACE))
+                            .px(px(7.))
+                            .py(px(4.))
+                            .child(icon("paperclip", self.accent.light).size(px(14.)))
+                            .child(
+                                label(name.clone(), FG, 12.)
+                                    .min_w_0()
+                                    .max_w(px(220.))
+                                    .truncate(),
+                            )
+                            .side_tip(key, self, cx, || tooltip_label(name.clone(), FG)),
+                    );
+                }
+                bubble.child(files)
+            })
+            .child(label(text.clone(), FG, 14.).whitespace_normal())
+            .when(queued, |bubble| bubble.child(muted("In Warteschlange")))
+            .bg(rgb(self.accent.dark))
+            .rounded(px(12.))
+            .py(px(10.))
+            .px(px(14.))
+            .min_w_0();
+        row()
+            .justify_end()
+            .items_end()
+            .gap(px(5.))
+            .min_w_0()
+            .child(
+                self.copy_button(
+                    key.clone(),
+                    text.clone(),
+                    gpui::SharedString::from(key.clone()),
+                    cx,
+                )
+                .side_tip(key, self, cx, || tooltip_label("Nachricht kopieren", FG)),
+            )
+            .child(bubble)
+    }
+
+    fn response(
+        &self,
+        thread: &Thread,
+        index: usize,
+        messages: &[Turn],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let anchor = index - messages.len();
+        let key = format!("chat-{}-{anchor}", thread.id);
+        let doc = thread
+            .turns
+            .get(index)
+            .map(Turn::document)
+            .unwrap_or(&thread.inspector.live_components);
         let (text, steps, details, active) = if let Some(turn) = thread.turns.get(index) {
             (&turn.text, &turn.steps, &turn.details, false)
         } else {
             let p = &thread.partial;
-            (&p.text, &p.steps, &p.details, p.active)
+            let paused = thread
+                .followups
+                .as_ref()
+                .is_some_and(|live| live.inbox.paused());
+            (&p.text, &p.steps, &p.details, p.active && !paused)
         };
-        let commands = command_indices(steps);
         let mut reply = col().min_w_0().gap(px(10.));
-        let mut start = 0;
-        for (i, (offset, step)) in steps.iter().enumerate() {
-            if step == ai::chat_cli::COMMAND && commands.first() != Some(&i) {
-                continue;
-            }
-            let Some(chunk) = text.get(start..*offset) else {
-                continue;
-            };
-            if !chunk.trim().is_empty() {
-                reply = reply.child(self.chat_answer(&format!("{key}-{i}"), chunk, cx));
-            }
-            start = *offset;
-            if step == ai::chat_cli::COMMAND {
-                let running = active && commands.last() == Some(&(steps.len() - 1));
-                let caption = format!("{step} ({})", commands.len());
-                let content = if running {
-                    motion::activity(&caption)
-                } else {
-                    muted(caption)
-                };
-                let board = cx.weak_entity();
-                let thread_id = thread.id;
-                reply = reply.child(
-                    row().child(
-                        row()
-                            .id(gpui::SharedString::from(format!("commands-{key}")))
-                            .gap(px(4.))
-                            .child(content)
-                            .child(icon("down", MUTED))
-                            .hoverable_tooltip(move |_, cx| {
-                                cx.new(|cx: &mut Context<CommandPopover>| {
-                                    if let Some(entity) = board.upgrade() {
-                                        cx.observe(&entity, |_, _, cx| cx.notify()).detach();
-                                    }
-                                    CommandPopover {
-                                        board: board.clone(),
-                                        thread_id,
-                                        index,
-                                        expanded: Default::default(),
-                                    }
-                                })
-                                .into()
-                            }),
-                    ),
-                );
-                continue;
-            }
-            let running = active && i + 1 == steps.len();
-            if running || (step != "Denke nach" && step != "Bereite Anfrage vor") {
-                let content = if running {
-                    motion::activity(step)
-                } else {
-                    muted(step.clone())
-                };
-                let id = format!("step-{key}-{i}");
-                reply = reply.child(row().child(
-                    content.id(gpui::SharedString::from(id.clone())).when_some(
-                        details.get(&i),
-                        |el, detail| {
-                            el.side_tip(id, self, cx, || tips::Popup::Command(detail.clone()))
-                        },
-                    ),
-                ));
-            }
+        if index == thread.turns.len() && !thread.partial.plan.is_empty() {
+            reply = reply.child(self.live_plan(&thread.partial.plan, cx));
         }
-        if !text[start..].trim().is_empty() {
-            reply = reply.child(self.chat_answer(&format!("{key}-end"), &text[start..], cx));
+        for entry in timeline(text, steps, messages) {
+            match entry {
+                Entry::Text(range) => {
+                    let start = range.start;
+                    reply = reply.child(self.chat_answer(
+                        &format!("{key}-{start}"),
+                        &text[range],
+                        start,
+                        doc,
+                        cx,
+                    ));
+                }
+                Entry::Message(i) => {
+                    reply = reply.child(self.user_message(thread, anchor + i, cx));
+                }
+                Entry::Activity(range) => {
+                    let running = active && range.end == steps.len();
+                    let actions: Vec<_> = range
+                        .clone()
+                        .filter(|i| {
+                            !matches!(steps[*i].1.as_str(), "Denke nach" | "Bereite Anfrage vor")
+                                || details.contains_key(i)
+                        })
+                        .collect();
+                    let last = range.end - 1;
+                    if actions.is_empty() && !running && steps[last].1 == "Bereite Anfrage vor" {
+                        continue;
+                    }
+                    let name = if running {
+                        last
+                    } else {
+                        actions.first().copied().unwrap_or(last)
+                    };
+                    let caption = if actions.len() > 1 {
+                        if actions.iter().all(|i| steps[*i].1 == steps[name].1) {
+                            format!("{} ({})", steps[name].1, actions.len())
+                        } else if running {
+                            format!("{} ({} Aktionen)", steps[name].1, actions.len())
+                        } else {
+                            format!("{} Aktionen", actions.len())
+                        }
+                    } else {
+                        steps[name].1.clone()
+                    };
+                    let activity = (anchor, range.start);
+                    let open = thread.expanded_activity.contains(&activity);
+                    let id = thread.id;
+                    let header = row()
+                        .id(gpui::SharedString::from(format!(
+                            "activity-{key}-{}",
+                            range.start
+                        )))
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .rounded(px(4.))
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .child(if running {
+                            motion::activity(&caption)
+                        } else {
+                            muted(caption)
+                        })
+                        .child(icon(if open { "down" } else { "right" }, MUTED))
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(t) = b.chat.get_mut(id) {
+                                if !t.expanded_activity.remove(&activity) {
+                                    t.expanded_activity.insert(activity);
+                                }
+                                cx.notify();
+                            }
+                        }));
+                    reply = reply.child(row().child(header));
+                    if open {
+                        let mut body = col()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .p(px(10.))
+                            .bg(rgb(SURFACE))
+                            .rounded(px(6.));
+                        if actions.is_empty() {
+                            body = body.child(muted(if running {
+                                "Agent arbeitet an der Antwort…"
+                            } else {
+                                "Keine weiteren Details verfügbar."
+                            }));
+                        }
+                        for i in actions {
+                            if let Some(detail) = details.get(&i) {
+                                body = body.child(muted(steps[i].1.clone())).child(
+                                    label(detail.replace('\t', "    "), FG, 12.)
+                                        .font_family("Geist Mono")
+                                        .whitespace_normal()
+                                        .line_height(px(18.))
+                                        .min_w_0(),
+                                );
+                            } else {
+                                let status = if index < thread.turns.len() {
+                                    "Keine weiteren Details verfügbar."
+                                } else {
+                                    "Keine Details empfangen."
+                                };
+                                body = body.child(muted(format!("{} · {status}", steps[i].1)));
+                            }
+                        }
+                        reply = reply.child(body);
+                    }
+                }
+            }
         }
         reply
     }
-    fn chat_answer(&self, key: &str, body: &str, cx: &mut Context<Self>) -> Div {
+    fn chat_answer(
+        &self,
+        key: &str,
+        body: &str,
+        base: usize,
+        doc: &components::Document,
+        cx: &mut Context<Self>,
+    ) -> Div {
         use pulldown_cmark::{Event, Parser, Tag, TagEnd};
         let mut answer = col().gap(px(10.)).min_w_0();
         let mut offset = 0;
@@ -295,6 +387,19 @@ impl Board {
                 Event::Text(s) if in_code => code.push_str(&s),
                 Event::End(TagEnd::CodeBlock) => {
                     offset = span.end;
+                    if lang == "gitboard"
+                        && let Some(view) = doc.inline(
+                            base + span.start,
+                            self,
+                            &format!("{key}-component-{}", span.start),
+                            cx,
+                        )
+                    {
+                        answer = answer.child(view);
+                        code.clear();
+                        in_code = false;
+                        continue;
+                    }
                     let id = format!("{key}-code-{offset}");
                     let bar = row()
                         .justify_between()
@@ -815,7 +920,7 @@ impl Board {
         }
         col().child(list)
     }
-    fn chat_model<'a>(&'a self, t: &'a Thread) -> (&'a str, &'a str) {
+    pub(super) fn chat_model<'a>(&'a self, t: &'a Thread) -> (&'a str, &'a str) {
         if t.provider.is_empty() {
             let p = text(&self.settings, "active");
             (p, text(&self.settings["models"], p))
@@ -848,7 +953,7 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.allow_chat_access(cx))),
                     ),
             );
-        centered_dialog(panel)
+        centered_dialog(panel, cx)
     }
     pub(crate) fn chat_footer(
         &self,
@@ -1041,9 +1146,10 @@ impl Board {
                 .unwrap_or("Repo".into());
             controls = controls.child(self.dropdown("project", repo, "repo", cx));
         }
-        controls = controls.child(self.dropdown("model", title, "", cx));
+        let model_picker = self.dropdown("model", title, "", cx);
         let accent = self.accent;
         let mut compose = col()
+            .relative()
             .id("chat-composer")
             .when(!t.busy, |el| {
                 el.drag_over(move |style, _: &gpui::ExternalPaths, _, _| {
@@ -1075,6 +1181,7 @@ impl Board {
                     el.child(
                         div()
                             .id("attached-files")
+                            .when(t.followups.is_some(), |el| el.mr(px(38.)))
                             .max_h(px(60.))
                             .overflow_y_scroll()
                             .child(chips),
@@ -1086,6 +1193,7 @@ impl Board {
                     .px(px(7.))
                     .pt(px(5.))
                     .id("chat-input")
+                    .when(t.followups.is_some(), |el| el.pr(px(45.)))
                     .capture_action(cx.listener(Self::paste_files))
                     .child(self.input(Field::Prompt))
                     .when(t.menu == "context" && !t.busy, |el| {
@@ -1095,28 +1203,13 @@ impl Board {
         let mut footer = row().gap(px(6.));
         if t.busy {
             footer = footer
+                .child(model_picker)
                 .when(t.cancel.is_none(), |el| {
                     el.child(motion::activity("Running Git…"))
                 })
-                .child(div().flex_1())
-                .when(t.cancel.is_some(), |el| {
-                    el.child(motion::stop_shimmer(
-                        button_base()
-                            .size(px(32.))
-                            .rounded_full()
-                            .px_0()
-                            .bg(rgb(0x646469))
-                            .child(div().size(px(12.)).rounded(px(2.)).bg(rgb(0xffffff)))
-                            .id("stop-agent")
-                            .side_tip("stop-agent", self, cx, || tooltip_label("Stop", FG))
-                            .on_click(cx.listener(|b, _, _, _| {
-                                if let Some(c) = &b.conversation().cancel {
-                                    c.store(true, Ordering::Relaxed);
-                                }
-                            })),
-                    ))
-                });
+                .child(div().flex_1());
         } else {
+            controls = controls.child(model_picker);
             if t.mode == Mode::Agent && !self.preferences.agent_full_access {
                 let allowed = t.full_access;
                 controls = controls.child(
@@ -1151,9 +1244,14 @@ impl Board {
                         })),
                 );
             }
+            footer = footer.child(controls.child(div().flex_1()));
+        }
+        if !t.busy || t.followups.is_some() {
             #[cfg(windows)]
-            let controls = controls.child(div().flex_1()).child(self.microphone(cx));
-            footer = footer.child(controls).child(
+            {
+                footer = footer.child(self.microphone(cx));
+            }
+            footer = footer.child(
                 primary(
                     self.accent,
                     button_base().size(px(32.)).rounded_full().px_0(),
@@ -1167,6 +1265,42 @@ impl Board {
             );
         }
         compose = compose.child(footer);
+        if let Some(live) = &t.followups {
+            let paused = live.inbox.paused();
+            let name = if paused {
+                "resume-agent"
+            } else {
+                "pause-agent"
+            };
+            let tip = if paused {
+                "Resume agent · Shift-click to stop"
+            } else {
+                "Pause agent · Shift-click to stop"
+            };
+            compose = compose.child(
+                ghost()
+                    .absolute()
+                    .top(px(10.))
+                    .right(px(10.))
+                    .size(px(32.))
+                    .px_0()
+                    .rounded_full()
+                    .id(name)
+                    .child(icon(name, if paused { accent.light } else { FG }))
+                    .side_tip(name, self, cx, move || tooltip_label(tip, FG))
+                    .on_click(cx.listener(move |b, event: &gpui::ClickEvent, _, cx| {
+                        if event.modifiers().shift {
+                            if let Some(cancel) = &b.conversation().cancel {
+                                cancel.store(true, Ordering::Relaxed);
+                            }
+                        } else if let Some(live) = &b.conversation().followups {
+                            live.inbox.toggle_pause();
+                        }
+                        b.hover_tip(name, false, cx);
+                        cx.notify();
+                    })),
+            );
+        }
         let mut refs = row().gap(px(8.)).flex_wrap();
         let mut has_refs = false;
         for (index, link) in t
@@ -1192,6 +1326,17 @@ impl Board {
         }
         if has_refs {
             area = area.child(refs);
+        }
+        if let Some(next) = t.queued.front() {
+            let model = if next.model.is_empty() {
+                &next.provider
+            } else {
+                &next.model
+            };
+            area = area.child(muted(format!(
+                "Queued ({}) · Next model: {model}",
+                t.queued.len()
+            )));
         }
         if !t.notice.is_empty() {
             area = area.child(muted(t.notice.clone()));
@@ -1222,6 +1367,81 @@ impl Board {
             scroll.scroll_to_bottom()
         }
     }
+    fn recent_chat_row(&self, chat: &Thread, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = chat.id;
+        let agent =
+            chat.mode == Mode::Agent || chat.tree.as_ref().is_some_and(|tree| !tree.direct());
+        let has_work = agent || chat.tree.is_some();
+        let mut info = col().flex_1().min_w_0().gap(px(5.)).child(
+            row()
+                .gap(px(8.))
+                .min_w_0()
+                .child(label(chat.title.clone(), FG, 14.).min_w_0().truncate())
+                .when(agent, |el| {
+                    el.child(badge(self.accent.light, "Agent".into()).flex_none())
+                })
+                .when(has_work && !self.compact, |el| {
+                    el.child(chat.status_label())
+                }),
+        );
+        if has_work {
+            if self.compact {
+                info = info.child(chat.status_label());
+            }
+            if let Some(repo) = chat.worktree_label() {
+                info = info.child(
+                    label(repo.clone(), MUTED, 12.)
+                        .font_family("Geist Mono")
+                        .truncate()
+                        .id(("recent-project", id))
+                        .side_tip(format!("recent-project-{id}"), self, cx, || {
+                            tooltip_panel().child(label(repo, FG, 13.)).when_some(
+                                chat.tree.as_ref(),
+                                |el, tree| {
+                                    el.child(
+                                        label(tree.path.display().to_string(), MUTED, 12.)
+                                            .whitespace_normal(),
+                                    )
+                                },
+                            )
+                        }),
+                );
+            }
+            if let Some(step) = chat.agent_activity() {
+                info = info.child(label(step.to_owned(), self.accent.light, 12.).truncate());
+            }
+        }
+        row()
+            .id(("recent", id))
+            .p(px(12.))
+            .gap(px(10.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER)))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
+                    b.chat.menu_position = e.position;
+                    b.chat.target_id = id;
+                    b.chat.draft.menu = "recent";
+                    cx.stop_propagation();
+                    cx.notify()
+                }),
+            )
+            .child(icon(if chat.pinned { "pin" } else { "discussion" }, MUTED))
+            .child(info)
+            .when(!has_work, |el| {
+                el.when(chat.busy, |el| el.child(dot(self.accent.light)))
+                    .when_some(chat.project.as_ref(), |el, p| {
+                        el.child(label(p.name.clone(), DIM, 12.).max_w(px(180.)).truncate())
+                    })
+            })
+            .when_some(chat.tree.as_ref(), |el, tree| {
+                el.child(self.changes_button(id, tree, "View changes", cx))
+            })
+            .child(icon("right", DIM))
+            .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx)))
+    }
+
     fn recent_menu(&self, chat: &Thread, cx: &mut Context<Self>) -> Div {
         let id = chat.id;
         let mut menu =
@@ -1231,6 +1451,24 @@ impl Board {
                     cx.notify();
                 }
             }));
+        for (key, caption, url) in [
+            ("issue", "Open issue", &chat.origin_issue),
+            ("pr", "Open PR", &chat.pr),
+        ] {
+            if !url.is_empty() {
+                let url = url.clone();
+                menu = menu.child(
+                    select_option(key, false)
+                        .child(icon(key, self.accent.light).size(px(14.)))
+                        .child(label(caption, FG, 13.))
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            b.chat.draft.menu = "";
+                            b.open_target(&url, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+        }
         for (key, glyph, caption) in [
             ("pin", "pin", if chat.pinned { "Unpin" } else { "Pin" }),
             ("rename", "pencil", "Rename"),
@@ -1318,7 +1556,7 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.confirm_chat_name(cx))),
                     ),
             );
-        centered_dialog(panel)
+        centered_dialog(panel, cx)
     }
     pub(crate) fn delete_chat_panel(&self, cx: &mut Context<Self>) -> Div {
         let id = self.chat.target_id;
@@ -1332,9 +1570,9 @@ impl Board {
             .child(muted(
                 "This permanently deletes the local conversation history.",
             ))
-            .when_some(t.tree.as_ref(), |el, tree| {
+            .when_some(t.tree.as_ref().filter(|tree| !tree.direct()), |el, tree| {
                 el.child(muted(format!(
-                    "Files and branch will remain. Manage the worktree with Git at {}",
+                    "Gitboard will remove the worktree if clean and backed up. The local branch stays. Worktree: {}",
                     tree.path.display()
                 )))
             })
@@ -1359,16 +1597,12 @@ impl Board {
                                     return;
                                 }
                                 b.action("close", cx);
-                                match b.chat.delete_thread(id) {
-                                    Ok(true) => b.tabs.close_chat(id),
-                                    Ok(false) => (),
-                                    Err(_) => b.error = Some("Could not delete chat history."),
-                                }
+                                b.delete_chat_with_worktree(id, cx);
                                 cx.notify()
                             })),
                     ),
             );
-        centered_dialog(panel)
+        centered_dialog(panel, cx)
     }
     pub(super) fn chat_icon(
         &self,
@@ -1398,12 +1632,10 @@ impl Board {
             ));
         }
         if t.id == 0 {
-            let agents = self.agent_list(None, cx);
-            let margin = if agents.is_some() { 12. } else { 56. };
-            page = page.children(agents).child(
+            page = page.child(
                 col()
                     .items_center()
-                    .mt(px(margin))
+                    .mt(px(56.))
                     .gap(px(12.))
                     .child(icon("discussion", self.accent.light).size(px(28.)))
                     .child(
@@ -1436,56 +1668,20 @@ impl Board {
                 ));
             }
             page = page.child(examples);
-            for (pinned, heading) in [(true, "Pinned"), (false, "Recent chats")] {
-                let mut threads = self
-                    .chat
-                    .store
-                    .threads
-                    .iter()
-                    .filter(|t| t.pinned == pinned)
-                    .peekable();
-                if threads.peek().is_none() {
-                    continue;
-                }
+            let threads = &self.chat.store.threads;
+            if !threads.is_empty() {
                 page = page.child(
-                    label(heading, MUTED, 13.)
+                    label("Recent chats", MUTED, 13.)
                         .mt(px(18.))
                         .font_weight(FontWeight::SEMIBOLD),
                 );
                 let mut list = card();
-                for chat in threads {
-                    let id = chat.id;
-                    list = list.child(
-                        row()
-                            .id(gpui::SharedString::from(format!("recent-{id}")))
-                            .p(px(12.))
-                            .gap(px(10.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)))
-                            .on_mouse_down(
-                                gpui::MouseButton::Right,
-                                cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
-                                    b.chat.menu_position = e.position;
-                                    b.chat.target_id = id;
-                                    b.chat.draft.menu = "recent";
-                                    cx.stop_propagation();
-                                    cx.notify()
-                                }),
-                            )
-                            .child(icon(if pinned { "pin" } else { "discussion" }, MUTED))
-                            .child(
-                                label(chat.title.clone(), FG, 14.)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate(),
-                            )
-                            .when(chat.busy, |el| el.child(dot(self.accent.light)))
-                            .when_some(chat.project.as_ref(), |el, p| {
-                                el.child(label(p.name.clone(), DIM, 12.).max_w(px(180.)).truncate())
-                            })
-                            .child(icon("right", DIM))
-                            .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx))),
-                    );
+                for chat in threads
+                    .iter()
+                    .filter(|t| t.pinned)
+                    .chain(threads.iter().filter(|t| !t.pinned))
+                {
+                    list = list.child(self.recent_chat_row(chat, cx));
                 }
                 page = page.child(list);
             }
@@ -1496,61 +1692,42 @@ impl Board {
             }
             return page;
         }
+        let mut pending = 0;
         for (idx, turn) in t.turns.iter().enumerate() {
+            if turn.user && turn.sent_at.is_some() {
+                pending += 1;
+                continue;
+            }
+            let messages = &t.turns[idx - pending..idx];
+            pending = 0;
             if turn.user {
-                page = page.child(
-                    col()
-                        .gap(px(8.))
-                        .when(!turn.attachment_names.is_empty(), |bubble| {
-                            let mut files = row().flex_wrap().gap(px(5.)).max_w_full();
-                            for (i, name) in turn.attachment_names.iter().enumerate() {
-                                let key = format!("sent-file-{}-{idx}-{i}", t.id);
-                                files = files.child(
-                                    row()
-                                        .id(gpui::SharedString::from(key.clone()))
-                                        .min_w_0()
-                                        .max_w_full()
-                                        .gap(px(5.))
-                                        .rounded(px(6.))
-                                        .bg(rgb(SURFACE))
-                                        .px(px(7.))
-                                        .py(px(4.))
-                                        .child(icon("paperclip", self.accent.light).size(px(14.)))
-                                        .child(
-                                            label(name.clone(), FG, 12.)
-                                                .min_w_0()
-                                                .max_w(px(220.))
-                                                .truncate(),
-                                        )
-                                        .side_tip(key, self, cx, || {
-                                            tooltip_label(name.clone(), FG)
-                                        }),
-                                );
-                            }
-                            bubble.child(files)
-                        })
-                        .child(label(turn.text.clone(), FG, 14.).whitespace_normal())
-                        .bg(rgb(self.accent.dark))
-                        .rounded(px(12.))
-                        .py(px(10.))
-                        .px(px(14.))
-                        .max_w_full()
-                        .ml_auto(),
-                );
+                // A failed or interrupted run may have no assistant response.
+                for i in idx - messages.len()..idx {
+                    page = page.child(self.user_message(t, i, cx));
+                }
+                page = page.child(self.user_message(t, idx, cx));
                 if let Some(preview) = &turn.preview
                     && !(idx + 1 == t.turns.len() && t.cancel.is_some())
                 {
                     page = page.child(preview.render(false));
                 }
             } else {
-                page = page.child(self.response(t, idx, cx));
+                page = page.child(self.response(t, idx, messages, cx));
             }
         }
+        let messages = &t.turns[t.turns.len() - pending..];
         if t.busy && t.cancel.is_some() {
-            page = page.child(self.response(t, t.turns.len(), cx));
+            page = page.child(self.response(t, t.turns.len(), messages, cx));
             if let Some(preview) = t.turns.last().and_then(|turn| turn.preview.as_ref()) {
                 page = page.child(preview.render(true));
             }
+        } else {
+            for i in t.turns.len() - pending..t.turns.len() {
+                page = page.child(self.user_message(t, i, cx));
+            }
+        }
+        for i in 0..t.queued.len() {
+            page = page.child(self.user_message(t, t.turns.len() + i, cx));
         }
         page
     }
@@ -1578,6 +1755,19 @@ struct Table {
     rows: Vec<Vec<String>>,
     cell: String,
 }
+pub(super) fn component_table(
+    board: &Board,
+    key: &str,
+    columns: &[String],
+    rows: impl Iterator<Item = Vec<String>>,
+    cx: &mut Context<Board>,
+) -> Div {
+    let mut table = Table::new(vec![pulldown_cmark::Alignment::None; columns.len()]);
+    table.rows.push(columns.to_vec());
+    table.rows.extend(rows);
+    table.render(board, key, cx)
+}
+
 impl Table {
     fn new(align: Vec<pulldown_cmark::Alignment>) -> Self {
         Self {

@@ -33,8 +33,11 @@ pub(crate) fn bone(width: f32, height: f32) -> Div {
         .rounded(px(SMALL_RADIUS))
         .bg(rgb(ACTIVE))
 }
+pub(crate) fn dashboard_placeholder() -> Div {
+    skeleton_rows(false, col().gap(px(GROUP_GAP)))
+}
 pub(crate) fn skeleton(actions: bool) -> Div {
-    let mut list = col().gap(px(GROUP_GAP)).child(
+    let list = col().gap(px(GROUP_GAP)).child(
         row()
             .h(px(BUTTON_HEIGHT))
             .gap(px(CONTROL_GAP))
@@ -43,6 +46,9 @@ pub(crate) fn skeleton(actions: bool) -> Div {
                 el.child(bone(104., 12.)).child(bone(66., 12.))
             }),
     );
+    skeleton_rows(actions, list)
+}
+fn skeleton_rows(actions: bool, mut list: Div) -> Div {
     let mut at = 0;
     for count in if actions { [3, 6, 4] } else { [4, 3, 2] } {
         let mut group = card();

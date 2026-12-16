@@ -37,6 +37,8 @@ impl Board {
             Field::GitMessage => &mut self.chat_mut().message,
             Field::BaseBranch => &mut self.chat_mut().base,
             Field::RepoName => &mut self.chat.repo_name,
+            Field::DockerImage => &mut self.docker.image,
+            Field::DockerFilter => &mut self.docker.filter,
             Field::Title => &mut self.form.title,
             Field::Body => &mut self.form.body,
             Field::Comment => &mut self.comment.body,
@@ -55,7 +57,7 @@ impl Board {
         match field {
             Field::Palette => self.filter_palette(),
             Field::CommitMessage => self.chat_mut().edit_commit_message(),
-            Field::Prompt if self.chat_mut().prompt.ends_with('@') => {
+            Field::Prompt if self.chat_mut().can_pick_context() => {
                 self.chat_mut().prompt.pop();
                 self.chat_mut().search.clear();
                 self.chat_mut().menu = "context";

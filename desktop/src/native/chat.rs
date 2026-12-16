@@ -6,14 +6,23 @@ use std::{
 };
 pub(super) const PROMPT_HEIGHT: f32 = 76.;
 mod attachments;
+mod branch;
+use branch::IssueBranch;
+pub(super) mod browser;
 mod changes;
+mod cleanup;
+mod components;
 mod context;
 #[cfg(windows)]
 mod dictation;
 mod editor;
+mod github;
+mod inspector;
 mod interface;
 mod manager;
 mod picker;
+#[cfg(windows)]
+pub(super) mod preview_server;
 mod projects;
 mod repositories;
 mod worktree;
@@ -26,8 +35,39 @@ enum Mode {
     #[default]
     Agent,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PrTask {
+    Feedback,
+    Conflicts,
+    Both,
+}
+
+impl PrTask {
+    pub(super) fn select(feedback: bool, conflicts: bool) -> Option<Self> {
+        match (feedback, conflicts) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Feedback),
+            (false, true) => Some(Self::Conflicts),
+            (false, false) => None,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Feedback => "Build changes",
+            Self::Conflicts => "Fix merge conflict",
+            Self::Both => "Fix conflicts & build changes",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Turn {
+    // Position in the following assistant response when this live message was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_at: Option<(usize, usize)>,
+    #[serde(skip)]
+    components: std::sync::OnceLock<Arc<components::Document>>,
     #[serde(skip)]
     preview: Option<Arc<worktree::Preview>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -48,8 +88,14 @@ pub(super) struct Thread {
     turns: Vec<Turn>,
     links: Vec<String>,
     origin_issue: String,
-    conflict_pr: String,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    issue_title: String,
+    #[serde(alias = "conflict_pr")]
+    target_pr: String,
+    feedback: bool,
+    resolve_conflicts: bool,
+    review_threads: context::Feedback,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     needs_attention: bool,
     project: Option<Project>,
     tree: Option<Tree>,
@@ -85,17 +131,79 @@ pub(super) struct Thread {
     #[serde(skip)]
     partial: ai::chat_cli::Progress,
     #[serde(skip)]
+    expanded_activity: std::collections::BTreeSet<(usize, usize)>,
+    #[serde(skip)]
     notice: String,
     #[serde(skip)]
     diff: String,
     #[serde(skip)]
     live: worktree::Live,
     #[serde(skip)]
+    pub(super) inspector: inspector::Inspector,
+    #[serde(skip)]
     before_run: Option<worktree::Baseline>,
     #[serde(skip)]
     cancel: Option<Arc<AtomicBool>>,
+    #[serde(skip)]
+    followups: Option<LiveInput>,
+    #[serde(skip)]
+    queued: std::collections::VecDeque<QueuedPrompt>,
+}
+struct LiveInput {
+    provider: String,
+    model: String,
+    inbox: ai::chat_cli::Followups,
+}
+struct QueuedPrompt {
+    provider: String,
+    model: String,
+    prompt: String,
 }
 impl Thread {
+    fn send_followup(&mut self, prompt: String) {
+        let Some(live) = &self.followups else { return };
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            self.notice = "Run stopping. Send your message again when it finishes.".into();
+            return;
+        }
+        // Once a message is queued, later messages must not overtake it.
+        if !self.queued.is_empty()
+            || live.provider != self.provider
+            || live.model != self.model
+            || !live.inbox.send(prompt.clone())
+        {
+            self.queued.push_back(QueuedPrompt {
+                provider: self.provider.clone(),
+                model: self.model.clone(),
+                prompt,
+            });
+        } else {
+            let mut turn = Turn::request(prompt, &[], &[]);
+            turn.sent_at = Some((self.partial.text.len(), self.partial.steps.len()));
+            self.turns.push(turn);
+        }
+        self.prompt.clear();
+        self.notice.clear();
+        self.menu = "";
+    }
+
+    fn restore_queue(&mut self) {
+        while let Some(next) = self.queued.pop_back() {
+            if !self.prompt.is_empty() {
+                self.prompt.insert_str(0, "\n\n");
+            }
+            self.prompt.insert_str(0, &next.prompt);
+        }
+    }
+
+    pub(super) fn can_pick_context(&self) -> bool {
+        !self.busy && self.prompt.ends_with('@')
+    }
+
     fn has_full_access(&self, global: bool) -> bool {
         self.mode == Mode::Agent && (global || self.full_access)
     }
@@ -125,6 +233,7 @@ pub(super) struct State {
     pub repo_name: String,
     status: String,
     scanning: bool,
+    last_merge_check: Option<std::time::Instant>,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -147,7 +256,7 @@ impl State {
         self.matching_projects(name).map(|p| p.path.as_path())
     }
 
-    fn project_for_link(&self, link: &str) -> Option<Project> {
+    pub(super) fn project_for_link(&self, link: &str) -> Option<Project> {
         let (name, _) = context::parse(link)?;
         let mut candidates = self.matching_projects(&name);
         let first = candidates.next()?;
@@ -183,6 +292,7 @@ impl State {
             title: title(&format!("#{number} {issue_title}")),
             links: vec![url.to_owned()],
             origin_issue: url.to_owned(),
+            issue_title: issue_title.to_owned(),
             project: self.project_for_link(url),
             mode: Mode::Agent,
             prompt: format!(
@@ -192,18 +302,36 @@ impl State {
         })
     }
 
-    fn conflict_thread(&self, url: &str) -> Option<Thread> {
+    fn pr_thread(&self, url: &str, task: PrTask) -> Option<Thread> {
         let (repo, tail) = context::parse(url)?;
         let number = tail.strip_prefix("pull/")?.parse::<u64>().ok()?;
+        let feedback = task != PrTask::Conflicts;
+        let resolve_conflicts = task != PrTask::Feedback;
+        let mut prompt =
+            format!("Work on {repo}#{number} in this isolated worktree based on the PR head.");
+        if resolve_conflicts {
+            prompt.push_str(" Gitboard attempted to merge the target branch into the PR head. Inspect git status and the unmerged index stages. Preserve the intent of both sides, resolve each conflict and remove all conflict markers. If Git merged cleanly, review the result for integration issues. If the target was already included, report that. Do not invent conflicts or make unnecessary edits. Test and finish any open merge locally with gitboard_merge_finish before addressing other feedback. Do not push.");
+        }
+        if feedback {
+            if resolve_conflicts {
+                prompt.push_str(" After resolving the conflicts, address the outstanding review requests in the same worktree.");
+            } else {
+                prompt.push_str(" Address the outstanding review requests.");
+            }
+            prompt.push_str(" Check the review summaries and inline comments against the current code. Skip resolved or superseded feedback.");
+        }
+        prompt.push_str(
+            " Run relevant tests and summarize changes, results and any remaining blockers.",
+        );
         Some(Thread {
-            title: title(&format!("Fix merge conflict · {repo}#{number}")),
+            title: title(&format!("{} · {repo}#{number}", task.label())),
             links: vec![url.to_owned()],
-            conflict_pr: url.to_owned(),
+            target_pr: url.to_owned(),
+            feedback,
+            resolve_conflicts,
             project: self.project_for_link(url),
             mode: Mode::Agent,
-            prompt: format!(
-                "Resolve the merge conflicts in {repo}#{number}. Gitboard has started merging the target branch into the PR head in this isolated worktree. Inspect git status and the unmerged index stages. Preserve the intent of both sides, resolve each conflict and remove all conflict markers. Leave the merge in progress for Gitboard to commit. Run relevant checks and summarize the resolutions, test results and any remaining blockers."
-            ),
+            prompt,
             ..Thread::default()
         })
     }
@@ -224,7 +352,15 @@ impl State {
         state.file = file;
         state
     }
-    fn save(&self) -> std::io::Result<()> {
+    pub(super) fn has_running_session(&self) -> bool {
+        // A Git action also owns its worktree until its result is applied.
+        self.store.threads.iter().any(|t| t.busy)
+    }
+    #[cfg(windows)]
+    pub(super) fn stop_dictation(&mut self) {
+        self.dictation = None;
+    }
+    pub(super) fn save(&self) -> std::io::Result<()> {
         let dir = self
             .file
             .parent()
@@ -265,16 +401,18 @@ impl State {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
-    Commit,
+    RenameBranch,
+    CommitPush,
     Push,
     Pr { draft: bool },
     Remove,
 }
 enum Event {
+    ProjectStatus(bool),
     Tree(Tree),
     Baseline(worktree::Baseline),
     Text(ai::chat_cli::Progress),
-    Done(Result<ai::chat_cli::Progress>),
+    Done(Result<ai::chat_cli::Progress>, context::Feedback),
 }
 fn title(prompt: &str) -> String {
     let line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -310,7 +448,7 @@ impl Board {
             .detach();
         }
     }
-    fn save_chat(&mut self) {
+    pub(super) fn save_chat(&mut self) {
         if self.chat.save().is_err() {
             self.error = Some("Could not save chat history or repository mappings.");
         }
@@ -381,24 +519,94 @@ impl Board {
             cx.notify();
             return;
         };
-        self.run_linked_task(thread, cx);
+        self.open_linked_task(thread, cx);
     }
 
-    pub(super) fn fix_conflict(&mut self, url: &str, cx: &mut Context<Self>) {
-        let Some(thread) = self.chat.conflict_thread(url) else {
-            self.error = Some("Cannot resolve conflicts without a valid pull request link.");
+    pub(super) fn run_pr_task(&mut self, url: &str, task: PrTask, cx: &mut Context<Self>) {
+        let Some(thread) = self.chat.pr_thread(url, task) else {
+            self.error = Some("Cannot start Agent without a valid pull request link.");
             cx.notify();
             return;
         };
-        self.run_linked_task(thread, cx);
+        self.open_linked_task(thread, cx);
     }
 
-    fn run_linked_task(&mut self, thread: Thread, cx: &mut Context<Self>) {
+    pub(super) fn review_local_pull(&mut self, url: String, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let Some(project) = self.chat.project_for_link(&url) else {
+            return;
+        };
+        let owner = api.clone();
+        let link = url.clone();
+        let task = cx.background_spawn(async move {
+            let target = projects::PullTarget::load(&api, &project, &link, true)?;
+            project.local_pull(target)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |b, cx| {
+                if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
+                    return;
+                }
+                let tree = match result {
+                    Ok(tree) => tree,
+                    Err(error) => {
+                        b.error = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let name = tree.project.name.clone();
+                let id = if let Some(t) = b.chat.store.threads.iter_mut().find(|t| {
+                    t.target_pr == url
+                        && t.tree
+                            .as_ref()
+                            .is_some_and(|w| w.direct() && w.path == tree.path)
+                }) {
+                    if !t.busy {
+                        t.tree = Some(tree);
+                        t.pushed.clear();
+                        t.notice.clear();
+                        t.needs_attention = false;
+                        t.live = Default::default();
+                        t.generation += 1;
+                    }
+                    t.id
+                } else {
+                    let id = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_micros() as u64;
+                    b.chat.store.threads.insert(
+                        0,
+                        Thread {
+                            id,
+                            title: format!("Local changes · {}", tree.branch),
+                            project: Some(tree.project.clone()),
+                            tree: Some(tree),
+                            target_pr: url.clone(),
+                            pr: url,
+                            mode: Mode::Ask,
+                            ..Default::default()
+                        },
+                    );
+                    id
+                };
+                b.tabs.changes(id, name);
+                b.populate_changes(None);
+                b.save_chat();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_linked_task(&mut self, thread: Thread, cx: &mut Context<Self>) {
         self.panel.clear();
         self.options_open = false;
         self.start_thread(thread);
         self.autofocus = Some(Field::Prompt);
-        self.send_chat(cx);
+        cx.notify();
     }
 
     pub(super) fn open_chat(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -422,6 +630,29 @@ impl Board {
         self.autofocus = Some(Field::Prompt);
         cx.notify();
     }
+    fn validate_run(&self, t: &Thread, provider: &str) -> Result<()> {
+        if t.tree.as_ref().is_some_and(Tree::direct) && t.mode == Mode::Agent {
+            return Err("Start a separate Agent task to edit this PR in an isolated worktree.");
+        }
+        if text(&self.settings, "active").is_empty() {
+            return Err("Enable an AI provider in Settings → AI first.");
+        }
+        if !self.connected(provider) {
+            return Err(
+                "Provider disconnected. Choose a connected model or reconnect in Settings.",
+            );
+        }
+        if t.mode == Mode::Agent && t.project.is_none() {
+            return Err("Choose a connected local repository for Agent mode.");
+        }
+        if let Some(p) = &t.project
+            && !self.chat.store.projects.contains(p)
+        {
+            return Err("This repository was disconnected. Reconnect it or select another folder.");
+        }
+        Ok(())
+    }
+
     pub(super) fn send_chat(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
         if let Some(recording) = &self.chat.dictation {
@@ -430,7 +661,7 @@ impl Board {
             return;
         }
         let t = self.conversation();
-        if t.busy || t.pending_files > 0 {
+        if (t.busy && t.followups.is_none()) || t.pending_files > 0 {
             return;
         }
         if t.prompt.trim().is_empty() {
@@ -439,67 +670,107 @@ impl Board {
             cx.notify();
             return;
         }
-        let full = t.has_full_access(self.preferences.agent_full_access);
-        let Some(api) = self.api.clone() else {
-            return;
-        };
-        let active = text(&self.settings, "active").to_owned();
-        let t = self.conversation();
         let prompt = t.prompt.trim().to_owned();
-        let provider = if t.provider.is_empty() {
-            active.clone()
-        } else {
-            t.provider.clone()
-        };
-        if active.is_empty() {
-            self.chat_mut().notice = "Enable an AI provider in Settings → AI first.".into();
-            cx.notify();
-            return;
-        }
-        if !self.connected(&provider) {
-            self.chat_mut().notice =
-                "Provider disconnected. Choose a connected model or reconnect in Settings.".into();
-            cx.notify();
-            return;
-        }
         if prompt.chars().count() > 16000 {
             self.chat_mut().notice = "Message exceeds the 16,000 character limit.".into();
             cx.notify();
             return;
         }
-        let write = t.mode == Mode::Agent;
-        if write && t.project.is_none() {
-            self.chat_mut().notice = "Choose a connected local repository for Agent mode.".into();
+        if t.followups.is_some() {
+            self.chat_mut().send_followup(prompt);
+            self.save_chat();
+            self.scroll_chat_end();
+            self.autofocus = Some(Field::Prompt);
             cx.notify();
             return;
         }
-        if let Some(p) = &t.project
-            && !self.chat.store.projects.contains(p)
-        {
-            self.chat_mut().notice =
-                "This repository was disconnected. Reconnect it or select another folder.".into();
-            cx.notify();
+        let Some(api) = self.api.clone() else {
             return;
-        }
-        let model = if t.provider.is_empty() {
-            text(&self.settings["models"], &provider).to_owned()
-        } else {
-            t.model.clone()
         };
+        let (provider, model) = self.chat_model(t);
+        if let Err(message) = self.validate_run(t, provider) {
+            self.chat_mut().notice = message.into();
+            cx.notify();
+            return;
+        }
+        let (provider, model) = (provider.to_owned(), model.to_owned());
         if t.id == 0 {
             let mut t = std::mem::take(&mut self.chat.draft);
             t.title = title(&prompt);
             self.start_thread(t);
-        }
-        if let Some(id) = self.tabs.chat_id() {
-            self.chat.completed.remove(&id);
         }
         let t = self.chat_mut();
         let id = t.id;
         t.provider = provider.clone();
         t.model = model.clone();
         t.prompt.clear();
+        self.scroll_chat_end();
+        self.start_run(
+            id,
+            api,
+            QueuedPrompt {
+                provider,
+                model,
+                prompt,
+            },
+            cx,
+        );
+    }
+
+    fn start_next_run(&mut self, id: u64, api: Arc<api::Backend>, cx: &mut Context<Self>) -> bool {
+        let Some(t) = self.chat.get(id) else {
+            return false;
+        };
+        let Some(next) = t.queued.front() else {
+            return false;
+        };
+        let validation = self.validate_run(t, &next.provider);
+        let t = self.chat.get_mut(id).unwrap();
+        if let Err(message) = validation {
+            t.restore_queue();
+            t.notice = message.into();
+            t.needs_attention = true;
+            return false;
+        }
+        let next = t.queued.pop_front().unwrap();
+        self.start_run(id, api, next, cx);
+        true
+    }
+
+    fn start_run(
+        &mut self,
+        id: u64,
+        api: Arc<api::Backend>,
+        request: QueuedPrompt,
+        cx: &mut Context<Self>,
+    ) {
+        let QueuedPrompt {
+            provider,
+            model,
+            prompt,
+        } = request;
+        let lookup = self.chat.get(id).and_then(|thread| {
+            github::Lookup::detect(
+                &prompt,
+                thread.scope(),
+                &thread.links,
+                self.chat.project_names().chain(
+                    self.data
+                        .assigned
+                        .iter()
+                        .chain(&self.data.reviews)
+                        .map(|v| repo(v)),
+                ),
+            )
+        });
+        self.chat.completed.remove(&id);
+        let Some(t) = self.chat.get_mut(id) else {
+            return;
+        };
+        let full = t.has_full_access(self.preferences.agent_full_access);
+        let write = t.mode == Mode::Agent;
         t.partial = Default::default();
+        t.inspector.start();
         t.notice.clear();
         t.menu = "";
         t.needs_attention = false;
@@ -515,15 +786,26 @@ impl Board {
         let turns = t.turns.clone();
         let mode = t.mode;
         let project = t.project.clone();
+        let mut start_issue = project
+            .as_ref()
+            .filter(|_| write && t.pushed.is_empty() && t.pr.is_empty() && t.target_pr.is_empty())
+            .and_then(|p| t.issue_number(&p.name).map(|n| (p.name.clone(), n)));
+        let mut issue_branch = project
+            .as_ref()
+            .filter(|_| write && t.tree.is_none() && t.target_pr.is_empty())
+            .and_then(|project| t.issue_branch(project));
         let base = t.base.trim().to_owned();
-        let conflict_pr = t.conflict_pr.clone();
+        let target_pr = t.target_pr.clone();
+        let feedback = t.feedback;
+        let head_only = t.feedback && !t.resolve_conflicts;
         let mut tree = t.tree.clone();
         let generation = t.generation;
         let cancel = Arc::new(AtomicBool::new(false));
         t.cancel = Some(cancel.clone());
         if self.chat.save().is_err() {
-            let t = self.chat_mut();
+            let t = self.chat.get_mut(id).unwrap();
             t.busy = false;
+            t.restore_queue();
             t.cancel = None;
             t.needs_attention = true;
             t.notice =
@@ -532,14 +814,35 @@ impl Board {
             cx.notify();
             return;
         }
+        let followups = ai::chat_cli::Followups::default();
+        self.chat.get_mut(id).unwrap().followups = Some(LiveInput {
+            provider: provider.clone(),
+            model: model.clone(),
+            inbox: followups.clone(),
+        });
         let data = self.data.clone();
         let client = api.clone();
         let (tx, rx) = async_channel::unbounded();
         cx.background_spawn(async move {
+            let mut snapshot = context::Feedback::new();
             let run = || -> Result<ai::chat_cli::Progress> {
                 let verified = ai::chat_cli::verify(&provider, &model)?;
-                let input =
-                    context::prepare(&client, &data, &links, &files, &turns, mode, &cancel)?;
+                let github = lookup.map(|query| query.load(&client));
+                let input = context::prepare(
+                    &client,
+                    &data,
+                    context::Sources {
+                        github: github.as_ref(),
+                        issue_branch: issue_branch.as_mut(),
+                        links: &links,
+                        files: &files,
+                        feedback: feedback.then_some(target_pr.as_str()),
+                        snapshot: &mut snapshot,
+                    },
+                    &turns,
+                    mode,
+                    &cancel,
+                )?;
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Stopped.");
                 }
@@ -548,12 +851,21 @@ impl Board {
                 }
                 if write && tree.is_none() {
                     let project = project.as_ref().unwrap();
-                    let merge = if conflict_pr.is_empty() {
+                    let merge = if target_pr.is_empty() {
                         None
                     } else {
-                        Some(projects::PullMerge::load(&client, project, &conflict_pr)?)
+                        Some(projects::PullTarget::load(
+                            &client, project, &target_pr, head_only,
+                        )?)
                     };
-                    let new = project.create(id, generation, &base, merge)?;
+                    let new = project.create(
+                        &client,
+                        id,
+                        generation,
+                        &base,
+                        merge,
+                        issue_branch.as_ref(),
+                    )?;
                     tree = Some(new.clone());
                     tx.send_blocking(Event::Tree(new))
                         .map_err(|_| "Session closed.")?;
@@ -570,8 +882,42 @@ impl Board {
                 {
                     let _ = tx.try_send(Event::Baseline(before));
                 }
-                ai::chat_cli::chat(
+                let prefix = github.as_ref().map_or("", |g| g.cards.as_str());
+                let with_cards = |mut progress: ai::chat_cli::Progress| {
+                    if !prefix.is_empty() {
+                        progress.text.insert_str(0, prefix);
+                        for (offset, _) in &mut progress.steps {
+                            *offset += prefix.len();
+                        }
+                    }
+                    progress
+                };
+                if !prefix.is_empty() {
+                    let _ = tx.try_send(Event::Text(with_cards(Default::default())));
+                }
+                let mut status_job = None;
+                let answer = ai::chat_cli::chat(
                     ai::chat_cli::Invocation {
+                        git_tools: tree.filter(|_| write && !full).map(|w| {
+                            let preview = w.clone();
+                            let mut worktree = w.clone();
+                            let events = tx.clone();
+                            ai::chat_cli::GitTools {
+                                fetch: Box::new(move |branch, cancel| w.fetch(branch, cancel)),
+                                preview_merge: Box::new(move |base, head| {
+                                    preview.merge_preview(base, head)
+                                }),
+                                merge: Box::new(move |branch, resolved| {
+                                    let result = worktree.agent_merge(branch, resolved);
+                                    events
+                                        .try_send(Event::Tree(worktree.clone()))
+                                        .map_err(|_| "Session closed.")?;
+                                    result
+                                }),
+                            }
+                        }),
+                        #[cfg(windows)]
+                        preview_job: None,
                         verified,
                         images: files
                             .iter()
@@ -587,13 +933,28 @@ impl Board {
                         full,
                     },
                     &cancel,
+                    &followups,
                     |s| {
-                        let _ = tx.try_send(Event::Text(s));
+                        if let Some((repo, number)) = start_issue.take() {
+                            let api = client.clone();
+                            let events = tx.clone();
+                            status_job = Some(std::thread::spawn(move || {
+                                let ok = editors::workflow::started(&api, &repo, number).is_ok();
+                                let _ = events.try_send(Event::ProjectStatus(ok));
+                            }));
+                        }
+                        let _ = tx.try_send(Event::Text(with_cards(s)));
                     },
                 )
+                .map(with_cards);
+                // Finish the status write before allowing a subsequent push to overtake it.
+                if let Some(job) = status_job {
+                    let _ = job.join();
+                }
+                answer
             };
             let result = run();
-            let _ = tx.try_send(Event::Done(result));
+            let _ = tx.try_send(Event::Done(result, snapshot));
         })
         .detach();
         cx.spawn(async move |this, cx| {
@@ -608,23 +969,57 @@ impl Board {
                         };
                         let mut persist = true;
                         match event {
-                            Event::Tree(tree) => t.tree = Some(tree),
+                            Event::ProjectStatus(ok) => {
+                                persist = false;
+                                if ok {
+                                    b.refresh(cx);
+                                } else {
+                                    t.notice = "Could not set In Progress. Check the issue project, status options and permissions.".into();
+                                }
+                            }
+                            Event::Tree(tree) => {
+                                if t.tree.as_ref().is_some_and(Tree::merging) && !tree.merging() {
+                                    t.pushed.clear();
+                                    t.reset_commit_message();
+                                    t.message = "Merge branch into worktree".into();
+                                }
+                                t.tree = Some(tree);
+                            }
                             Event::Baseline(before) => {
                                 t.before_run = Some(before);
                                 persist = false;
                             }
                             Event::Text(s) => {
+                                if s.text != t.partial.text {
+                                    t.inspector.update_components(&s.text, true);
+                                }
                                 t.partial = s;
                                 persist = false;
                             }
-                            Event::Done(result) => {
+                            Event::Done(result, snapshot) => {
                                 t.busy = false;
+                                if result.is_err()
+                                    || t.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+                                {
+                                    t.restore_queue();
+                                }
                                 t.cancel = None;
+                                t.followups = None;
+                                t.inspector
+                                    .finish(result.as_ref().map_or(&t.partial.info, |p| &p.info));
                                 t.partial = Default::default();
                                 match result {
                                     Ok(text) => {
+                                        t.inspector.update_components(&text.text, false);
+                                        let document =
+                                            std::mem::take(&mut t.inspector.live_components);
+                                        if write && t.feedback {
+                                            t.review_threads = snapshot;
+                                        }
                                         t.files.clear();
                                         t.turns.push(Turn {
+                                            sent_at: None,
+                                            components: Arc::new(document).into(),
                                             preview: None,
                                             attachment_names: vec![],
                                             user: false,
@@ -632,6 +1027,9 @@ impl Board {
                                             steps: text.steps,
                                             details: text.details,
                                         });
+                                        if b.start_next_run(id, api.clone(), cx) {
+                                            return;
+                                        }
                                         if !b.preferences.muted.contains("chat-done") {
                                             b.chat.completed.insert(id);
                                         }
@@ -640,6 +1038,7 @@ impl Board {
                                         }
                                     }
                                     Err(e) => {
+                                        t.inspector.live_components = Default::default();
                                         t.needs_attention = true;
                                         t.notice = e.into();
                                     }
@@ -679,18 +1078,21 @@ impl Board {
         }
         let viewer = text(&self.data.viewer, "login").to_owned();
         let t = self.chat_mut();
-        let Some(tree) = t.tree.clone() else {
+        let Some(mut tree) = t.tree.clone() else {
             return;
         };
         if t.busy {
             return;
         }
         let id = t.id;
-        let message = if action == Action::Commit {
+        let rename = t.legacy_issue_branch();
+        let expected = t.live.head.clone();
+        let message = if action == Action::CommitPush {
             t.commit_message.trim().to_owned()
         } else {
             t.message.clone()
         };
+        let subject = message.lines().next().unwrap_or_default().to_owned();
         let pushed = t.pushed.clone();
         let issue = t.issue_number(&tree.project.name);
         let preview = t.diff.clone();
@@ -699,19 +1101,80 @@ impl Board {
         t.notice.clear();
         t.live.confirm = None;
         let owner = api.clone();
+        let snapshot = t.review_threads.clone();
+        let target = if t.target_pr.is_empty() {
+            t.pr.clone()
+        } else {
+            t.target_pr.clone()
+        };
+        // PRs opened via a link may not be included in the dashboard refresh.
+        let untracked =
+            !target.is_empty() && !self.data.assigned.iter().any(|p| p["url"] == target);
         enum Outcome {
-            Committed(String),
-            Pushed(String),
-            Created(String, bool),
+            Renamed(Tree),
+            PushFailed(String, &'static str),
+            Pushed(String, usize, Option<Box<(V, V)>>, bool),
+            Created(V, bool, bool),
             Removed,
         }
         let task = cx.background_spawn(async move {
             match action {
-                Action::Commit => tree.commit(&message, &preview).map(Outcome::Committed),
-                Action::Push => tree.push(&api).map(Outcome::Pushed),
+                Action::RenameBranch => {
+                    let issue = rename.ok_or("This branch cannot be renamed.")?;
+                    tree.rename_issue_branch(&issue)?;
+                    Ok(Outcome::Renamed(tree))
+                }
+                Action::CommitPush | Action::Push => {
+                    if tree.head()? != expected {
+                        return Err("The branch changed. Refresh and review the changes again.");
+                    }
+                    let head = if action == Action::CommitPush {
+                        let sha = tree.commit(&message, &preview)?;
+                        tree.merged();
+                        sha
+                    } else {
+                        expected
+                    };
+                    let read_pull = || {
+                        let (repo, tail) = context::parse(&target)?;
+                        let number = tail.strip_prefix("pull/")?.parse().ok()?;
+                        page_data(&api, &repo, Some(number)).ok()
+                    };
+                    let before = if untracked { read_pull() } else { None };
+                    match tree.push(&api, &head) {
+                        Err(error) if action == Action::CommitPush => {
+                            Ok(Outcome::PushFailed(head, error))
+                        }
+                        Err(error) => Err(error),
+                        Ok(head) => {
+                            let remaining = context::resolve_feedback(&api, &snapshot, &head);
+                            let update = before.and_then(|old| {
+                                let current = read_pull()?;
+                                (current["headRefOid"] == head).then(|| Box::new((old, current)))
+                            });
+                            let status_ok = issue.is_none_or(|n| {
+                                editors::workflow::pushed(&api, &tree.project.name, n, &tree.branch)
+                                    .is_ok()
+                            });
+                            Ok(Outcome::Pushed(head, remaining, update, status_ok))
+                        }
+                    }
+                }
                 Action::Pr { draft } => tree
                     .create_pr(&api, &message, &pushed, issue, &viewer, draft)
-                    .map(|(url, assigned)| Outcome::Created(url, assigned)),
+                    .map(|(pr, assigned)| {
+                        let status_ok = issue.is_none_or(|n| {
+                            editors::workflow::created(
+                                &api,
+                                &tree.project.name,
+                                n,
+                                text(&pr, "node_id"),
+                                None,
+                            )
+                            .is_ok()
+                        });
+                        Outcome::Created(pr, assigned, status_ok)
+                    }),
                 Action::Remove => tree.remove().map(|_| Outcome::Removed),
             }
         });
@@ -725,38 +1188,77 @@ impl Board {
                     return;
                 };
                 t.busy = false;
+                let refresh = matches!(result, Ok(Outcome::Pushed(..) | Outcome::Created(..)));
+                if action == Action::CommitPush && result.is_ok() {
+                    if let Some(tree) = t.tree.as_mut() {
+                        tree.merged();
+                    }
+                    t.message = t
+                        .tree
+                        .as_ref()
+                        .and_then(|tree| {
+                            let (n, saved) = t.issue_info(&tree.project.name)?;
+                            b.data
+                                .issue(&tree.project.name, n)
+                                .map(|issue| text(issue, "title"))
+                                .or(Some(saved))
+                                .filter(|title| !title.is_empty())
+                                .map(str::to_owned)
+                        })
+                        .unwrap_or(subject);
+                    t.reset_commit_message();
+                    t.diff.clear();
+                    t.pushed.clear();
+                }
+                let mut pull_update = None;
+                let status_failed = matches!(&result, Ok(Outcome::Pushed(_,_,_,false) | Outcome::Created(_,_,false)));
                 match result {
                     Err(e) => {
                         t.needs_attention = true;
                         t.notice = e.into();
                     }
                     Ok(result) => match result {
-                        Outcome::Committed(s) => {
-                            if let Some(merge) = t.tree.as_mut().and_then(|w| w.merge.as_mut()) {
-                                merge.pending = false;
-                            }
-                            t.message = t
-                                .commit_message
-                                .trim()
-                                .lines()
-                                .next()
-                                .unwrap_or_default()
-                                .to_owned();
-                            t.reset_commit_message();
-                            t.diff.clear();
-                            t.notice = format!("Committed {s}");
-                            t.pushed.clear();
+                        Outcome::PushFailed(sha, error) => {
+                            t.notice =
+                                format!("Committed {} locally. Push failed. {error}", &sha[..7]);
+                            t.live.head = sha;
+                            t.needs_attention = true;
                         }
-                        Outcome::Pushed(s) => {
+                        Outcome::Pushed(s, remaining, update, _) => {
+                            pull_update = update;
                             if let Some(merge) = t.tree.as_mut().and_then(|w| w.merge.as_mut()) {
                                 merge.head = s.clone();
-                                t.pr = t.conflict_pr.clone();
+                                t.pr = t.target_pr.clone();
                             }
+                            t.live.head = s.clone();
                             t.pushed = s;
-                            t.notice = "Branch pushed.".into();
+                            t.review_threads.clear();
+                            t.needs_attention = remaining > 0;
+                            t.notice = if remaining > 0 {
+                                format!(
+                                    "Branch pushed. Review threads still to check: {remaining}."
+                                )
+                            } else if action == Action::CommitPush {
+                                "Committed and pushed.".into()
+                            } else {
+                                "Branch pushed.".into()
+                            };
                         }
-                        Outcome::Created(url, assigned) => {
-                            t.pr = url;
+                        Outcome::Created(pr, assigned, _) => {
+                            t.pr = text(&pr, "html_url").to_owned();
+                            if let Some(tree) = &t.tree {
+                                b.pending_pulls.insert(
+                                    Arc::make_mut(&mut b.data),
+                                    &pr,
+                                    &tree.project.name,
+                                    text(&pr, "body"),
+                                    &[],
+                                );
+                                b.push_generation += 1;
+                                b.pushes.retain(|p| {
+                                    p.repo != tree.project.name || p.branch != tree.branch
+                                });
+                            }
                             t.needs_attention = !assigned;
                             t.notice = if assigned {
                                 "Pull request created and assigned to you."
@@ -765,17 +1267,16 @@ impl Board {
                             }
                             .into();
                         }
-                        Outcome::Removed => {
-                            t.tree = None;
-                            t.live = Default::default();
-                            t.diff.clear();
-                            t.pushed.clear();
-                            t.generation += 1;
-                            t.menu = "";
-                            t.notice = "Worktree removed. The branch was kept.".into();
-                            t.mode = Mode::Ask;
+                        Outcome::Renamed(tree) => {
+                            t.tree = Some(tree);
+                            t.notice = "Local branch renamed. Changes preserved.".into();
                         }
+                        Outcome::Removed => t.worktree_removed(),
                     },
+                }
+                if status_failed {
+                    t.notice.push_str(" Could not set In Review. Check the issue project, status options and permissions.");
+                    t.needs_attention = true;
                 }
                 if t.tree.is_none() {
                     b.tabs.close_changes(id);
@@ -783,7 +1284,16 @@ impl Board {
                 if b.tabs.thread_id() == Some(id) {
                     b.chat.watch = None;
                 }
+                if action == Action::RenameBranch {
+                    b.chat.other_watch = None;
+                }
                 b.save_chat();
+                if let Some(update) = pull_update {
+                    b.request_stale_reviews(&update.0, &update.1, cx);
+                }
+                if refresh {
+                    b.refresh(cx);
+                }
                 cx.notify();
             });
         })
@@ -814,6 +1324,12 @@ impl State {
             )
         })
     }
+    pub(super) fn local_projects(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.store
+            .projects
+            .iter()
+            .map(|p| (p.name.as_str(), p.path.as_path()))
+    }
     pub(super) fn project_names(&self) -> impl Iterator<Item = &str> {
         self.store.projects.iter().map(|p| p.name.as_str()).chain(
             self.catalogs
@@ -833,6 +1349,77 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a Windows desktop"]
+    fn background_window_reopens_and_exits_after_save() {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use std::time::Duration;
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+        fn visible(window: &Window) -> bool {
+            let handle = HasWindowHandle::window_handle(window).unwrap();
+            let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+                unreachable!()
+            };
+            unsafe { IsWindowVisible(raw.hwnd.get() as _) != 0 }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("chat.json");
+        let path = file.clone();
+        gpui_platform::application().run(move |cx| {
+            let opened = cx.open_window(
+                WindowOptions {
+                    focus: false,
+                    ..Default::default()
+                },
+                move |_, cx| {
+                    cx.new(|cx| {
+                        let mut board = Board {
+                            focus: Some(cx.focus_handle()),
+                            ..Default::default()
+                        };
+                        board.chat.file = path;
+                        board.chat.store.threads.push(Thread {
+                            busy: true,
+                            ..Default::default()
+                        });
+                        board
+                    })
+                },
+            );
+            cx.spawn(async move |cx| {
+                let handle = opened.await.unwrap();
+                let executor = cx.background_executor().clone();
+                handle
+                    .update(cx, |b, w, cx| b.run_in_background(w, cx))
+                    .unwrap();
+                executor.timer(Duration::from_millis(500)).await;
+                let hidden = handle
+                    .update(cx, |b, w, _| b.backgrounded && !visible(w))
+                    .unwrap();
+                let signaled = hidden && background::reopen();
+                executor.timer(Duration::from_millis(600)).await;
+                handle
+                    .update(cx, |b, w, cx| {
+                        if signaled && !b.backgrounded && visible(w) {
+                            b.run_in_background(w, cx);
+                            b.chat.store.threads[0].busy = false;
+                        }
+                    })
+                    .unwrap();
+                executor.timer(Duration::from_secs(3)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(
+            file.exists(),
+            "window did not reopen and finish the session"
+        );
+    }
+
     #[test]
     fn repo_folders_match_owner_and_name_and_include_all_checkouts() {
         let mut state = State::default();
@@ -865,20 +1452,63 @@ mod tests {
     }
 
     #[test]
+    fn pr_task_combines_conflicts_and_feedback_in_one_thread() {
+        assert_eq!(PrTask::select(false, false), None);
+        assert_eq!(PrTask::select(true, false), Some(PrTask::Feedback));
+        assert_eq!(PrTask::select(false, true), Some(PrTask::Conflicts));
+        let task = PrTask::select(true, true).unwrap();
+        assert_eq!(task, PrTask::Both);
+        let url = "https://github.com/org/app/pull/42";
+        let thread = State::default().pr_thread(url, task).unwrap();
+        assert_eq!(thread.mode, Mode::Agent);
+        assert_eq!(thread.target_pr, url);
+        assert!(thread.feedback && thread.resolve_conflicts);
+        assert!(thread.prompt.contains("gitboard_merge_finish"));
+        assert!(thread.prompt.contains("outstanding review requests"));
+    }
+
+    #[test]
+    fn feedback_task_targets_existing_pull_without_merging() {
+        let state = State::default();
+        let url = "https://github.com/org/app/pull/42";
+        let thread = state.pr_thread(url, PrTask::Feedback).unwrap();
+        assert_eq!(thread.mode, Mode::Agent);
+        assert!(thread.feedback && !thread.resolve_conflicts);
+        assert_eq!(thread.target_pr, url);
+        assert_eq!(thread.links, [url]);
+        assert!(!state.pr_thread(url, PrTask::Conflicts).unwrap().feedback);
+        assert!(
+            state
+                .pr_thread("org/app/issues/42", PrTask::Feedback)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn conflict_task_attaches_the_pull_and_preserves_the_draft() {
         let mut state = State::default();
         state.draft.prompt = "Unsent".into();
         let url = "https://github.com/org/app/pull/42";
-        assert!(state.conflict_thread("org/app/issues/42").is_none());
-        assert!(state.conflict_thread(url).unwrap().project.is_none());
+        assert!(
+            state
+                .pr_thread("org/app/issues/42", PrTask::Conflicts)
+                .is_none()
+        );
+        assert!(
+            state
+                .pr_thread(url, PrTask::Conflicts)
+                .unwrap()
+                .project
+                .is_none()
+        );
         state.store.projects.push(Project {
             name: "Org/App".into(),
             path: "checkout".into(),
         });
-        let t = state.conflict_thread(url).unwrap();
+        let t = state.pr_thread(url, PrTask::Conflicts).unwrap();
         assert_eq!(t.mode, Mode::Agent);
         assert_eq!(t.links, [url]);
-        assert_eq!(t.conflict_pr, url);
+        assert_eq!(t.target_pr, url);
         assert!(t.prompt.contains("org/app#42"));
         assert_eq!(t.project.as_ref(), state.store.projects.first());
         assert_eq!(state.draft.prompt, "Unsent");
@@ -915,6 +1545,39 @@ mod tests {
     }
 
     #[test]
+    fn followups_keep_the_selected_model_and_send_order() {
+        let mut t = Thread {
+            provider: "codex".into(),
+            model: "a".into(),
+            followups: Some(LiveInput {
+                provider: "codex".into(),
+                model: "a".into(),
+                inbox: Default::default(),
+            }),
+            ..Default::default()
+        };
+        t.partial.text = "abc".into();
+        t.partial.status("Denke nach");
+        t.send_followup("live".into());
+        assert_eq!(t.turns[0].sent_at, Some((3, 1)));
+        assert_eq!(t.turns.len(), 1);
+        t.model = "b".into();
+        t.send_followup("second".into());
+        t.model = "a".into();
+        t.send_followup("third".into());
+        assert_eq!(t.turns.len(), 1);
+        assert_eq!(t.queued[0].model, "b");
+        assert_eq!(t.queued[1].model, "a");
+        t.prompt = "draft".into();
+        t.restore_queue();
+        assert_eq!(t.prompt, "second\n\nthird\n\ndraft");
+        assert!(t.queued.is_empty());
+        t.provider = "claude".into();
+        t.send_followup("other provider".into());
+        assert_eq!(t.queued[0].provider, "claude");
+    }
+
+    #[test]
     fn new_chats_default_to_agent_and_saved_modes_survive() {
         assert_eq!(State::default().draft.mode, Mode::Agent);
         for mode in [Mode::Ask, Mode::Plan, Mode::Agent] {
@@ -940,6 +1603,36 @@ mod tests {
             assert!(!t.has_full_access(false));
         }
     }
+    #[test]
+    fn background_waits_for_all_sessions_and_remembers_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("chat.json");
+        let mut state = State::load(file.clone());
+        assert!(!state.has_running_session());
+        for id in [1, 2] {
+            state.store.threads.push(Thread {
+                id,
+                busy: true,
+                cancel: Some(Arc::new(AtomicBool::new(false))),
+                ..Default::default()
+            });
+        }
+        assert!(state.has_running_session());
+        let first = state.get_mut(1).unwrap();
+        first.busy = false;
+        first.cancel = None;
+        first.needs_attention = true;
+        assert!(state.has_running_session());
+        let last = state.get_mut(2).unwrap();
+        assert!(!last.cancel.take().unwrap().load(Ordering::Relaxed));
+        last.busy = false;
+        assert!(!state.has_running_session());
+        state.save().unwrap();
+        let restored = State::load(file);
+        assert!(restored.get(1).unwrap().needs_attention);
+        assert!(!restored.has_running_session());
+    }
+
     #[test]
     fn restart_restores_chat_access_and_history_but_not_runtime_state() {
         let dir = tempfile::tempdir().unwrap();

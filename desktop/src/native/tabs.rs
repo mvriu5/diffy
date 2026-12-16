@@ -3,6 +3,108 @@ mod split;
 use split::*;
 
 const PURPLE: u32 = 0xb493fa;
+
+fn pending_merge(item: &V) -> bool {
+    item["mergeable"] == "UNKNOWN"
+        || item["mergeStateStatus"] == "UNKNOWN"
+        || (item["mergeable"] == "MERGEABLE" && item["mergeStateStatus"] == "DIRTY")
+        || (item["mergeable"] == "CONFLICTING" && item["mergeStateStatus"] == "CLEAN")
+}
+
+fn same_pull_revision(row: &V, update: &V) -> bool {
+    ["id", "headRefOid", "baseRefOid"]
+        .iter()
+        .all(|key| !text(update, key).is_empty() && row[*key] == update[*key])
+}
+
+fn merge_changed(row: &V, update: &V) -> bool {
+    update["mergeable"].is_string()
+        && update["mergeStateStatus"].is_string()
+        && same_pull_revision(row, update)
+        && (row["mergeable"] != update["mergeable"]
+            || row["mergeStateStatus"] != update["mergeStateStatus"])
+}
+
+fn update_merge(row: &mut Arc<V>, update: &V) {
+    if merge_changed(row, update) {
+        let value = Arc::make_mut(row);
+        for field in ["mergeable", "mergeStateStatus"] {
+            value[field] = update[field].clone();
+        }
+    }
+}
+
+impl Board {
+    fn sync_merge_status(&mut self, update: &V) {
+        if self
+            .data
+            .assigned
+            .iter()
+            .chain(&self.data.reviews)
+            .any(|row| merge_changed(row, update))
+        {
+            let data = Arc::make_mut(&mut self.data);
+            for row in data.assigned.iter_mut().chain(&mut data.reviews) {
+                update_merge(row, update);
+            }
+        }
+        for page in &mut self.tabs.pages {
+            if let Some(row) = &mut page.value {
+                update_merge(row, update);
+            }
+        }
+        for (_, _, row) in &mut self.tabs.recent {
+            update_merge(row, update);
+        }
+    }
+
+    // A search can return the previous conflict result while GitHub recalculates.
+    // Ask for just the affected nodes, without delaying the rest of the dashboard.
+    pub(super) fn recheck_merge_status<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a Arc<V>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(api) = self.api.clone() else { return };
+        let mut ids: HashSet<String> = rows
+            .filter(|row| pr(row) && (pending_merge(row) || item_action::conflicting(row)))
+            .map(|row| text(row, "id").to_owned())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            for delay in [800, 2000, 4000] {
+                executor.timer(std::time::Duration::from_millis(delay)).await;
+                let client = api.clone();
+                let batch: Vec<_> = ids.drain().collect();
+                let updates = cx.background_spawn(async move {
+                    let mut updates = Vec::new();
+                    for chunk in batch.chunks(50) {
+                        let query = "query($ids:[ID!]!){nodes(ids:$ids){id ... on PullRequest{headRefOid baseRefOid mergeable mergeStateStatus}}}";
+                        if let Ok(result) = client.json("/graphql", Some(json!({"query":query,"variables":{"ids":chunk}}))) {
+                            updates.extend_from_slice(nodes(&result["data"]["nodes"]));
+                        }
+                    }
+                    updates
+                }).await;
+                let _ = this.update(cx, |b, cx| {
+                    if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &api)) { return; }
+                    for update in updates {
+                        if pending_merge(&update) {
+                            ids.insert(text(&update,"id").to_owned());
+                        }
+                        b.sync_merge_status(&update);
+                    }
+                    cx.notify();
+                });
+                if ids.is_empty() { break; }
+            }
+        }).detach();
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Target {
     pub path: String,
@@ -116,6 +218,7 @@ pub(super) struct Tabs {
     dirty: bool,
     sidebar: usize,
     pages: Vec<Page>,
+    recent: std::collections::VecDeque<(Target, std::time::Instant, Arc<V>)>,
     empty_review: review::ReviewState,
     active: Option<usize>,
     back: Vec<Option<usize>>,
@@ -124,18 +227,26 @@ pub(super) struct Tabs {
 }
 
 pub(super) struct Page {
+    #[cfg(windows)]
+    preview_servers: chat::preview_server::Servers,
     pub id: usize,
     saved_title: String,
     target: Target,
     review: Option<Box<review::ReviewState>>,
     value: Option<Arc<V>>,
     loading: bool,
+    reload_pending: bool,
+    started: Option<std::time::Instant>,
     error: Option<&'static str>,
     pub section: Option<usize>,
     pub scroll: gpui::ScrollHandle,
     pub fade: std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>,
 }
 impl Page {
+    pub fn show_loading(&self) -> bool {
+        self.started
+            .is_some_and(|t| t.elapsed() >= sync::LOADING_DELAY)
+    }
     fn item_title(&self) -> &str {
         self.value
             .as_ref()
@@ -203,7 +314,7 @@ impl Tabs {
                 tabs.back.push(None);
             }
             tabs.activate(active);
-            if matches!(session.sidebar, 0..=2 | 4 | 5) {
+            if matches!(session.sidebar, 0..=2 | 4 | 5 | docker::PAGE) {
                 tabs.sidebar = session.sidebar;
             }
         }
@@ -261,6 +372,10 @@ impl Tabs {
     }
     pub fn chat_id(&self) -> Option<u64> {
         self.current()?.target.chat_id()
+    }
+    #[cfg(windows)]
+    pub(super) fn preview_servers(&self, id: u64) -> Option<&chat::preview_server::Servers> {
+        self.pages.iter().find(|p| p.target.chat_id() == Some(id)).map(|p| &p.preview_servers)
     }
     pub fn changes_id(&self) -> Option<u64> {
         self.current()?.target.changes_id()
@@ -396,6 +511,18 @@ impl Tabs {
             self.activate(next);
         }
     }
+    fn remember(&mut self, target: Target, value: Arc<V>) {
+        self.recent.retain(|(key, _, _)| key != &target);
+        self.recent
+            .push_front((target, std::time::Instant::now(), value));
+        self.recent.truncate(16);
+    }
+    fn cached(&self, target: &Target) -> Option<Arc<V>> {
+        self.recent
+            .iter()
+            .find(|(key, at, _)| key == target && at.elapsed().as_secs() < 300)
+            .map(|(_, _, v)| v.clone())
+    }
     fn push(&mut self, target: Target, value: Option<Arc<V>>, review: bool) -> Option<usize> {
         if let Some(page) = self.pages.iter().find(|p| {
             p.review.is_some() == review
@@ -408,12 +535,16 @@ impl Tabs {
         }
         self.next += 1;
         self.pages.push(Page {
+            #[cfg(windows)]
+            preview_servers: Default::default(),
             id: self.next,
             saved_title: String::new(),
             target,
             review: review.then(Default::default),
             value,
             loading: false,
+            reload_pending: false,
+            started: None,
             error: None,
             section: None,
             scroll: Default::default(),
@@ -662,12 +793,16 @@ impl Board {
         api: Arc<api::Backend>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(page) = self.tabs.by_id(id) {
+            page.started = Some(Self::loading_started(cx));
+        }
         let client = api.clone();
-        let task = cx.background_spawn(async move {
-            (pull_files(&client, &item), review::comments(&client, &item))
-        });
+        let pull = item.clone();
+        let files = cx.background_spawn(async move { pull_files(&client, &pull) });
+        let client = api.clone();
+        let comments = cx.background_spawn(async move { review::comments(&client, &item) });
         cx.spawn(async move |this, cx| {
-            let (files, comments) = task.await;
+            let (files, comments) = (files.await, comments.await);
             let _ = this.update(cx, |b, cx| {
                 if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &api)) {
                     return;
@@ -717,12 +852,29 @@ impl Board {
         self.center_until = None;
         self.hover_task = None;
         self.panel.clear();
+        let value = match (value, self.tabs.cached(&target)) {
+            (Some(current), Some(cached))
+                if current["id"] == cached["id"]
+                    && current["updatedAt"].is_string()
+                    && current["updatedAt"] == cached["updatedAt"]
+                    && current["headRefOid"] == cached["headRefOid"] =>
+            {
+                // Preserve full page fields while preferring live dashboard values.
+                let mut merged = (*cached).clone();
+                if let (Some(dest), Some(src)) = (merged.as_object_mut(), current.as_object()) {
+                    dest.extend(src.clone());
+                }
+                Some(Arc::new(merged))
+            }
+            (current, cached) => current.or(cached),
+        };
         if self.tabs.push(target, value.clone(), false).is_none() {
+            self.reload_page(cx);
             cx.notify();
             return;
         }
-        if let Some(v) = value {
-            self.refresh_detail(&v, cx);
+        if let Some(v) = value.filter(|v| v["id"].is_string()) {
+            self.load_detail(&v, cx);
         }
         self.reload_page(cx);
     }
@@ -735,10 +887,15 @@ impl Board {
         let (Some(api), Some(page)) = (self.api.clone(), self.tabs.by_id(id)) else {
             return;
         };
-        if page.target.local() || (page.review.is_some() && page.value.is_some()) || page.loading {
+        if page.target.local() || (page.review.is_some() && page.value.is_some()) {
+            return;
+        }
+        if page.loading {
+            page.reload_pending = true;
             return;
         }
         page.loading = true;
+        page.started = Some(Self::loading_started(cx));
         page.error = None;
         let id = page.id;
         let target = page.target.clone();
@@ -755,6 +912,10 @@ impl Board {
                     return;
                 };
                 page.loading = false;
+                if std::mem::take(&mut page.reload_pending) {
+                    b.reload_tab(id, cx);
+                    return;
+                }
                 match result {
                     Ok(v) => {
                         let item = Arc::new(v);
@@ -763,8 +924,9 @@ impl Board {
                             cx.notify();
                             return;
                         }
+                        let cache_target = page.target.clone();
                         let renamed = page.item_title() != text(&item, "title");
-                        page.value = Some(item.clone());
+                        let previous = page.value.replace(item.clone());
                         if page.review.is_some() {
                             b.load_review(id, item.clone(), api.clone(), cx);
                         } else if page.target.number.is_some() {
@@ -775,6 +937,27 @@ impl Board {
                                 b.load_changed_files(text(&item, "id"), cx);
                             }
                         }
+                        if let Some(before) = previous.as_deref()
+                            && before["id"] == item["id"]
+                            && !b.data.assigned.iter().any(|p| p["id"] == item["id"])
+                        {
+                            b.request_stale_reviews(before, &item, cx);
+                        }
+                        if pr(&item) {
+                            // A new commit needs a full dashboard row, including checks and reviews.
+                            if previous
+                                .as_deref()
+                                .is_none_or(|old| !same_pull_revision(old, &item))
+                                && b.data.assigned.iter().chain(&b.data.reviews).any(|row| {
+                                    row["id"] == item["id"] && !same_pull_revision(row, &item)
+                                })
+                            {
+                                b.manual_refresh(cx);
+                            }
+                            b.sync_merge_status(&item);
+                            b.recheck_merge_status(std::iter::once(&item), cx);
+                        }
+                        b.tabs.remember(cache_target, item.clone());
                         b.tabs.dirty |= renamed;
                         let users = nodes(&item["assignees"]["nodes"])
                             .iter()
@@ -1136,6 +1319,7 @@ impl Board {
     }
 
     pub(super) fn tab_page(&self, page: &Page, cx: &mut Context<Self>) -> Div {
+        let page_id = page.id;
         let target = &page.target;
         let url = target.url();
         let (glyph, tint) = target.symbol();
@@ -1170,12 +1354,19 @@ impl Board {
                     .id("ask-ai")
                     .on_click(cx.listener(move |b, _, _, cx| b.ask_about(&chat_url, cx))),
             )
-            .when(page.loading, |el| el.child(motion::loading(dot(tint))))
+            .child(
+                div()
+                    .w(px(6.))
+                    .flex_none()
+                    .when(page.loading && page.show_loading(), |el| {
+                        el.child(motion::loading(dot(tint)))
+                    }),
+            )
             .child(
                 ghost()
                     .id("reload-page")
                     .child(icon("refresh", MUTED))
-                    .on_click(cx.listener(|b, _, _, cx| b.reload_page(cx))),
+                    .on_click(cx.listener(move |b, _, _, cx| b.reload_tab(page_id, cx))),
             );
         if target.number.is_none() {
             for (i, path) in self.chat.repo_folders(&target.path).enumerate() {
@@ -1214,21 +1405,27 @@ impl Board {
                     .whitespace_normal(),
             )
             .when_some(page.error, |el, e| {
-                el.child(retry_row("retry-page", e, cx, |b, cx| b.reload_page(cx)))
+                el.child(retry_row("retry-page", e, cx, move |b, cx| {
+                    b.reload_tab(page_id, cx)
+                }))
             });
         let Some(v) = page.value.as_ref() else {
-            return body.when(page.loading, |el| {
+            return body.when(page.loading && page.show_loading(), |el| {
                 el.child(motion::loading(skeleton(false)))
             });
         };
         if target.number.is_none() {
             return body.child(self.repository_page(v, page, cx));
         }
-        let state = match text(v, "state") {
-            "CLOSED" => "Closed",
-            "MERGED" => "Merged",
-            _ if v["isDraft"] == true => "Draft",
-            _ => "Open",
+        let state = if !pr(v) && self.pending_pulls.hidden(text(v, "id")) {
+            "Closed"
+        } else {
+            match text(v, "state") {
+                "CLOSED" => "Closed",
+                "MERGED" => "Merged",
+                _ if v["isDraft"] == true => "Draft",
+                _ => "Open",
+            }
         };
         let mut info = row()
             .flex_wrap()
@@ -1716,4 +1913,52 @@ fn note_tabs_reuse_restore_and_stay_local() {
     tabs.close(page.id);
     assert_eq!(tabs.pages.len(), 2);
     assert!(Target::parse("note:invalid").is_none());
+}
+
+#[test]
+fn reload_clears_conflicts_without_changing_review_or_checks() {
+    let mut row = Arc::new(json!({"id":"p","headRefOid":"head","baseRefOid":"base",
+        "mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","reviewDecision":"CHANGES_REQUESTED",
+        "commits":{"state":"SUCCESS"}}));
+    let cached = row.clone();
+    let fresh = json!({"id":"p","headRefOid":"head","baseRefOid":"base",
+        "mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED"});
+    update_merge(&mut row, &fresh);
+    assert!(!item_action::conflicting(&row));
+    assert!(item_action::conflicting(&cached));
+    assert_eq!(row["reviewDecision"], cached["reviewDecision"]);
+    assert_eq!(row["commits"], cached["commits"]);
+    assert!(!item_action::green(&row));
+}
+
+#[test]
+fn delayed_merge_response_must_match_both_commits_and_pull() {
+    let mut row = Arc::new(json!({"id":"p","headRefOid":"head","baseRefOid":"base",
+        "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}));
+    let current = row.clone();
+    for field in [
+        "id",
+        "headRefOid",
+        "baseRefOid",
+        "mergeable",
+        "mergeStateStatus",
+    ] {
+        let mut stale = json!({"id":"p","headRefOid":"head","baseRefOid":"base",
+            "mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"});
+        stale[field] = V::Null;
+        update_merge(&mut row, &stale);
+        assert!(Arc::ptr_eq(&current, &row));
+    }
+}
+
+#[test]
+fn recent_pages_expire_and_are_scoped_to_the_session() {
+    let mut tabs = Tabs::default();
+    let target = Target::parse("https://github.com/org/repo/issues/1").unwrap();
+    let page = Arc::new(json!({"id":"one"}));
+    tabs.remember(target.clone(), page.clone());
+    assert!(Arc::ptr_eq(&page, &tabs.cached(&target).unwrap()));
+    assert!(Tabs::default().cached(&target).is_none());
+    tabs.recent[0].1 -= std::time::Duration::from_secs(301);
+    assert!(tabs.cached(&target).is_none());
 }

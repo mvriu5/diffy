@@ -19,7 +19,19 @@ pub(crate) fn dialog_card() -> Div {
         .shadow_lg()
 }
 
-pub(crate) fn centered_dialog(panel: Div) -> Div {
+pub(crate) fn dialog_backdrop(cx: &mut Context<Board>) -> Div {
+    div().absolute().inset_0().on_mouse_down(
+        gpui::MouseButton::Left,
+        cx.listener(|b, _, _, cx| {
+            cx.stop_propagation();
+            if !b.panel.is_empty() {
+                b.action("close", cx);
+            }
+        }),
+    )
+}
+
+pub(crate) fn centered_dialog(panel: Div, cx: &mut Context<Board>) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -28,5 +40,6 @@ pub(crate) fn centered_dialog(panel: Div) -> Div {
         .items_center()
         .occlude()
         .p(px(16.))
-        .child(motion::dialog(panel, false))
+        .child(dialog_backdrop(cx))
+        .child(motion::dialog(panel.occlude(), false))
 }

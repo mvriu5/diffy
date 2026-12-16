@@ -121,21 +121,6 @@ pub(crate) fn page(view: Div, tab: usize) -> impl IntoElement {
 pub(crate) fn reveal(view: Div) -> impl IntoElement {
     view.with_animation("reveal", ease(TAB_MS), |el, t| el.opacity(t))
 }
-pub(crate) fn stop_shimmer(button: gpui::Stateful<Div>) -> impl IntoElement {
-    button.with_animation(
-        "stop-shimmer",
-        Animation::new(Duration::from_millis(1700))
-            .repeat_synced()
-            .with_max_fps(30.),
-        |el, t| {
-            el.bg(gpui::linear_gradient(
-                t * 360.,
-                gpui::linear_color_stop(rgb(0x454549), 0.15),
-                gpui::linear_color_stop(rgb(0x929297), 0.85),
-            ))
-        },
-    )
-}
 pub(crate) fn loading(view: Div) -> impl IntoElement {
     view.with_animation(
         "shimmer",

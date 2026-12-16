@@ -4,15 +4,19 @@ use std::time::{Duration, Instant};
 pub(super) struct Polling {
     last: Option<Instant>,
     inactive: bool,
+    pub refreshing: bool,
+    manual_pending: bool,
     failures: u32,
     pub error: Option<&'static str>,
 }
 impl Polling {
     pub fn begin(&mut self) {
+        self.refreshing = true;
         self.last = Some(Instant::now());
         self.error = None;
     }
     pub fn complete(&mut self, error: Option<&'static str>) {
+        self.refreshing = false;
         self.error = error;
         self.failures = if error.is_none() {
             0
@@ -20,11 +24,27 @@ impl Polling {
             (self.failures + 1).min(3)
         };
     }
+    pub fn show_loading(&self) -> bool {
+        self.last.is_some_and(|t| t.elapsed() >= LOADING_DELAY)
+    }
     fn interval(&self) -> u64 {
         (if self.inactive { 300 } else { 60 }).max(60 << self.failures)
     }
 }
+pub(super) const LOADING_DELAY: Duration = Duration::from_millis(240);
+
 impl Board {
+    pub(super) fn loading_started(cx: &mut Context<Self>) -> Instant {
+        let start = Instant::now();
+        let timer = cx.background_executor().timer(LOADING_DELAY);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        start
+    }
+
     pub(super) fn start_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.polling.inactive = !window.is_window_active();
         cx.observe_window_activation(window, |b, window, cx| {
@@ -50,6 +70,9 @@ impl Board {
                             b.load_usage(cx);
                         }
                         b.poll(cx);
+                        if !b.polling.inactive {
+                            b.warm_visible(cx);
+                        }
                     })
                     .is_err()
                 {
@@ -61,6 +84,10 @@ impl Board {
     }
     pub(super) fn manual_refresh(&mut self, cx: &mut Context<Self>) {
         self.lookups = Default::default();
+        if self.polling.refreshing {
+            self.polling.manual_pending = true;
+            return;
+        }
         self.refresh(cx)
     }
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -70,6 +97,7 @@ impl Board {
         self.busy = true;
         self.error = None;
         self.polling.begin();
+        Self::loading_started(cx);
         let seq = self.edits.seq;
         cx.notify();
         let current = self.api.clone();
@@ -101,6 +129,25 @@ impl Board {
                 });
             }
         });
+        let cold = current.is_none();
+        let (updates, parts) =
+            async_channel::unbounded::<(Arc<api::Backend>, SearchPart, V, Vec<Arc<V>>)>();
+        let partial = cx.spawn(async move |this, cx| {
+            while let Ok((api, part, viewer, mut rows)) = parts.recv().await {
+                let _ = this.update(cx, |b, cx| {
+                    if !b.busy || b.api.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &api)) {
+                        return;
+                    }
+                    b.api = Some(api);
+                    let data = Arc::make_mut(&mut b.data);
+                    data.viewer = viewer;
+                    rows.retain(|v| !b.pending_pulls.hidden(text(v, "id")));
+                    data.include(part, rows);
+                    b.restore_tabs();
+                    cx.notify();
+                });
+            }
+        });
         let task = cx.background_spawn(async move {
             let Some(token) = github::token()? else {
                 return Ok(None);
@@ -120,7 +167,11 @@ impl Board {
             };
             drop(sender);
             let ready = started.elapsed();
-            let data = overview(&api, previous.as_deref())?;
+            let data = overview(&api, previous.as_deref(), |part, viewer, rows| {
+                if cold && previous.is_none() && viewer["login"].is_string() {
+                    let _ = updates.try_send((api.clone(), part, viewer.clone(), rows.to_vec()));
+                }
+            })?;
             if std::env::var_os("GITBOARD_TIMINGS").is_some() {
                 eprintln!(
                     "Gitboard: auth/client {:?}, overview {:?}, total {:?}",
@@ -139,6 +190,7 @@ impl Board {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             drop(preview);
+            partial.await;
             let _ = this.update(cx, |b, cx| {
                 b.busy = false;
                 b.polling.complete(result.as_ref().err().copied());
@@ -188,7 +240,7 @@ impl Board {
                             b.form = Default::default();
                             b.panel.clear();
                         }
-                        if !data.unchanged(&b.data) {
+                        if cold || !data.unchanged(&b.data) {
                             let snapshot = data.clone();
                             let cache_api = api.clone();
                             cx.background_spawn(async move { snapshot.save(&cache_api) })
@@ -200,18 +252,41 @@ impl Board {
                         b.observe_pulls(&data);
                         b.pending_pulls.reconcile(&mut data);
                         b.api = Some(api.clone());
-                        b.refresh_notifications(cx);
-                        b.load_pushes(cx);
+
                         let data = if data.unchanged(&b.data) {
                             b.data.clone()
                         } else {
                             Arc::new(data)
                         };
+                        if b.data.viewer["login"] == data.viewer["login"] {
+                            let old = b.data.clone();
+                            let previous: HashMap<_, _> =
+                                old.assigned.iter().map(|p| (text(p, "id"), p)).collect();
+                            for pull in data.assigned.iter().filter(|p| pr(p)) {
+                                if let Some(before) = previous.get(text(pull, "id")) {
+                                    b.request_stale_reviews(before, pull, cx);
+                                }
+                            }
+                        }
                         b.data = data.clone();
+                        b.recheck_merge_status(data.assigned.iter().chain(&data.reviews), cx);
                         b.restore_tabs();
                         b.edits.settle(seq);
                         b.sync_details(cx);
+                        let timer = cx.background_executor().timer(Duration::from_millis(650));
+                        cx.spawn(async move |this, cx| {
+                            timer.await;
+                            let _ = this.update(cx, |b, cx| {
+                                if !b.polling.inactive {
+                                    b.warm_visible(cx);
+                                }
+                            });
+                        })
+                        .detach();
                         b.reload_page(cx);
+                        b.refresh_notifications(cx);
+                        b.load_pushes(cx);
+                        b.check_chat_merges(cx);
                         let viewer_url = avatar_url(&data.viewer).to_owned();
                         let known = b.avatars.keys().cloned().collect();
                         cx.spawn(async move |this, cx| {
@@ -261,6 +336,9 @@ impl Board {
                         }
                     }
                 }
+                if std::mem::take(&mut b.polling.manual_pending) && b.api.is_some() {
+                    b.manual_refresh(cx);
+                }
                 cx.notify()
             });
         })
@@ -301,4 +379,13 @@ fn background_and_failure_intervals_recover() {
     assert_eq!(p.interval(), 480);
     p.complete(None);
     assert_eq!(p.interval(), 60);
+}
+
+#[test]
+fn refresh_indicator_waits_for_slow_requests() {
+    let mut polling = Polling::default();
+    polling.begin();
+    assert!(!polling.show_loading());
+    polling.last = Some(Instant::now() - LOADING_DELAY);
+    assert!(polling.show_loading());
 }

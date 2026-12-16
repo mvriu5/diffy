@@ -136,6 +136,35 @@ fn title_of(branch: &str) -> String {
     }
 }
 
+fn push_form(push: &Push, data: &Overview, chat: &chat::State) -> compose::Compose {
+    let source = chat.pushed_issue(&push.repo, &push.branch);
+    let known = source
+        .map(|(n, _)| n)
+        .or_else(|| branch_issue(&push.branch))
+        .and_then(|n| data.issue(&push.repo, n));
+    let (n, title) = known
+        .map(|row| (number(row), text(row, "title")))
+        .or(source)
+        .unwrap_or_default();
+    compose::Compose {
+        repo: push.repo.clone(),
+        issue: Some(n),
+        issue_title: title.to_owned(),
+        base: push.base.clone(),
+        head: push.branch.clone(),
+        title: if title.is_empty() {
+            title_of(&push.branch)
+        } else {
+            title.into()
+        },
+        prefer_project: known
+            .map(|row| text(&row["projectItems"]["nodes"][0]["project"], "id"))
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+        ..Default::default()
+    }
+}
+
 impl Board {
     pub(super) fn load_pushes(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
@@ -155,15 +184,7 @@ impl Board {
         .detach();
     }
     fn pr_from_push(&mut self, push: &Push, cx: &mut Context<Self>) {
-        self.form = compose::Compose {
-            repo: push.repo.clone(),
-            issue: Some(0),
-            from_push: true,
-            base: push.base.clone(),
-            head: push.branch.clone(),
-            title: title_of(&push.branch),
-            ..Default::default()
-        };
+        self.form = push_form(push, &self.data, &self.chat);
         self.autofocus = Some(Field::Title);
         self.load_issue_meta(cx);
         self.panel = "pr".into();
@@ -271,4 +292,37 @@ fn merged_tip_is_not_a_new_push() {
     ));
     assert!(needs_pr(&json!([]), "abc"));
     assert!(!needs_pr(&V::Null, "abc"));
+}
+
+#[test]
+fn push_prefills_only_the_matching_issue_and_keeps_its_label() {
+    let chat = chat::State::default();
+    let data = Overview {
+        assigned: vec![
+            Arc::new(
+                json!({"repository":{"nameWithOwner":"other/repo"},"number":452,"title":"Wrong repo"}),
+            ),
+            Arc::new(
+                json!({"repository":{"nameWithOwner":"org/repo"},"number":452,"title":"Test Login & Recovery","projectItems":{"nodes":[{"project":{"id":"Project"}}]}}),
+            ),
+        ],
+        ..Default::default()
+    };
+    let mut push = Push {
+        repo: "org/repo".into(),
+        branch: "feature/452-test-login".into(),
+        head: "abc".into(),
+        base: "main".into(),
+        pushed_at: String::new(),
+    };
+    let mut form = push_form(&push, &data, &chat);
+    assert_eq!(form.issue, Some(452));
+    assert_eq!(form.title, "Test Login & Recovery");
+    assert_eq!(form.prefer_project.as_deref(), Some("Project"));
+    form.title = "Edited title".into();
+    assert_eq!(form.issue_title, "Test Login & Recovery");
+    push.branch = "fix/453-something".into();
+    assert_eq!(push_form(&push, &data, &chat).issue, Some(0));
+    push.branch = "fix/login-redirect".into();
+    assert_eq!(push_form(&push, &data, &chat).title, "Login redirect");
 }

@@ -44,11 +44,37 @@ fn draft_assignment_checks_returned_assignees() {
     )));
 }
 
+pub(super) fn pull_body(body: &str, n: u64) -> String {
+    if n == 0 {
+        return body.to_owned();
+    }
+    let closing = format!("Closes #{n}");
+    if body
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case(&closing))
+    {
+        return body.to_owned();
+    }
+    if body.trim().is_empty() {
+        closing
+    } else {
+        format!("{}\n\n{closing}", body.trim_end())
+    }
+}
+
+#[test]
+fn push_link_survives_description_edits_without_duplicate_references() {
+    assert_eq!(pull_body("Summary", 452), "Summary\n\nCloses #452");
+    assert_eq!(pull_body("Summary", 0), "Summary");
+    assert_eq!(pull_body("closes #452", 452), "closes #452");
+    assert_eq!(pull_body("", 452), "Closes #452");
+}
+
 #[derive(Default)]
 pub(super) struct Compose {
     pub repo: String,
     pub issue: Option<u64>,
-    pub from_push: bool,
+    pub issue_title: String,
     pub base: String,
     pub head: String,
     pub title: String,
@@ -188,6 +214,7 @@ impl Board {
         self.form = Compose {
             repo: repo.clone(),
             issue: Some(number(issue)),
+            issue_title: text(issue, "title").into(),
             title: text(issue, "title").into(),
             base: text(&issue["repository"]["defaultBranchRef"], "name").into(),
             prefer_project: Some(text(&issue["projectItems"]["nodes"][0]["project"], "id"))
@@ -303,17 +330,7 @@ impl Board {
             if f.head.is_empty() || f.base.is_empty() {
                 return;
             }
-            // 0: a pull request for a pushed branch, not tied to an issue.
-            let reference = format!("Closes #{n}");
-            let body = if n == 0
-                || f.body
-                    .lines()
-                    .any(|line| line.trim().eq_ignore_ascii_case(&reference))
-            {
-                f.body.clone()
-            } else {
-                format!("{}\n\n{reference}", f.body)
-            };
+            let body = pull_body(&f.body, n);
             (
                 "pulls",
                 json!({"title":f.title.trim(),"body":body,"head":f.head,"base":f.base,"draft":f.draft}),
@@ -334,6 +351,8 @@ impl Board {
         let reviewers = f.reviewers.clone();
         let me = text(&self.data.viewer, "login").to_owned();
         let repo_name = f.repo.clone();
+        let head = f.head.clone();
+        let linked_issue = f.issue.unwrap_or_default();
         let project = f
             .project
             .and_then(|i| loaded_options(&f.meta.projects).get(i))
@@ -378,9 +397,16 @@ impl Board {
                         &body,
                         &reviewers,
                     );
+                    if b.chat.record_pull(
+                        &repo_name,
+                        &head,
+                        linked_issue,
+                        text(&created, "html_url"),
+                    ) {
+                        b.save_chat();
+                    }
                     b.push_generation += 1;
-                    b.pushes
-                        .retain(|p| p.repo != repo_name || p.branch != b.form.head);
+                    b.pushes.retain(|p| p.repo != repo_name || p.branch != head);
                     b.panel.clear();
                     b.form = Default::default();
                     cx.notify();
@@ -407,11 +433,17 @@ impl Board {
                             warning = Some("Pull request created, but reviewers are missing.")
                         }
                     }
-                    if let Some(p) = &project
-                        && editors::place(&api, p, &node, status.as_deref(), sprint.as_deref())
-                            .is_err()
+                    let mut placed_in = None;
+                    if let Some(p) = &project {
+                        match editors::place(&api, p, &node, status.as_deref(), sprint.as_deref()) {
+                            Ok(()) => placed_in = Some(p.id.as_str()),
+                            Err(_) => warning = Some("Created, but project, status or sprint is missing."),
+                        }
+                    }
+                    if linked_issue > 0
+                        && editors::workflow::created(&api, &repo_name, linked_issue, &node, placed_in).is_err()
                     {
-                        warning = Some("Created, but project, status or sprint is missing.")
+                        warning = Some("Pull request created, but Gitboard could not set In Review. Check the issue project, status options and permissions.");
                     }
                     for blocking in &blocked {
                         if editors::set_blocked(&api, &node, blocking, true).is_err() {
@@ -543,13 +575,19 @@ impl Board {
                     }
                     if let Some(id) = &b.form.prefer_project {
                         b.form.project = projects.iter().position(|p| &p.id == id);
+                        if b.form.issue.is_some_and(|n| n > 0) {
+                            b.form.status = b
+                                .form
+                                .project
+                                .and_then(|i| editors::workflow::review_index(&projects[i]));
+                        }
                     }
                 }
                 b.form.meta.projects = Some(result);
             },
             cx,
         );
-        if self.form.issue.is_none() || self.form.from_push {
+        if self.form.issue.is_none() {
             self.load_options(
                 |c| &mut c.issues,
                 |api, repo| editors::search_issues(api, repo, ""),
@@ -749,8 +787,13 @@ impl Board {
                 std::rc::Rc::new(move |b: &mut Board| {
                     if b.form.project != Some(i) {
                         b.form.project = Some(i);
-                        // A new board starts in its first status, like on GitHub.
-                        b.form.status = Some(0);
+                        b.form.status = if b.form.issue.is_some_and(|n| n > 0) {
+                            loaded_options(&b.form.meta.projects)
+                                .get(i)
+                                .and_then(editors::workflow::review_index)
+                        } else {
+                            Some(0)
+                        };
                         b.form.sprint = None;
                     }
                     b.form.menu = 0
@@ -869,30 +912,6 @@ impl Board {
                 }),
             ))
         }
-        let mut issues: Vec<(String, bool, Option<u32>, Pick)> = vec![];
-        if f.from_push {
-            issues.push((
-                "No issue".into(),
-                f.issue == Some(0),
-                None,
-                std::rc::Rc::new(|b| {
-                    b.form.issue = Some(0);
-                    b.form.menu = 0;
-                }),
-            ));
-            for item in loaded_options(&meta.issues) {
-                let n = number(item);
-                issues.push((
-                    format!("#{n} {}", text(item, "title")),
-                    f.issue == Some(n),
-                    None,
-                    std::rc::Rc::new(move |b| {
-                        b.form.issue = Some(n);
-                        b.form.menu = 0;
-                    }),
-                ));
-            }
-        }
         let reviewer_value = match f.reviewers.len() {
             0 => None,
             1 => Some(format!("@{}", f.reviewers[0])),
@@ -942,31 +961,15 @@ impl Board {
                     )),
             )
             .when(pr, |el| {
-                el.child(
-                    row()
-                        .gap(px(GROUP_GAP))
-                        .items_start()
-                        .child(self.picker(
-                            "Reviewer",
-                            6,
-                            reviewer_value,
-                            placeholder(&meta.people, "None"),
-                            people_disabled,
-                            reviewers,
-                            cx,
-                        ))
-                        .when(f.from_push, |el| {
-                            el.child(self.picker(
-                                "Close issue",
-                                7,
-                                f.issue.filter(|n| *n > 0).map(|n| format!("#{n}")),
-                                placeholder(&meta.issues, "No issue"),
-                                issues_disabled,
-                                issues,
-                                cx,
-                            ))
-                        }),
-                )
+                el.child(row().gap(px(GROUP_GAP)).items_start().child(self.picker(
+                    "Reviewer",
+                    6,
+                    reviewer_value,
+                    placeholder(&meta.people, "None"),
+                    people_disabled,
+                    reviewers,
+                    cx,
+                )))
             })
             .when(!pr, |el| {
                 el.child(
@@ -1105,6 +1108,19 @@ impl Board {
                     ),
             );
         }
+        if let Some(n) = f.issue.filter(|n| *n != 0) {
+            panel = panel.child(
+                row()
+                    .gap(px(8.))
+                    .min_w_0()
+                    .child(label("Linked issue · closes on merge", MUTED, 13.))
+                    .child(
+                        label(format!("#{n} {}", f.issue_title), FG, 13.)
+                            .min_w_0()
+                            .whitespace_normal(),
+                    ),
+            );
+        }
         if !choosing {
             for (idx, (caption, input)) in [("Title", Field::Title), ("Description", Field::Body)]
                 .into_iter()
@@ -1209,7 +1225,8 @@ impl Board {
             .justify_center()
             .occlude()
             .bg(gpui::rgba(0x00000080))
-            .child(motion::dialog(panel, false))
+            .child(dialog_backdrop(cx))
+            .child(motion::dialog(panel.occlude(), false))
     }
 }
 #[cfg(test)]

@@ -17,6 +17,10 @@ pub(super) struct Feed {
     repos: HashSet<String>,
 }
 impl Feed {
+    pub fn show_loading(&self) -> bool {
+        self.checked
+            .is_some_and(|t| t.elapsed() >= sync::LOADING_DELAY)
+    }
     pub fn complete(&self) -> bool {
         !self.loading && self.error.is_none() && self.failed.is_empty()
     }
@@ -153,7 +157,7 @@ impl Board {
         let login = text(&self.data.viewer, "login").to_owned();
         self.feed.menu = false;
         self.feed.loading = true;
-        self.feed.checked = Some(Instant::now());
+        self.feed.checked = Some(Self::loading_started(cx));
         if subset.is_none() {
             self.feed.last = Some(Instant::now());
             self.feed.error = None;
@@ -228,7 +232,7 @@ impl Board {
             .flex_wrap()
             .gap(px(8.))
             .child(label("My workflow runs", FG, 15.).font_weight(FontWeight::SEMIBOLD));
-        if feed.loading {
+        if feed.loading && feed.show_loading() {
             return head.child(motion::loading(label("Refreshing…", MUTED, 13.)));
         }
         let trigger = ghost()

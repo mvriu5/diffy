@@ -1,19 +1,6 @@
-//! Local Whisper dictation with Windows speech as a fallback for installations without a model.
+//! Offline German dictation with local Whisper.
 use super::*;
 use std::time::Duration;
-use windows::{
-    Win32::{
-        Media::{
-            Audio::{
-                Endpoints::IAudioMeterInformation, IMMDeviceEnumerator, MMDeviceEnumerator,
-                eCapture, eConsole,
-            },
-            Speech::*,
-        },
-        System::Com::*,
-    },
-    core::{Interface, PCWSTR, PWSTR},
-};
 
 pub(super) struct Recording {
     owner: u64,
@@ -103,7 +90,7 @@ fn whisper(
                 return if status.success() {
                     Ok(())
                 } else {
-                    Err(std::io::Error::other("Whisper failed"))
+                    Err(std::io::Error::other("Dictation failed"))
                 };
             }
             if stop.load(Ordering::Acquire) {
@@ -116,106 +103,11 @@ fn whisper(
             {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(std::io::Error::other("Whisper stopped"));
+                return Err(std::io::Error::other("Dictation stopped"));
             }
             std::thread::sleep(Duration::from_millis(30));
         }
     })
-}
-
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        // SAFETY: created only after successful CoInitializeEx on this worker.
-        unsafe { CoUninitialize() }
-    }
-}
-fn run(stop: &AtomicBool, tx: &async_channel::Sender<Update>) -> windows::core::Result<()> {
-    // SAFETY: all SAPI objects stay on this worker and drop before COM uninitialization.
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let engine: ISpRecognizer =
-            CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
-        let mic: ISpMMSysAudio = CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)?;
-        mic.SetDeviceId(u32::MAX)?;
-        engine.SetInput(&mic, true)?;
-        let context = engine.CreateRecoContext()?;
-        context.SetNotifyWin32Event()?;
-        // SPFEI requires both reserved bits in addition to the requested events.
-        let mask = [
-            SPEI_RESERVED1,
-            SPEI_RESERVED2,
-            SPEI_SR_AUDIO_LEVEL,
-            SPEI_RECOGNITION,
-            SPEI_HYPOTHESIS,
-            SPEI_FALSE_RECOGNITION,
-        ]
-        .iter()
-        .fold(0u64, |m, e| m | (1u64 << e.0));
-        context.SetInterest(mask, mask)?;
-        let grammar = context.CreateGrammar(1)?;
-        grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC)?;
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        grammar.SetDictationState(SPRS_ACTIVE)?;
-        engine.SetRecoState(SPRST_ACTIVE)?;
-        // Some SAPI drivers report zero even during speech. Sample the default
-        // capture endpoint directly, without opening a second recording stream.
-        let meter = CoCreateInstance::<_, IMMDeviceEnumerator>(
-            &MMDeviceEnumerator,
-            None,
-            CLSCTX_INPROC_SERVER,
-        )
-        .and_then(|devices| devices.GetDefaultAudioEndpoint(eCapture, eConsole))
-        .and_then(|mic| mic.Activate::<IAudioMeterInformation>(CLSCTX_INPROC_SERVER, None))
-        .ok();
-        while !stop.load(Ordering::Acquire) && !tx.is_closed() {
-            let mut status = SPRECOGNIZERSTATUS::default();
-            engine.GetStatus(&mut status)?;
-            let mut level = status.AudioStatus.dwAudioLevel;
-            loop {
-                let mut event = SPEVENT::default();
-                let mut fetched = 0;
-                context.GetEvents(1, &mut event, &mut fetched)?;
-                if fetched == 0 {
-                    break;
-                }
-                let kind = SPEVENTENUM(event._bitfield & 0xffff);
-                if kind == SPEI_SR_AUDIO_LEVEL {
-                    level = level.max(event.wParam.0 as u32);
-                    continue;
-                }
-                // The three recognition events transfer an ISpRecoResult reference.
-                if event.lParam.0 == 0 {
-                    continue;
-                }
-                let result = ISpRecoResult::from_raw(event.lParam.0 as *mut _);
-                if kind == SPEI_FALSE_RECOGNITION {
-                    let _ = tx.send_blocking(Update::Phrase(String::new(), true));
-                    continue;
-                }
-                let mut raw = PWSTR::null();
-                result.GetText(0, SPPR_ALL_ELEMENTS.0 as u32, true, &mut raw, None)?;
-                if !raw.is_null() {
-                    let text = raw.to_string();
-                    CoTaskMemFree(Some(raw.0.cast()));
-                    if let Ok(text) = text {
-                        let _ = tx.send_blocking(Update::Phrase(text, kind == SPEI_RECOGNITION));
-                    }
-                }
-            }
-            if let Some(peak) = meter.as_ref().and_then(|m| m.GetPeakValue().ok()) {
-                level = level.max((peak.clamp(0., 1.) * 100.).round() as u32);
-            }
-            let _ = tx.try_send(Update::Level(level));
-            std::thread::sleep(Duration::from_millis(45));
-        }
-        grammar.SetDictationState(SPRS_INACTIVE)?;
-        engine.SetRecoState(SPRST_INACTIVE)?;
-    }
-    Ok(())
 }
 
 impl Board {
@@ -223,7 +115,7 @@ impl Board {
         if let Some(recording) = &self.chat.dictation
             && (self.tabs.chat_id().is_none() && (self.tabs.current().is_some() || self.tab != 4)
                 || self.conversation().id != recording.owner
-                || self.conversation().busy
+                || (self.conversation().busy && self.conversation().followups.is_none())
                 || !self.panel.is_empty())
         {
             self.chat.dictation = None;
@@ -258,12 +150,14 @@ impl Board {
             let root = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(|dir| dir.join("whisper")));
-            let result = if let Some(dir) = root.filter(|dir| dir.join("ggml-small.bin").is_file())
-            {
-                whisper(&dir, &flag, &tx).map_err(|_| "Whisper failed. Check your microphone, Python installation and local Whisper files.")
-            } else {
-                run(&flag, &tx).map_err(|_| "Check your default microphone, microphone access and installed Windows speech language.")
-            };
+            let result = root
+                .filter(|dir| dir.join("ggml-small.bin").is_file())
+                .ok_or("Install local Whisper first with setup-whisper.ps1.")
+                .and_then(|dir| {
+                    whisper(&dir, &flag, &tx).map_err(
+                        |_| "Check your microphone, Python installation and local Whisper files.",
+                    )
+                });
             let _ = tx.send_blocking(result.map_or_else(Update::Failed, |_| Update::Done));
         });
         cx.spawn(async move |this, cx| {
@@ -325,7 +219,7 @@ impl Board {
                     if r.stop.load(Ordering::Acquire) {
                         "Transcribing…"
                     } else if r.running {
-                        "Listening"
+                        "Whisper"
                     } else {
                         "Starting…"
                     },
@@ -351,7 +245,7 @@ impl Board {
                         if active {
                             "Stop dictation"
                         } else {
-                            "Start dictation"
+                            "Start local Whisper dictation"
                         },
                         FG,
                     )

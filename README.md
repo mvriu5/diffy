@@ -25,6 +25,32 @@ repository and runs `git merge-tree`. Git may fetch additional file contents
 as needed. No working tree is checked out. The temporary repository is
 removed after the check. Results are cached in memory for one minute.
 
+**Docker**
+
+Open Docker from the sidebar or the command palette. Gitboard uses the active
+Docker CLI context by default. On Windows, **Use Ubuntu (WSL)** selects the
+Docker CLI and Unix socket inside Ubuntu, independently of Docker Desktop.
+Create the empty file `%APPDATA%\Gitboard\docker-ubuntu` to default to Ubuntu.
+Ubuntu needs a working Docker Engine with automatic startup. When selected,
+Gitboard opens a background WSL session to keep running containers available
+after Gitboard closes. It exits when the minute check finds no running containers.
+Switching does not install Docker, copy
+volumes, change the global context or migrate existing containers.
+
+Gitboard loads all three tabs together and keeps their data when switching tabs.
+
+- **Containers** groups services by Compose project. Start or stop individual
+  containers directly, a whole collapsed project, or all containers. Expand a
+  row to restart, remove a stopped container or view recent logs. Terminal uses
+  Windows Terminal or a Linux terminal emulator and requires /bin/sh in the container.
+- **Images** supports pulling by name, building from a selected folder and
+  inspecting metadata and removing references. Builds send the folder to the selected engine.
+- **Volumes** shows disk usage, metadata and attached containers. Unused
+  volumes can be deleted after confirmation. After confirmation,
+  View files lists up to 300 root entries using a temporary, network-isolated
+  BusyBox container with the volume mounted read-only. Docker pulls the image
+  if needed.
+
 **Search and commands**
 
 Press Ctrl+K (Cmd+K on macOS) to open the command palette.
@@ -233,11 +259,21 @@ and cached image downloads. Authenticated downloads stay in memory.
    are held in memory and cleared after a successful response. Their names
    remain visible on the message in chat history.
    On Windows, click the microphone to dictate into the current draft. Gitboard
-   uses the default microphone and shows live input levels. With local Whisper
-   installed, German text appears in phrases and longer phrases get previews.
+   uses local Whisper for German dictation and shows live input levels.
+   The current phrase can change as Whisper hears more words.
    Click Stop and wait for transcription to finish before sending. Switching chats
    or opening a dialog stops dictation. Review the draft before sending.
    Gitboard does not save microphone audio.
+   While an agent works, type or dictate a follow-up and use **Send** or
+   **Ctrl + Enter**. Select a different model to queue the message for the
+   next run in the same chat. Later messages stay in order and keep the model
+   selected when sent. If the run stops or fails, queued text returns to the
+   composer. With the same model and no queue, Codex receives the message in
+   the active turn. If that turn just
+   ended, Gitboard continues in the same thread. Claude receives follow-ups
+   through its live input stream. Use **Pause** at the top right of the
+   message box to suspend the local agent. Click **Resume** to continue.
+   Pausing does not stop remote requests already in flight.
    You can attach up to eight sources. When a
    source matches exactly one checkout, that folder is selected automatically.
    Check the folder in **Repo** before sending. This dropdown lists local
@@ -248,8 +284,8 @@ and cached image downloads. Authenticated downloads stay in memory.
    work without a checkout. Each conversation remembers its selected mode.
 5. Send with **Ctrl+Enter**. The first message opens a tab. Closing it keeps
    the conversation in **Recent chats**. Right-click a conversation to rename,
-   delete, pin or unpin it. **Pinned** appears above **Recent chats** and
-   persists across restarts. Conversations can run concurrently.
+   delete, pin or unpin it. Pinned chats stay at the top of the list
+   across restarts. Conversations can run concurrently.
    Claude and Codex stream text and activity updates. Codex requires a CLI
    with the app-server protocol. Hover over activity labels for available
    command or file details during the session. Commands are counted once per
@@ -259,36 +295,184 @@ and cached image downloads. Authenticated downloads stay in memory.
    **Settings → Notifications → Chat response complete** controls the tab dot and sound.
    Stop requests interrupt the CLI. Inspect partial edits before retrying.
 
-The **Agents** list at the top of Chat puts conversations that need attention
-first, followed by active work and results. After a successful PR creation,
-the agent leaves this list until work resumes. Its conversation stays in chat
-history and remains linked to the original issue. A small blue dot on the Chat icon
-appears while any agent is running. Working chat tabs shimmer or show a spinner
-when space is tight.
-Open a chat, inspect its worktree changes or follow its pull request directly
-from the list. Background worktrees are checked when the agent stops. Open the
-changes view for live updates.
+**Recent chats** shows each conversation once. Agent chats include their status,
+project and worktree branch when available. Hover over the project line to see
+the full path. While an agent works, the row shows a spinner and its current
+step when available. Choose **View changes** to inspect live worktree changes.
+Right-click a conversation to open its linked issue or pull request.
+A blue dot on the Chat icon indicates that an agent is running.
+
+Closing the last window while a chat or a Git action in Chat is running keeps
+Gitboard in the background. Launch Gitboard again on Windows or click its Dock
+icon on macOS to return to the live session. If the window stays closed,
+Gitboard exits once all sessions finish and the history is saved. Shift-click **Pause** or **Resume**
+to interrupt an agent. Force quitting or shutting down the computer interrupts
+background work.
 
 **Related work** on an issue shows chats that reference it, including the branch
 and actions for available worktrees. A chat started with Build remembers its
-origin even if the issue is removed from Sources. When creating a PR in
-the same repository, the confirmation shows the `Refs #123` reference that
-will be included in the PR description. This reference leaves the issue open.
+origin even if the issue is removed from Sources. Once the agent starts,
+Gitboard sets the issue to **In Progress** in its first active GitHub Project.
+A successful worktree push moves the issue and any matching open PR to
+**In Review**. A PR created later joins the issue's project at **In Review**.
+These updates require matching status options and project write access.
 
-Click **Build** in an expanded open issue or its tab to start a new Agent
-chat with the issue attached. With a connected AI provider and exactly one
-matching local checkout, the agent starts implementing and testing immediately.
-Otherwise, choose the repository or connect a provider and send the prepared
-request with **Ctrl+Enter**. Your existing chat draft stays separate.
+The recent push banner pre-fills the editable PR title from the linked
+issue and shows its number and title in a read-only row. Gitboard adds
+`Closes #123` to the PR description so merging into the default branch
+closes the issue. The overview groups the PR under its issue. For older
+PRs without explicit links it also recognizes branch names such as
+`feature/452-login` and `fix/453-timeout` in the same repository.
+
+On an open PR, **Build changes**, **Fix merge conflict**, and the combined
+action open an editable Agent prompt. Choose a model and press **Send** or
+**Ctrl + Enter** to start. **Build changes** uses the current review requests
+and unresolved inline feedback. The worktree
+starts at the PR head. If the PR also has merge conflicts, **Fix conflicts &
+build changes** replaces both actions. The Agent resolves the conflicts first
+and finishes the merge locally with the restricted Agent tools. It then
+addresses review feedback in the same worktree. Choose **Commit and Push**
+for remaining edits or **Push** for an already committed merge.
+After a successful push, Gitboard resolves unchanged inline threads included
+in the task. Threads with new replies or edits stay open. Check the changes
+before pushing because Gitboard cannot verify that each suggestion was addressed.
+
+Click a red reviewer avatar and choose **Re-request review** to ask again.
+When Gitboard detects a new head commit on your own PR, it automatically
+re-requests reviews from people whose requests for changes are still outstanding.
+Already pending reviews are skipped.
+
+Click **Build** on an open issue without a linked PR to start a new Agent
+chat with the issue attached. Gitboard preselects the repository when exactly
+one local checkout matches. Review the prompt, choose a model and send with
+**Ctrl + Enter**. Your existing chat draft stays separate.
 
 **Ask** and **Plan** request read-only operation. **Agent** creates a linked
 Git worktree under the local application data directory in
-`Gitboard/worktrees`, on a dedicated `codex/gitboard-…` branch. Its starting
-point is the last commit of the selected local branch, or the current
-branch if the field is empty. Fetch changes yourself if needed. Other
-messages in that chat use the same worktree. Codex uses workspace-write
-for edits and tests. Claude's normal editing tool list excludes shell
-commands. Use the shield to allow **Full access** for the current chat.
+`Gitboard/worktrees`. Issue builds use names like
+`feature/452-test-login-and-recovery-pages` or `fix/453-login-timeout`.
+Gitboard checks the issue type, labels and title for bug reports. If a
+local or tracked origin branch already uses the name, Gitboard appends
+`-2`, `-3` and so on. For older unpublished issue branches, choose
+**Use issue branch name** in **Review Changes**. Other chats keep the
+`codex/gitboard-…` naming scheme. Worktrees start at the selected local
+branch or the locally tracked default branch of `origin` if left blank.
+Fetch changes yourself if needed. Other messages reuse the same worktree.
+
+Use the panel icon at the top right of a conversation to open its sidebar.
+Drag the left edge of the sidebar to resize it. **Changes** shows a scrollable live diff.
+Use the arrow beside a file to fold its diff, or **Collapse all** to show only filenames and counts. Select a filename to review it.
+
+**Preview** is for websites only. On Windows, select an HTTP or HTTPS link
+in chat to open it in the embedded Microsoft Edge WebView2 browser. Use **↗**
+to open the current URL in the default browser. The browser runs the site's
+JavaScript. On other platforms, links open in the default browser.
+
+Charts, tables, reports and interactive cards stay in the conversation.
+Answer buttons append to the composer so you can edit before sending.
+Codex and Claude can stream a fenced `gitboard` block in assistant text.
+The first line names the card and each subsequent JSON line adds a component.
+Reusing an ID replaces the card in the current response. Earlier replies
+keep their original content.
+
+To show a website automatically on Windows, the agent sends a top-level
+`web` component with the working URL and sets the block's `target` to
+`"preview"`. Other components in the block stay inline. Markdown links only
+open when clicked. Closing the panel keeps it closed for subsequent updates
+to the same ID during that run.
+
+Opening a local preview with an explicit port in an Agent chat checks whether
+the server is listening. If it is offline, Gitboard waits for any current run
+and asks the connected agent to start the server in the verified worktree.
+This separate request uses the chat's model and access settings and may incur
+usage charges. The preview loads automatically when the port opens. If startup
+fails, use **Retry**. Ask and Plan chats never start a server.
+
+On Windows, the chat tab owns its automatically started preview processes.
+Switching tabs or closing the preview keeps them running. Closing or deleting
+the chat stops them, as does exiting Gitboard. Already running servers stay
+under their original owner's control.
+
+```gitboard
+{"id":"verification","title":"Verification","target":"inline"}
+{"type":"stats","items":[{"label":"Passed","value":12,"tone":"success"}]}
+{"type":"steps","items":[{"label":"Build","state":"done"},{"label":"Tests","state":"running"}]}
+```
+
+### GitHub in chat
+
+Ask “Which issues are open in code0-tech/sculptor?” or “Show open PRs” with
+a project selected. Gitboard uses the signed-in GitHub account to read current
+results before the model replies. The chat can also use an attached repository,
+a unique known project name or a reference such as `#446`. Ask “Show my repos”
+for repositories available to your account.
+
+Direct lists appear as inline cards. Select a card to open its GitHub page.
+Lists show up to 25 recent results per category and the total count. For
+more specific questions, the assistant can choose relevant cards from those
+results. Gitboard sends the matching metadata (including private repository
+names and item titles) to the selected AI provider, never the GitHub token.
+Missing permissions and failed requests do not count as zero open items.
+
+### Interactive chat cards
+
+Try “Compare the last
+four build times in a chart, then let me select which optimizations to try.”
+The agent can combine components in one card, including inside tabs, columns
+and accordions. The following example uses illustrative data.
+
+```gitboard
+{"id":"build-times","title":"Build time","target":"inline"}
+{"type":"graph","kind":"area","unit":"s","labels":["Mon","Tue","Wed","Thu"],"series":[{"label":"Cold","values":[24,21,23,17]},{"label":"Cached","values":[9,8,7,5]}]}
+{"type":"benchmark","items":[{"label":"Cold build","before":24,"after":17,"unit":"s"}]}
+{"type":"multiselect","text":"Investigate next","items":["Dependency cache","Parallel jobs","Bundle size"]}
+```
+
+| Cards | How to use them |
+| --- | --- |
+| `graph`, `chart`, `progress` | Hover over a category to read its values. Graph kinds include `line`, `step`, `area`, `bar`, `stacked`, `waterfall` (one series of deltas), `scatter` (categorical points), `heatmap`, `pie` and `donut`. Use `chart` for horizontal bars. |
+| `filetree`, `testresults`, `terminal`, `diagnostics`, `dependencies`, `benchmark` | Collapse folders and errors, copy captured output or source locations, and compare versions and measurements. Set `higher_is_better` for throughput. |
+| `multiselect`, `checklist`, `choicecards`, `comparison`, `approval`, `actions` | Select options or draft decisions. Review and send the draft to respond. Buttons never execute the displayed command. |
+| `image`, `gallery`, `imagecompare`, `designvariants` | Use relative PNG, JPEG, GIF or WebP paths inside the active worktree or project. Select thumbnails, drag the divider or choose a design. |
+| `devicepreview` | On Windows, switch the embedded browser between approximate 390, 768 and 1440 CSS pixel widths using zoom. Other platforms open the URL in the default browser. |
+| `sequence`, `timeline`, `kanban`, `accordion` | Follow messages between actors, group tasks by status or expand nested cards. |
+| `repository`, `issue`, `pullrequest` | Select a card to open its GitHub page. Ask again for current data. |
+| `pipeline`, `gitgraph`, `docker`, `agentstatus` | Inspect snapshots provided by the agent or expand attached logs. |
+| `commit` | Edit and copy the proposed message. With an active worktree and an empty commit draft, transfer it to Changes for review. |
+
+The [agent guide](desktop/src/native/chat/components.rs) contains a JSON
+example for every component. Each block accepts up to 32 components including
+nested children and 64 KiB of text. Graphs accept 2–64 labels and up to four
+equally sized series. Pie and donut charts accept one nonnegative series
+with a positive total and up to eight slices. Interactive selections and
+edits are local to the current session.
+
+**Sub-agents** shows tasks and status updates reported by the provider for
+the current or most recent run. **Details** shows model, permissions, workspace,
+and token counts when available. Run metadata stays in memory.
+
+Codex uses workspace-write for edits and tests. Claude Agent mode allows
+specific Bash commands for type checks, lint, tests and Git inspection.
+Project scripts run with your user permissions. Only run trusted projects.
+On Windows, Gitboard gives the agent process a Git safe.directory entry
+for its verified worktree and prefers Git Bash when installed.
+In Agent mode without Full access, ask Codex or Claude to fetch a branch
+such as `main`. Gitboard verifies the worktree and the connected GitHub
+origin, then uses local Git credentials to update only `origin/main`.
+This leaves local branches, working files and `FETCH_HEAD` unchanged.
+To check merge conflicts, the agent can compare two fetched origin branches
+with `gitboard_merge_tree`. Gitboard reads the shared objects and writes merge
+results to a temporary bare repository. The preview uses Git's default merge
+drivers and leaves the index, branches and working files unchanged.
+When asked to merge, the Agent can use `gitboard_merge_start` to merge a
+fetched origin branch into the clean chat branch. A PR conflict task already
+has its merge prepared. The Agent edits conflicts in the worktree and calls
+`gitboard_merge_finish` with the exact unmerged paths. Gitboard checks the
+parents and conflict markers before committing the staged merge locally.
+Unrelated unstaged files stay out of the commit. Push remains a separate action.
+Ask, Plan and preview launches do not receive these tools.
+
+Use the shield to allow **Full access** for the current chat.
 **Allow** keeps the draft intact. Click the highlighted shield to revoke
 access for future messages. The choice persists with the chat. Under
 **Settings → AI**, enabling full access by default hides the shield and
@@ -298,8 +482,8 @@ services, credentials and Git publishing. A worktree separates files and
 branches and shares Git metadata with the original checkout. Only grant
 access to trusted projects and prompts.
 
-The chat header shows the worktree branch. Hover over it to see the base
-and folder. Click the editor icon to open the worktree. The dropdown
+The **Details** tab shows the branch, base and worktree folder.
+Click the editor icon in the chat header to open the worktree. The dropdown
 remembers the last editor you used.
 
 While an agent works, the chat shows a local preview of up to three changed
@@ -311,16 +495,30 @@ also appear. The file tree, diff and side panels scroll independently.
 choose **Review & manage changes** to open the worktree's review tab.
 The read-only diff refreshes during agent runs and after local edits,
 including new non-ignored files. The preview shows up to 2,000 lines per
-file and shortens long lines and large patches. Commit includes all
-non-ignored changes. Commit, push and opening a regular or draft PR have separate confirmation
-steps. Gitboard assigns the new PR to your GitHub account and warns
+file and shortens long lines and large patches. **Commit and Push** includes
+all non-ignored changes in one confirmation. If the push fails, **Push**
+retries the saved local commit. Existing PRs update their own branch.
+After pushing a new branch, choose **Open Pull Request** or **Create draft PR**.
+Gitboard assigns the new PR to your GitHub account and warns
 if GitHub does not confirm the assignment. Opening this tab automatically sends filtered diff excerpts to
 the active AI provider for an editable English commit message. Suggestions
 refresh when the diff changes until you edit the message. If generation
 fails, Gitboard builds a local summary from file names and change types.
+
+On an open PR, **Review local changes** uses the connected checkout directly
+when the PR branch is checked out and includes the current PR head. This
+requires a single matching checkout and a PR within the same repository.
+The commit suggestion for this view is generated locally. No additional
+worktree is created.
 **Settings → Repositories** also lists active chat worktrees.
-Removing a clean worktree keeps the branch. Deleting a conversation leaves
-its worktree and branch on disk.
+Gitboard automatically removes clean, Gitboard-created worktrees when you
+delete their chat or merge their linked PR. Dashboard sync also checks for
+merges made elsewhere every five minutes. Closing a PR without merging it
+does not trigger cleanup. Local branches and connected checkouts are kept.
+Gitboard skips busy chats and keeps worktrees with local changes, untracked
+or ignored files (including `.env` and `node_modules`), or commits it cannot
+verify as the starting commit or the last push. If cleanup is skipped when
+you delete a chat, the files remain on disk for manual cleanup.
 
 Chat history, source references, local paths and worktree assignments
 are stored unencrypted in the Gitboard configuration directory in
@@ -340,7 +538,11 @@ pass `-AppDirectory` pointing to its folder. Copy the entire `whisper` folder
 to reuse it on another Windows x64 PC with the same Python version.
 
 Audio is processed in memory on the device. Only text enters the draft.
-Without a model Gitboard uses the installed Windows speech recognizer.
+Whisper starts previewing after about 0.8 seconds of audio and checks for
+updates every 0.4 seconds while you speak. Actual latency also depends on
+model loading and CPU speed. Pausing or clicking Stop triggers a final pass.
+If the model is missing, Gitboard shows a setup hint. Dictation has no
+cloud or system speech fallback.
 The model is separate from the settings file and is removed by a Cargo clean
 when installed under the build directory.
 

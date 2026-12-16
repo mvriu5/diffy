@@ -307,15 +307,7 @@ impl Board {
                             }),
                     ),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .occlude()
-            .p(px(16.))
-            .child(motion::dialog(panel, false))
+        centered_dialog(panel, cx)
     }
     fn confirm_item(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
@@ -325,24 +317,18 @@ impl Board {
         }
         let (item, merge, choice) = (a.item.clone(), a.merge, a.choice);
         let id = text(&item, "id").to_owned();
-        let removed = if pr(&item) {
-            if self.pending_pulls.hidden(&id) || id.is_empty() {
-                return;
-            }
-            self.open_row = None;
-            self.panel.clear();
-            Some(
-                self.pending_pulls
-                    .begin_remove(Arc::make_mut(&mut self.data), &id),
-            )
-        } else {
-            a.busy = true;
-            a.error = None;
-            None
-        };
+        if self.pending_pulls.hidden(&id) || id.is_empty() {
+            return;
+        }
+        self.open_row = None;
+        self.panel.clear();
+        let saved = self
+            .pending_pulls
+            .begin_remove(Arc::make_mut(&mut self.data), &id);
         cx.notify();
         let merged_tip =
             merge.then(|| (repo(&item).to_owned(), text(&item, "headRefOid").to_owned()));
+        let url = text(&item, "url").to_owned();
         let owner = api.clone();
         let task = cx.background_spawn(async move { perform(&api, &item, merge, choice) });
         cx.spawn(async move |this, cx| {
@@ -355,34 +341,21 @@ impl Board {
                 {
                     return;
                 }
-                if let Some(saved) = removed {
-                    b.pending_pulls.finish_remove(
-                        Arc::make_mut(&mut b.data),
-                        &id,
-                        saved,
-                        result.is_ok(),
-                    );
-                    if let Err(e) = result {
-                        b.error = Some(e);
-                        cx.notify();
-                        return;
-                    }
+                b.pending_pulls.finish_remove(
+                    Arc::make_mut(&mut b.data),
+                    &id,
+                    saved,
+                    result.is_ok(),
+                );
+                if let Err(e) = result {
+                    b.error = Some(e);
                 } else {
-                    b.item_action.busy = false;
-                }
-                match result {
-                    Ok(()) => {
-                        if let Some((repo, head)) = &merged_tip {
-                            b.push_generation += 1;
-                            b.pushes.retain(|p| &p.repo != repo || &p.head != head);
-                        }
-                        if !b.pending_pulls.hidden(&id) {
-                            b.open_row = None;
-                            b.panel.clear();
-                        }
-                        b.refresh(cx)
+                    if let Some((repo, head)) = &merged_tip {
+                        b.push_generation += 1;
+                        b.pushes.retain(|p| &p.repo != repo || &p.head != head);
+                        b.cleanup_merged_pr(&url, cx);
                     }
-                    Err(e) => b.item_action.error = Some(e),
+                    b.refresh(cx);
                 }
                 cx.notify()
             });

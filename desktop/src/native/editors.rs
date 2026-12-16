@@ -1,6 +1,7 @@
 //! Inline editors on todo rows: the project status chip and the "blocked by" icon.
 //! Also the GitHub Projects and issue helpers the new-issue dialog shares.
 use super::*;
+pub(super) mod workflow;
 use gpui::{Anchor, MouseButton, anchored, deferred};
 
 // ---------- GitHub helpers ----------
@@ -335,6 +336,7 @@ pub(super) struct Edits {
     generation: usize,
     /// Changes made here, shown until a refresh that started afterwards arrives.
     pub status: HashMap<String, (usize, V)>,
+    pending_status: HashMap<String, V>,
     pub blockers: HashMap<String, (usize, Vec<V>)>,
     pub requested: HashMap<String, usize>,
     // New requests bridge the interval between a click and GitHub's updated PR data.
@@ -499,6 +501,52 @@ pub(super) fn reviewer_names(item: &V) -> String {
     }
 }
 
+fn stale_requests<'a>(before: &V, item: &'a V, viewer: &str) -> Vec<&'a V> {
+    if viewer.is_empty()
+        || !pr(item)
+        || item["author"]["login"] != viewer
+        || matches!(text(item, "state"), "CLOSED" | "MERGED")
+        || !before["headRefOid"].is_string()
+        || !item["headRefOid"].is_string()
+        || before["headRefOid"] == item["headRefOid"]
+    {
+        return vec![];
+    }
+    let previous = nodes(&before["latestOpinionatedReviews"]["nodes"]);
+    reviewers(item)
+        .into_iter()
+        .filter_map(|(user, review)| {
+            let r = review?;
+            (r["state"] == "CHANGES_REQUESTED"
+                && user["login"] != viewer
+                && r["id"].is_string()
+                && previous
+                    .iter()
+                    .any(|old| old["id"] == r["id"] && old["state"] == "CHANGES_REQUESTED"))
+            .then_some(user)
+        })
+        .collect()
+}
+
+#[test]
+fn new_head_only_requests_existing_red_reviews() {
+    let mut pull = json!({"__typename":"PullRequest","author":{"login":"me"},"headRefOid":"a",
+        "latestOpinionatedReviews":{"nodes":[
+            {"id":"1","author":{"login":"red"},"state":"CHANGES_REQUESTED"},
+            {"id":"2","author":{"login":"green"},"state":"APPROVED"},
+            {"id":"3","author":{"login":"pending"},"state":"CHANGES_REQUESTED"}
+        ]},"reviewRequests":{"nodes":[{"requestedReviewer":{"login":"pending"}}]}});
+    let before = pull.clone();
+    assert!(stale_requests(&before, &pull, "me").is_empty());
+    pull["headRefOid"] = json!("b");
+    assert!(stale_requests(&before, &pull, "other").is_empty());
+    let users = stale_requests(&before, &pull, "me");
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0]["login"], "red");
+    pull["latestOpinionatedReviews"]["nodes"][0]["id"] = json!("new");
+    assert!(stale_requests(&before, &pull, "me").is_empty());
+}
+
 fn reviewers(item: &V) -> Vec<(&V, Option<&V>)> {
     let requests = nodes(&item["reviewRequests"]["nodes"])
         .iter()
@@ -518,6 +566,9 @@ fn reviewers(item: &V) -> Vec<(&V, Option<&V>)> {
 
 impl Board {
     pub(super) fn status_of<'a>(&'a self, item: &'a V) -> &'a V {
+        if let Some(v) = self.edits.pending_status.get(text(item, "id")) {
+            return v;
+        }
         match self.edits.status.get(text(item, "id")) {
             Some((_, v)) => v,
             None => &item["projectItems"]["nodes"][0]["status"],
@@ -721,13 +772,21 @@ impl Board {
             cx.notify();
             return;
         };
-        e.busy = true;
-        e.error = None;
         let content = text(&e.item, "id").to_owned();
+        if self.edits.pending_status.contains_key(&content) {
+            return;
+        }
+        let owner = api.clone();
+        let id = content.clone();
+        self.edits.open = None;
         let chosen = option.map(|i| project.statuses[i].clone());
         let value = chosen
             .as_ref()
             .map(|(id, _, _)| json!({ "singleSelectOptionId": id }));
+        let shown = chosen
+            .map(|(_, name, color)| json!({"name": name, "color": color}))
+            .unwrap_or(V::Null);
+        self.edits.pending_status.insert(id.clone(), shown);
         let task = cx.background_spawn(async move {
             let item = match existing {
                 Some(item) => item,
@@ -738,27 +797,19 @@ impl Board {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
+                if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
+                    return;
+                }
+                let Some(shown) = b.edits.pending_status.remove(&id) else {
+                    return;
+                };
                 match result {
                     Ok(()) => {
                         b.edits.seq += 1;
-                        let shown = chosen
-                            .map(|(_, name, color)| json!({"name": name, "color": color}))
-                            .unwrap_or(V::Null);
-                        let id = b
-                            .edits
-                            .open
-                            .take()
-                            .map(|e| text(&e.item, "id").to_owned())
-                            .unwrap_or_default();
                         b.edits.status.insert(id, (b.edits.seq, shown));
                         b.refresh(cx)
                     }
-                    Err(err) => {
-                        if let Some(e) = b.edits.open.as_mut() {
-                            e.busy = false;
-                            e.error = Some(err)
-                        }
-                    }
+                    Err(err) => b.error = Some(err),
                 }
                 cx.notify()
             });
@@ -818,6 +869,15 @@ impl Board {
 
     // ---------- rendering ----------
 
+    pub(super) fn request_stale_reviews(&mut self, before: &V, item: &V, cx: &mut Context<Self>) {
+        for user in stale_requests(before, item, text(&self.data.viewer, "login")) {
+            let key = format!("{}:{}", text(item, "id"), text(user, "login"));
+            if !self.edits.requested.contains_key(&key) {
+                self.request_reviewer(item, user, false, cx);
+            }
+        }
+    }
+
     fn reviewer_menu(&self, item: &Arc<V>, cx: &mut Context<Self>) -> Div {
         let mut menu = col().gap(px(5.)).p(px(4.));
         let Some(editor) = &self.edits.open else {
@@ -827,7 +887,7 @@ impl Board {
             .id("current-reviewers")
             .max_h(px(100.))
             .overflow_y_scroll();
-        for (user, review) in reviewers(item) {
+        for (i, (user, review)) in reviewers(item).into_iter().enumerate() {
             let login = text(user, "login");
             let key = format!("{}:{login}", text(item, "id"));
             let (status, color) = match review.filter(|_| {
@@ -850,7 +910,31 @@ impl Board {
                             .flex_1()
                             .truncate(),
                     )
-                    .child(label(status, color, 12.)),
+                    .map(|row| {
+                        if color != RED
+                            || self.api.is_none()
+                            || login == text(&self.data.viewer, "login")
+                            || matches!(text(item, "state"), "MERGED" | "CLOSED")
+                        {
+                            return row.child(label(status, color, 12.));
+                        }
+                        let user = user.clone();
+                        let item = item.clone();
+                        row.child(
+                            Self::menu_row(
+                                "Re-request review",
+                                ("request-again", i),
+                                Some(div().child(icon("refresh", RED))),
+                            )
+                            .on_click(cx.listener(
+                                move |b, _, _, cx| {
+                                    cx.stop_propagation();
+                                    b.edits.open = None;
+                                    b.request_reviewer(&item, &user, false, cx);
+                                },
+                            )),
+                        )
+                    }),
             );
         }
         menu = menu
@@ -948,7 +1032,7 @@ impl Board {
             let avatar = div()
                 .rounded_full()
                 .bg(rgb(color))
-                .p(px(if pending || color == RED { 3. } else { 1. }))
+                .p(px(if pending || color == RED { 2. } else { 1. }))
                 .child(self.avatar(user))
                 .id(("reviewer", i))
                 .cursor_pointer()
@@ -1389,4 +1473,17 @@ impl Board {
                 .child(results),
         )
     }
+}
+
+#[test]
+fn pending_status_survives_refresh_and_rolls_back() {
+    let mut b = Board::default();
+    let item = json!({"id":"issue","projectItems":{"nodes":[{"status":{"name":"Todo"}}]}});
+    b.edits
+        .pending_status
+        .insert("issue".into(), json!({"name":"Done"}));
+    b.edits.settle(0);
+    assert_eq!(b.status_of(&item)["name"], "Done");
+    b.edits.pending_status.remove("issue");
+    assert_eq!(b.status_of(&item)["name"], "Todo");
 }

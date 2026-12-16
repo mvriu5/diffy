@@ -4,12 +4,16 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 #[derive(Default)]
 pub(super) struct Detail {
     tab: usize,
+    visits: usize,
+    files_started: Option<std::time::Instant>,
+    refresh_error: Option<&'static str>,
     extra: Option<V>,
     requested: Option<std::time::Instant>,
     loading: bool,
     version: String,
     state: String,
     comments: Option<Result<Vec<V>>>,
+    outgoing: Option<Comment>,
     files: Option<Result<Vec<V>>>,
     loading_files: bool,
     sha: String,
@@ -158,6 +162,27 @@ fn visible_tab(tab: usize, runs: bool, description: &str) -> usize {
         tab
     }
 }
+#[test]
+fn build_changes_uses_review_decision_or_individual_review() {
+    assert!(changes_requested(
+        &json!({"reviewDecision":"CHANGES_REQUESTED"})
+    ));
+    assert!(changes_requested(
+        &json!({"latestOpinionatedReviews":{"nodes":[{"state":"CHANGES_REQUESTED"}]}})
+    ));
+    assert!(!changes_requested(&json!({"reviewDecision":"APPROVED"})));
+    assert!(!changes_requested(
+        &json!({"reviewDecision":"REVIEW_REQUIRED"})
+    ));
+}
+
+fn changes_requested(item: &V) -> bool {
+    item["reviewDecision"] == "CHANGES_REQUESTED"
+        || nodes(&item["latestOpinionatedReviews"]["nodes"])
+            .iter()
+            .any(|review| review["state"] == "CHANGES_REQUESTED")
+}
+
 pub(super) fn initial_tab(item: &V) -> usize {
     if has_runs(item) && matches!(text(checks(item), "state"), "FAILURE" | "ERROR") {
         3
@@ -453,10 +478,43 @@ fn waiting() -> Div {
 }
 
 impl Board {
+    pub(super) fn warm_visible(&mut self, cx: &mut Context<Self>) {
+        if self.busy
+            || self.tab != 0
+            || self.tabs.current().is_some()
+            || !self.panel.is_empty()
+            || self.details.values().any(|d| d.loading || d.loading_files)
+        {
+            return;
+        }
+        let view = self.scroll[0].bounds();
+        let candidates = {
+            let bounds = self.row_bounds.borrow();
+            let rows = self.rows.borrow();
+            let mut visible: Vec<_> = rows
+                .0
+                .iter()
+                .filter(|(key, _)| bounds.get(key).is_some_and(|b| b.intersects(&view)))
+                .map(|(_, item)| item.clone())
+                .collect();
+            visible.sort_by_key(|item| {
+                std::cmp::Reverse(self.details.get(text(item, "id")).map_or(0, |d| d.visits))
+            });
+            visible
+        };
+        for item in candidates.into_iter().take(2) {
+            if self.details.get(text(&item, "id")).is_none_or(|d| {
+                d.version != text(&item, "updatedAt") || d.sha != text(&item, "headRefOid")
+            }) {
+                self.refresh_detail(&item, cx);
+            }
+        }
+    }
+
     pub(super) fn prefetch_detail(&mut self, item: Arc<V>, cx: &mut Context<Self>) {
         let timer = cx
             .background_executor()
-            .timer(std::time::Duration::from_millis(450));
+            .timer(std::time::Duration::from_millis(220));
         self.hover_task = Some(cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |b, cx| {
@@ -479,7 +537,10 @@ impl Board {
     pub(super) fn load_detail(&mut self, item: &V, cx: &mut Context<Self>) {
         let key = text(item, "id").to_string();
         let detail = self.details.entry(key.clone()).or_default();
-        detail.tab = initial_tab(item);
+        detail.visits += 1;
+        if self.tabs.current().is_none() {
+            detail.tab = initial_tab(item);
+        }
         self.refresh_detail(item, cx)
     }
     pub(super) fn refresh_detail(&mut self, item: &V, cx: &mut Context<Self>) {
@@ -491,14 +552,15 @@ impl Board {
         if detail.sha == text(item, "headRefOid")
             && detail.version == version
             && detail.state == state
-            && detail.requested.is_some_and(|t| t.elapsed().as_secs() < 20)
+            && (detail.loading || detail.requested.is_some_and(|t| t.elapsed().as_secs() < 20))
         {
             return;
         }
         detail.version = version.to_owned();
         detail.state = state.to_owned();
         detail.loading = true;
-        detail.requested = Some(std::time::Instant::now());
+        detail.refresh_error = None;
+        detail.requested = Some(Self::loading_started(cx));
         detail.generation += 1;
         let generation = detail.generation;
         if detail.sha != text(item, "headRefOid") {
@@ -561,7 +623,14 @@ impl Board {
                         .detach();
                     }
                 }
-                detail.comments = Some(result);
+                if let Err(err) = &result
+                    && matches!(detail.comments, Some(Ok(_)))
+                    && detail.extra.is_some()
+                {
+                    detail.refresh_error = Some(*err);
+                } else {
+                    detail.comments = Some(result);
+                }
                 cx.notify()
             });
         })
@@ -579,7 +648,7 @@ impl Board {
                 .chain(self.tabs.items())
                 .find(|v| text(v, "id") == id)
             else {
-                return false;
+                return d.outgoing.is_some();
             };
             if self
                 .open_row
@@ -652,13 +721,16 @@ impl Board {
         let sha = text(&item, "headRefOid").to_string();
         detail.sha = sha.clone();
         detail.loading_files = true;
+        detail.files_started = Some(Self::loading_started(cx));
         detail.files = None;
         let id = key.to_string();
+        let owner = api.clone();
         let task = cx.background_spawn(async move { pull_files(&api, &item) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
-                if let Some(d) = b.details.get_mut(&id)
+                if b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner))
+                    && let Some(d) = b.details.get_mut(&id)
                     && d.sha == sha
                 {
                     d.files = Some(result);
@@ -680,12 +752,28 @@ impl Board {
         let Some(d) = self.details.get(id) else {
             return waiting();
         };
+        let started = if self.tabs.current().and_then(|p| p.section).unwrap_or(d.tab) == 2 {
+            d.files_started
+        } else {
+            d.requested
+        };
+        let waiting = || {
+            if started.is_some_and(|t| t.elapsed() < sync::LOADING_DELAY) {
+                div().h(px(59.))
+            } else {
+                waiting()
+            }
+        };
         let description = text(d.extra.as_ref().unwrap_or(item), "body");
         let page = self.tabs.current();
         let active = visible_tab(
             page.map_or(d.tab, |p| p.section.unwrap_or_else(|| initial_tab(item))),
             has_runs(item),
-            description,
+            if d.loading && d.extra.is_none() {
+                "…"
+            } else {
+                description
+            },
         );
         let mut head = row().flex_wrap().gap(px(2.)).min_h(px(32.));
         if !item["author"].is_null() {
@@ -703,7 +791,7 @@ impl Board {
             .into_iter()
             .enumerate()
         {
-            if (idx == 0 && description.trim().is_empty())
+            if (idx == 0 && description.trim().is_empty() && !(d.loading && d.extra.is_none()))
                 || (idx >= 2 && !pr(item))
                 || (idx == 3 && !has_runs(item))
             {
@@ -731,6 +819,9 @@ impl Board {
                 .when(active == idx, |el| el.bg(rgb(HOVER)))
                 .hover(|s| s.text_color(rgb(FG)))
                 .child(title);
+            if idx == 1 && count.is_none() {
+                tab = tab.child(div().w(px(18.)).flex_none());
+            }
             if let Some(n) = count {
                 tab = tab.child(
                     label(n.to_string(), MUTED, 11.)
@@ -753,6 +844,7 @@ impl Board {
         let mut actions = row().flex_wrap().gap(px(ICON_GAP)).ml_auto();
         if pr(item) {
             let failed = initial_tab(item) == 3;
+            let feedback = changes_requested(item);
             let requested = review
                 || nodes(&item["reviewRequests"]["nodes"]).iter().any(|r| {
                     r["requestedReviewer"]["login"].is_string()
@@ -766,10 +858,10 @@ impl Board {
                         .child(label("Checks failed", RED, 13.))
                         .on_click(cx.listener(move |b, _, _, cx| b.select_detail(&key, 3, cx))),
                 );
-            } else if item["reviewDecision"] == "CHANGES_REQUESTED" {
+            } else if feedback {
                 let key = id.to_owned();
                 actions = actions.child(
-                    ghost()
+                    button_base()
                         .id("inspect-feedback")
                         .child(label("Changes requested", GOLD, 13.))
                         .on_click(cx.listener(move |b, _, _, cx| b.select_detail(&key, 1, cx))),
@@ -777,22 +869,29 @@ impl Board {
             } else if item_action::green(item) {
                 actions = actions.child(label("Ready to merge", GREEN, 13.));
             }
-            if item_action::conflicting(item) {
+            let url = text(item, "url").to_owned();
+            if item["state"] != "CLOSED" && item["state"] != "MERGED" && self.chat.project_for_link(&url).is_some() {
+                actions = actions.child(button("Review local changes").id("local-pr-changes")
+                    .on_click(cx.listener(move |b, _, _, cx| b.review_local_pull(url.clone(), cx))));
+            }
+            if let Some(task) = chat::PrTask::select(feedback, item_action::conflicting(item)) {
                 let url = text(item, "url").to_owned();
                 actions = actions.child(
-                    button("Fix merge conflict")
-                        .id("fix-merge-conflict")
-                        .on_click(cx.listener(move |b, _, _, cx| b.fix_conflict(&url, cx))),
+                    button(task.label())
+                        .id("run-pr-task")
+                        .on_click(cx.listener(move |b, _, _, cx| b.run_pr_task(&url, task, cx))),
                 );
             }
-            actions = actions.child(
-                button("Start review")
-                    .id("begin")
-                    .when(requested && !failed && item["isDraft"] != true, |el| {
-                        primary(self.accent, el)
-                    })
-                    .on_click(cx.listener(move |b, _, _, cx| b.open_review(v.clone(), cx))),
-            );
+            if !feedback {
+                actions = actions.child(
+                    button("Start review")
+                        .id("begin")
+                        .when(requested && !failed && item["isDraft"] != true, |el| {
+                            primary(self.accent, el)
+                        })
+                        .on_click(cx.listener(move |b, _, _, cx| b.open_review(v.clone(), cx))),
+                );
+            }
         } else {
             let url = text(item, "url").to_owned();
             let issue_title = text(item, "title").to_owned();
@@ -858,8 +957,11 @@ impl Board {
             .pb(px(16.))
             .gap(px(GROUP_GAP))
             .child(head)
+            .when_some(d.refresh_error.filter(|_| active != 2), |el, e| {
+                el.child(retry(e, cx))
+            })
             .when(!pr(item), |el| {
-                el.children(self.agent_list(Some(text(item, "url")), cx))
+                el.children(self.related_work(text(item, "url"), cx))
             })
             .when(
                 pr(item) && (active == 0 || (active == 1 && description.trim().is_empty())),
@@ -886,7 +988,39 @@ impl Board {
                         .bg(rgb(CONTROL_LINE)),
                 )
             });
-        if rows.is_empty() {
+        if let Some(draft) = self
+            .details
+            .get(text(item, "id"))
+            .and_then(|d| d.outgoing.as_ref())
+        {
+            let subject = draft.subject.clone();
+            list = list.child(
+                row()
+                    .gap(px(10.))
+                    .items_start()
+                    .child(self.avatar(&self.data.viewer).size(px(28.)))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .child(label(text(&self.data.viewer, "login").to_owned(), FG, 13.))
+                            .child(self.markdown_box(
+                                &draft.subject,
+                                &draft.message(),
+                                Some(item),
+                                usize::MAX,
+                                cx,
+                            ))
+                            .when_some(draft.error, |el, err| {
+                                el.child(retry_row("retry-comment", err, cx, move |b, cx| {
+                                    b.start_comment(&subject, "", cx)
+                                }))
+                            })
+                            .when(draft.posting, |el| el.child(label("Sending…", MUTED, 12.))),
+                    ),
+            );
+        } else if rows.is_empty() {
             list = list.child(label("No activity yet.", MUTED, 13.))
         }
         let mut commits: Vec<(usize, &V)> = vec![];
@@ -1337,13 +1471,30 @@ pub(super) struct Comment {
     pub posting: bool,
     error: Option<&'static str>,
 }
+impl Comment {
+    fn message(&self) -> String {
+        if self.quote.is_empty() {
+            self.body.trim().to_owned()
+        } else {
+            format!(
+                "> {}\n\n{}",
+                self.quote.replace('\n', "\n> "),
+                self.body.trim()
+            )
+        }
+    }
+}
 impl Board {
     fn start_comment(&mut self, subject: &str, quote: &str, cx: &mut Context<Self>) {
-        self.comment = Comment {
+        let detail = self.details.entry(subject.to_owned()).or_default();
+        if detail.outgoing.as_ref().is_some_and(|c| c.posting) {
+            return;
+        }
+        self.comment = detail.outgoing.take().unwrap_or_else(|| Comment {
             subject: subject.into(),
             quote: quote.trim().to_owned(),
             ..Default::default()
-        };
+        });
         self.panel = "comment".into();
         self.autofocus = Some(Field::Comment);
         cx.notify()
@@ -1484,15 +1635,11 @@ impl Board {
         self.comment.error = None;
         cx.notify();
         let subject = self.comment.subject.clone();
-        let text = if self.comment.quote.is_empty() {
-            self.comment.body.trim().to_owned()
-        } else {
-            format!(
-                "> {}\n\n{}",
-                self.comment.quote.replace('\n', "\n> "),
-                self.comment.body.trim()
-            )
-        };
+        let text = self.comment.message();
+        let owner = api.clone();
+        let detail = self.details.entry(subject.clone()).or_default();
+        detail.outgoing = Some(std::mem::take(&mut self.comment));
+        self.panel.clear();
         let body = json!({"query":"mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{id body url createdAt author{login avatarUrl(size:40)}}}}}","variables":{"input":{"subjectId":subject,"body":text}}});
         let task = cx.background_spawn(async move {
             api.json("/graphql", Some(body)).and_then(|v| {
@@ -1505,22 +1652,13 @@ impl Board {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
-                b.comment.posting = false;
-                match result {
-                    Ok(c) => {
-                        if let Some(Ok(rows)) = b
-                            .details
-                            .get_mut(&subject)
-                            .and_then(|d| d.comments.as_mut())
-                        {
-                            rows.insert(0, c);
-                            sort_history(rows)
-                        }
-                        b.panel.clear();
-                        b.comment = Default::default()
-                    }
-                    Err(e) => b.comment.error = Some(e),
+                if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
+                    return;
                 }
+                let Some(detail) = b.details.get_mut(&subject) else {
+                    return;
+                };
+                detail.finish_comment(result);
                 cx.notify()
             });
         })
@@ -1572,4 +1710,53 @@ fn preview_matches_workflow_jobs_and_keeps_external_checks() {
     )]);
     assert_eq!(preview_entries(&checks, &HashMap::new()).len(), 2);
     assert_eq!(preview_entries(&checks, &jobs).len(), 4);
+}
+
+impl Detail {
+    fn finish_comment(&mut self, result: Result<V>) {
+        match result {
+            Ok(c) => {
+                self.outgoing = None;
+                // A conversation fetched before the mutation must not erase the new comment.
+                self.generation += 1;
+                self.loading = false;
+                self.requested = None;
+                if let Some(Ok(rows)) = &mut self.comments {
+                    rows.retain(|row| row["id"] != c["id"]);
+                    rows.insert(0, c);
+                    sort_history(rows);
+                }
+            }
+            Err(e) => {
+                if let Some(draft) = self.outgoing.as_mut() {
+                    draft.posting = false;
+                    draft.error = Some(e);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn comment_completion_keeps_failed_drafts_and_deduplicates_server_echoes() {
+    let c = json!({"id":"comment","body":"hello"});
+    let mut d = Detail {
+        outgoing: Some(Comment {
+            body: "hello".into(),
+            posting: true,
+            ..Default::default()
+        }),
+        comments: Some(Ok(vec![c.clone()])),
+        ..Default::default()
+    };
+    d.finish_comment(Err("offline"));
+    let draft = d.outgoing.as_ref().unwrap();
+    assert_eq!(draft.body, "hello");
+    assert_eq!(draft.error, Some("offline"));
+    assert!(!draft.posting);
+    let before = d.generation;
+    d.finish_comment(Ok(c));
+    assert!(d.outgoing.is_none());
+    assert!(d.generation > before);
+    assert_eq!(d.comments.unwrap().unwrap().len(), 1);
 }

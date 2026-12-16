@@ -196,23 +196,65 @@ impl Folder {
     }
 }
 
-fn tree(files: &[V], folded: &HashSet<String>) -> Vec<(usize, String, Option<usize>)> {
+#[derive(Debug, PartialEq)]
+struct TreeRow<'a> {
+    depth: usize,
+    path: &'a str,
+    name: &'a str,
+    file: Option<usize>,
+}
+
+fn tree<'a>(files: &'a [V], folded: &HashSet<String>) -> Vec<TreeRow<'a>> {
+    // A folder can disappear into its child only if every path continues
+    // through that same subfolder. A direct file always ends the chain.
+    let mut only_child = HashMap::new();
+    for file in files {
+        let path = text(file, "filename");
+        let mut separators = path.match_indices('/').map(|(i, _)| i).peekable();
+        while let Some(end) = separators.next() {
+            let child = separators.peek().copied();
+            let child = child.map(|i| &path[..i]);
+            only_child
+                .entry(&path[..end])
+                .and_modify(|previous| {
+                    if *previous != child {
+                        *previous = None;
+                    }
+                })
+                .or_insert(child);
+        }
+    }
     let mut entries = vec![];
     let mut seen = HashSet::new();
     'file: for (i, f) in files.iter().enumerate() {
         let path = text(f, "filename");
         let mut depth = 0;
+        let mut start = 0;
         for (end, _) in path.match_indices('/') {
             let dir = &path[..end];
+            if only_child[dir].is_some() {
+                continue;
+            }
             if seen.insert(dir) {
-                entries.push((depth, dir.to_owned(), None))
+                entries.push(TreeRow {
+                    depth,
+                    path: dir,
+                    name: &path[start..end],
+                    file: None,
+                });
             }
             if folded.contains(dir) {
                 continue 'file;
             }
+            start = end + 1;
             depth += 1;
         }
-        entries.push((depth, path.to_owned(), Some(i)));
+        entries.push(TreeRow {
+            depth,
+            path,
+            name: &path[start..],
+            file: Some(i),
+        });
     }
     entries
 }
@@ -233,7 +275,7 @@ impl review::ReviewState {
             }
             if let Some(i) = tree(&self.files, &self.folded)
                 .iter()
-                .position(|e| e.2 == Some(self.file))
+                .position(|e| e.file == Some(self.file))
             {
                 self.nav.scroll_to_item(i);
             }
@@ -276,12 +318,19 @@ impl Board {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.tabs.review().nav);
-        for (index, (depth, path, file)) in
-            tree(&self.tabs.review().files, &self.tabs.review().folded)
-                .into_iter()
-                .enumerate()
+        for (
+            index,
+            TreeRow {
+                depth,
+                path,
+                name,
+                file,
+            },
+        ) in tree(&self.tabs.review().files, &self.tabs.review().folded)
+            .into_iter()
+            .enumerate()
         {
-            let name = path.rsplit('/').next().unwrap().to_string();
+            let name = name.to_owned();
             let mut line = row().flex_none().h(px(30.)).pr(px(10.));
             for _ in 0..depth {
                 line = line.child(
@@ -322,12 +371,16 @@ impl Board {
                         })),
                 )
             } else {
+                let path = path.to_owned();
                 let folded = self.tabs.review().folded.contains(&path);
                 line.child(
                     entry
                         .id(("folder", index))
                         .child(motion::chevron(!folded, MUTED))
-                        .child(label(name, MUTED, 12.).truncate())
+                        .child(label(name, MUTED, 12.).min_w_0().truncate())
+                        .side_tip(format!("folder-{index}"), self, cx, || {
+                            tooltip_label(path.clone(), FG)
+                        })
                         .on_click(cx.listener(move |b, _, _, cx| {
                             let folders = &mut b.tabs.review_mut().folded;
                             if !folders.remove(&path) {
@@ -410,9 +463,10 @@ impl Board {
                     .flex_none(),
                 );
         if !self.tabs.review().loaded {
-            return page
-                .child(header)
-                .child(motion::loading(review_skeleton(width, narrow)));
+            return page.child(header).when(
+                self.tabs.current().is_some_and(|p| p.show_loading()),
+                |el| el.child(motion::loading(review_skeleton(width, narrow))),
+            );
         }
         header = header.child(self.summary_panel(item, true, cx)).child(
             row()
@@ -575,4 +629,36 @@ fn folders_precede_files_and_fold_as_a_group() {
         ["src/utils/c", "src/b", "src/d", "a"]
     );
     assert_eq!(tree(&files, &HashSet::from(["src".into()])).len(), 2);
+}
+
+#[test]
+fn compact_folders_stop_at_files_and_forks() {
+    let files = [
+        "src/packages/ce/a",
+        "src/packages/ce/b",
+        "test/e2e/login",
+        "test/unit/user",
+        "test/config",
+    ]
+    .map(|filename| json!({"filename":filename}));
+    let rows = tree(&files, &HashSet::new());
+    assert_eq!(
+        rows.iter().map(|r| (r.depth, r.name)).collect::<Vec<_>>(),
+        [
+            (0, "src/packages/ce"),
+            (1, "a"),
+            (1, "b"),
+            (0, "test"),
+            (1, "e2e"),
+            (2, "login"),
+            (1, "unit"),
+            (2, "user"),
+            (1, "config")
+        ]
+    );
+    let folded = tree(&files, &HashSet::from(["src/packages/ce".into()]));
+    assert_eq!(folded[1].name, "test");
+    assert_eq!(folded[3].file, Some(2));
+    let mixed = ["a/b/c/d", "a/b/file"].map(|filename| json!({"filename":filename}));
+    assert_eq!(tree(&mixed, &HashSet::new())[0].name, "a/b");
 }

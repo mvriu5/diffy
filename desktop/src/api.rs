@@ -1,5 +1,6 @@
 #[path = "native/conflicts.rs"]
 mod conflicts;
+pub use conflicts::local_conflicts;
 #[path = "native/media_fetch.rs"]
 pub mod media_fetch;
 use crate::cache::Cache;

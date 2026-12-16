@@ -24,6 +24,8 @@ impl Turn {
             )
             .collect();
         Self {
+            sent_at: None,
+            components: Default::default(),
             user: true,
             text,
             preview: None,

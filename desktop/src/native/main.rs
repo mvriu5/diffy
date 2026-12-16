@@ -2,6 +2,8 @@
 #[path = "../ai.rs"]
 mod ai;
 mod ambient;
+#[cfg(any(windows, target_os = "macos"))]
+mod background;
 #[path = "../api.rs"]
 mod api;
 #[path = "../cache.rs"]
@@ -37,6 +39,7 @@ use tips::SideTip;
 mod ui;
 use ui::*;
 mod actions;
+mod docker;
 mod fields;
 mod review;
 mod sidebar;
@@ -100,6 +103,9 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
         "notifications" => {
             "M12 1a2 2 0 0 1 2 2v.35A7 7 0 0 1 19 10v3.2l2.1 3.2A1.35 1.35 0 0 1 20 18.5H4a1.35 1.35 0 0 1-1.1-2.1L5 13.2V10a7 7 0 0 1 5-6.65V3a2 2 0 0 1 2-2ZM9 20a3 3 0 0 0 6 0Z"
         }
+        "docker" => {
+            "M2 9h4v4H2zm5 0h4v4H7zm5 0h4v4h-4zM7 4h4v4H7zm5 0h4v4h-4zM1 14h16c2 0 2-2 2-4 2 .3 3 1.6 3 3h2c-.7 2-2 3-4 3-2 4-6 6-11 6-4 0-7-3-8-8Z"
+        }
         "actions" => "M12 1.5a10.5 10.5 0 1 0 0 21 10.5 10.5 0 1 0 0-21Z M9.5 7v10l8-5Z",
         "settings" => {
             "M9.6 1.5h4.8l.7 2.7 2.2 1.3 2.7-.7 2.4 4.1-2 2v2.2l2 2-2.4 4.1-2.7-.7-2.2 1.3-.7 2.7H9.6l-.7-2.7-2.2-1.3-2.7.7-2.4-4.1 2-2v-2.2l-2-2L4 4.8l2.7.7 2.2-1.3Z M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8Z"
@@ -138,6 +144,8 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "microphone" => {
             r#"<rect x="5.5" y="1" width="5" height="9" rx="2.5"/><path d="M3 7a5 5 0 0 0 10 0M8 12v3M5.5 15h5"/>"#
         }
+        "pause-agent" => r#"<path d="M5 3.5v9M11 3.5v9" stroke-width="3"/>"#,
+        "resume-agent" => r#"<path d="M4.5 2.5 13 8l-8.5 5.5Z" fill="black"/>"#,
         "send" => r#"<path d="M8 14V2M2.5 7.5 8 2l5.5 5.5" stroke-width="2"/>"#,
         "review-tab" => {
             r#"<path d="M3 2h10q1.5 0 1.5 1.5v7Q14.5 12 13 12H7l-3.5 2.5V12H3q-1.5 0-1.5-1.5v-7Q1.5 2 3 2Z M6 5 4 7l2 2 M10 5l2 2-2 2"/>"#
@@ -151,6 +159,9 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         }
         "right" => r#"<path d="m6 4 4 4-4 4"/>"#,
         "arrow-down" => r#"<path d="M8 2v12M2.5 8.5 8 14l5.5-5.5"/>"#,
+        "arrow-left" => r#"<path d="M13.5 8h-11M7.5 3l-5 5 5 5"/>"#,
+        "arrow-right" => r#"<path d="M2.5 8h11M8.5 3l5 5-5 5"/>"#,
+        "open-external" => r#"<path d="M9 2h5v5M14 2 7.5 8.5M6 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V10"/>"#,
         "down" => r#"<path d="m4 6 4 4 4-4"/>"#,
         "left" => r#"<path d="m10 4-4 4 4 4"/>"#,
         "close" => r#"<path d="M4 4l8 8m0-8-8 8"/>"#,
@@ -168,6 +179,9 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         }
         "branch" => {
             r#"<circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="5" r="1.75"/><path d="M4.5 5.25v5.5M11.5 6.75c0 3-7 2-7 4"/>"#
+        }
+        "inspector" => {
+            r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 3v10"/>"#
         }
         "commit" => r#"<circle cx="8" cy="8" r="2.75"/><path d="M1.5 8h3.75M10.75 8h3.75"/>"#,
         "open" => {
@@ -214,8 +228,10 @@ enum Field {
     CommitMessage,
     BaseBranch,
     RepoName,
+    DockerImage,
+    DockerFilter,
 }
-const FIELDS: [(Field, &str, bool); 17] = [
+const FIELDS: [(Field, &str, bool); 19] = [
     (Field::Palette, "Search work or type > for commands", false),
     (
         Field::Prompt,
@@ -228,10 +244,16 @@ const FIELDS: [(Field, &str, bool); 17] = [
     (Field::CommitMessage, "Write a commit message…", true),
     (
         Field::BaseBranch,
-        "Base branch (default: current local branch)",
+        "Base branch (default: origin/HEAD)",
         false,
     ),
     (Field::RepoName, "owner/repository", false),
+    (Field::DockerImage, "Image name and tag", false),
+    (
+        Field::DockerFilter,
+        "Filter by name, image or project",
+        false,
+    ),
     (Field::Title, "Title", false),
     (Field::Body, "Description · Markdown", true),
     (Field::Comment, "Write a comment … · Markdown", true),
@@ -246,9 +268,14 @@ const FIELDS: [(Field, &str, bool); 17] = [
 type DashboardRows = Vec<(String, Arc<V>)>;
 #[derive(Default)]
 struct Board {
+    #[cfg(any(windows, target_os = "macos"))]
+    backgrounded: bool,
+    #[cfg(windows)]
+    browsers: chat::browser::Browsers,
     palette: palette::State,
     notes: notes::State,
     chat: chat::State,
+    docker: docker::State,
     tabs: tabs::Tabs,
     lookups: lookups::Lookups,
     meta_generation: usize,
@@ -292,7 +319,7 @@ struct Board {
     hover_task: Option<gpui::Task<()>>,
     tip_hover: Option<(String, gpui::Task<()>)>,
     active_tip: Option<String>,
-    page_scroll: [std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>; 6],
+    page_scroll: [std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>; 7],
     unread: Option<HashMap<String, String>>,
     bell_time: Option<std::time::Instant>,
     notification_request: usize,
@@ -313,7 +340,7 @@ struct Board {
     usage_request: usize,
     usage_loading: HashSet<String>,
     saved: bool,
-    scroll: [gpui::ScrollHandle; 6],
+    scroll: [gpui::ScrollHandle; 7],
     error: Option<&'static str>,
     tab: usize,
     filter: usize,
@@ -545,10 +572,15 @@ impl Board {
         board.refresh(cx);
         board.init_usage(cx);
         let owner = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |_window, cx| {
             owner
                 .update(cx, |b, cx| {
                     if b.notes.flush() {
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if b.chat.has_running_session() {
+                            b.run_in_background(_window, cx);
+                            return false;
+                        }
                         return true;
                     }
                     b.error = Some("Could not save your notes. Retry before closing.");
@@ -558,6 +590,7 @@ impl Board {
                 .unwrap_or(true)
         });
         board.start_polling(window, cx);
+        board.watch_docker(cx);
         board
     }
     fn login(&mut self, cx: &mut Context<Self>) {
@@ -886,6 +919,9 @@ impl Board {
         }
     }
     fn overlay(&self, viewport: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> Div {
+        if self.panel == "docker" {
+            return self.docker_confirm(cx);
+        }
         if self.panel == "palette" {
             return self.palette_panel(viewport, cx);
         }
@@ -1227,6 +1263,8 @@ impl Board {
                     | Field::BaseBranch
                     | Field::ReviewerSearch
                     | Field::RepoName
+                    | Field::DockerImage
+                    | Field::DockerFilter
             )
         ) && self.nav_key(&e.keystroke.key, cx)
         {
@@ -1427,6 +1465,7 @@ impl Board {
             match k.key.as_str() {
                 "n" if self.tab == 0 => self.action("plus", cx),
                 "r" if self.tab == 2 && self.tabs.current().is_none() => self.load_runs(cx),
+                "r" if self.docker_visible() => self.refresh_docker(cx),
                 "r" => self.manual_refresh(cx),
                 "?" => self.action("help", cx),
                 "left" | "right" => self.action(&k.key, cx),
@@ -1504,7 +1543,11 @@ fn titlebar(window: &Window, tabs: Option<Div>) -> Div {
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         set_white(self.preferences.theme.is_white(window.appearance()));
+        #[cfg(windows)]
+        self.browsers.begin_frame();
         let content = self.render_content(window, cx);
+        #[cfg(windows)]
+        self.browsers.end_frame();
         #[cfg(windows)]
         let content = {
             let tabs = if self.api.is_some() {
@@ -1526,7 +1569,7 @@ impl Board {
         let secondary = self.tabs.rendering.is_some();
         let split = self.tabs.split().is_some();
         let detail = self.tabs.current();
-        let page_id = detail.map_or(self.tab, |t| t.id + 6);
+        let page_id = detail.map_or(self.tab, |t| t.id + 7);
         let (scroll, fade) = detail.map_or(
             (&self.scroll[self.tab], self.page_scroll[self.tab].clone()),
             |t| (&t.scroll, t.fade.clone()),
@@ -1588,16 +1631,19 @@ impl Board {
             && self.runs.is_empty()
             && self.feed.error.is_none()
         {
-            main = main.child(motion::loading(skeleton(true)));
+            if self.feed.show_loading() {
+                main = main.child(motion::loading(skeleton(true)));
+            }
         } else {
             main = main.child(motion::reveal(match self.tab {
                 1 => self.review_page(content_width, cx),
                 2 => self.actions(cx),
                 5 => self.notes_page(window, cx),
+                docker::PAGE => self.docker_page(cx),
                 _ => self.home(cx),
             }))
         }
-        col()
+        let frame = col()
             .relative()
             .flex_1()
             .min_w_0()
@@ -1621,9 +1667,28 @@ impl Board {
                         .child(banners.w_full().max_w(px(912.)).mx_auto())
                 }))
             })
-            .when(self.tabs.chat_id().is_some(), |el| {
-                el.child(self.chat_header(cx))
-            })
+            .when(chat_open, |el| el.child(self.chat_header(cx)));
+        let inspector = if chat_open {
+            self.chat_inspector(content_width, cx)
+        } else if self.docker_visible() {
+            self.docker_inspector(content_width, cx)
+        } else {
+            None
+        };
+        let (outer, body) = if inspector.is_some() {
+            (
+                Some(frame),
+                col()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden(),
+            )
+        } else {
+            (None, frame)
+        };
+        let body = body
             .child(
                 div()
                     .id(("page", page_id))
@@ -1654,7 +1719,12 @@ impl Board {
             .when_some(self.tabs.note_id(), |el, id| {
                 el.child(self.note_options_button(id, cx))
             })
-            .when(!secondary, |el| el.children(self.note_actions(cx)))
+            .when(!secondary, |el| el.children(self.note_actions(cx)));
+        if let Some((frame, side)) = outer.zip(inspector) {
+            frame.child(row().relative().flex_1().min_h_0().child(body).child(side))
+        } else {
+            body
+        }
     }
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let content_width = f32::from(window.viewport_size().width)
@@ -1705,6 +1775,18 @@ impl Board {
             .font_family("Geist")
             .text_size(px(14.))
             .line_height(px(20.));
+        if self.api.is_none() && self.polling.refreshing {
+            return root.child(
+                col()
+                    .w_full()
+                    .max_w(px(912.))
+                    .mx_auto()
+                    .pt(px(PAGE_TOP))
+                    .when(self.polling.show_loading(), |el| {
+                        el.child(motion::loading(skeleton(false)))
+                    }),
+            );
+        }
         if self.api.is_none() {
             return root
                 .child(ambient::scene(false, self.accent))
@@ -1910,6 +1992,10 @@ impl Board {
     }
 }
 fn main() {
+    #[cfg(windows)]
+    if background::reopen() {
+        return;
+    }
     gpui_platform::application().run(|cx: &mut App| {
         let _ = cx.text_system().add_fonts(vec![
             std::borrow::Cow::Borrowed(include_bytes!("Geist400.ttf")),

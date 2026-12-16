@@ -11,6 +11,7 @@ struct Block {
     bold: bool,
     italic: bool,
     link: bool,
+    links: Vec<(Range<usize>, String)>,
     heading: usize,
     bullet: bool,
     code: bool,
@@ -267,8 +268,17 @@ fn parse(source: &str) -> Vec<Block> {
             Event::End(TagEnd::Strong) => block.bold = false,
             Event::Start(Tag::Emphasis) => block.italic = true,
             Event::End(TagEnd::Emphasis) => block.italic = false,
-            Event::Start(Tag::Link { .. }) => block.link = true,
-            Event::End(TagEnd::Link) => block.link = false,
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                block.link = true;
+                let at = block.text.len();
+                block.links.push((at..at, dest_url.into_string()));
+            }
+            Event::End(TagEnd::Link) => {
+                block.link = false;
+                if let Some((range, _)) = block.links.last_mut() {
+                    range.end = block.text.len();
+                }
+            }
             Event::Start(Tag::Item) => {
                 block.finish(&mut out);
                 block.bullet = true
@@ -285,6 +295,25 @@ fn parse(source: &str) -> Vec<Block> {
     }
     block.finish(&mut out);
     out
+}
+
+#[test]
+fn formatted_links_keep_distinct_click_targets_and_byte_ranges() {
+    let blocks =
+        parse("🚀 [**Öffnen**](http://127.0.0.1:4181/) · [Changelog](http://localhost:4181/log)");
+    let block = &blocks[0];
+    let links: Vec<_> = block
+        .links
+        .iter()
+        .map(|(range, url)| (&block.text[range.clone()], url.as_str()))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("Öffnen", "http://127.0.0.1:4181/"),
+            ("Changelog", "http://localhost:4181/log")
+        ]
+    );
 }
 
 // Plain quotes stay text-only.
@@ -322,7 +351,7 @@ pub(super) fn selectable(
         }
     }
     let gallery = Arc::new(gallery);
-    for (i, block) in blocks.into_iter().enumerate() {
+    for (i, mut block) in blocks.into_iter().enumerate() {
         if let Some(&index) = images.get(&i) {
             out = out.child(board.inline_image(
                 format!("image-{key}-{i}"),
@@ -339,8 +368,37 @@ pub(super) fn selectable(
         }
         let selected = selection.and_then(|s| s.within(i, block.text.len()));
         let plain = block.text.clone();
+        let links = std::mem::take(&mut block.links);
         let (el, styled) = block.render(i == 0, i == 1, selected);
         let layout = styled.layout().clone();
+        let (ranges, urls): (Vec<_>, Vec<_>) = links
+            .into_iter()
+            .filter_map(|(range, href)| {
+                let url = chat::browser::http_url(&href)?;
+                Some((range, url))
+            })
+            .unzip();
+        let styled = if urls.is_empty() {
+            styled.into_any_element()
+        } else {
+            let board = cx.weak_entity();
+            let chat = key.starts_with("chat-") || key.starts_with("preview-");
+            gpui::InteractiveText::new(gpui::SharedString::from(format!("link-{key}-{i}")), styled)
+                .on_click(ranges, move |which, _, cx| {
+                    let _ = board.update(cx, |b, cx| {
+                        if b.text_sel.as_ref().is_some_and(|s| s.anchor != s.head) {
+                            return;
+                        }
+                        if chat && cfg!(windows) {
+                            b.chat_mut().inspector.open_url(urls[which].clone());
+                            cx.notify();
+                        } else {
+                            cx.open_url(&urls[which]);
+                        }
+                    });
+                })
+                .into_any_element()
+        };
         let at =
             move |p: gpui::Point<gpui::Pixels>| layout.index_for_position(p).unwrap_or_else(|i| i);
         let move_at = at.clone();

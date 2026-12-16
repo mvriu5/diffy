@@ -1,4 +1,6 @@
 use super::*;
+#[path = "permissions.rs"]
+pub mod permissions;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -229,6 +231,7 @@ fn git_step(progress: &mut Progress, name: &str, args: &Value) {
 }
 
 pub struct Invocation {
+    pub grants: Option<permissions::Grants>,
     pub git_tools: Option<GitTools>,
     #[cfg(windows)]
     pub preview_job: Option<std::sync::Weak<ProcessJob>>,
@@ -329,6 +332,7 @@ impl RunInfo {
 
 #[derive(Clone, Default)]
 pub struct Progress {
+    pub permission: Option<Arc<permissions::Prompt>>,
     pub info: RunInfo,
     pub plan: Vec<(String, String)>,
     root_id: String,
@@ -908,6 +912,8 @@ pub fn chat(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped.");
     }
+    let interactive =
+        provider == Provider::Claude && req.write && !req.full && req.grants.is_some();
     let mut cmd = provider.command()?;
     if let Some(dir) = &req.cwd {
         cmd.current_dir(dir);
@@ -955,10 +961,13 @@ pub fn chat(
                 "--disable-slash-commands",
                 "--strict-mcp-config",
                 "--permission-mode",
-                "dontAsk",
+                if interactive { "manual" } else { "dontAsk" },
                 "--tools",
                 tools,
             ]);
+            if interactive {
+                cmd.args(["--permission-prompt-tool", "stdio"]);
+            }
             if !tools.is_empty() {
                 cmd.arg("--allowedTools").args(allowed);
             }
@@ -1046,6 +1055,7 @@ pub fn chat(
         let mut steering = CodexSteering::default();
         let mut claude_followed_up = false;
         let mut claude_git_calls = 0;
+        let mut requests = permissions::Requests::default();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Stopped. Check the worktree for partial changes.");
@@ -1059,14 +1069,28 @@ pub fn chat(
                     if !freeze(false) {
                         return Err("Could not resume the agent process.");
                     }
-                    start += since.elapsed();
+                    if progress.permission.is_none() {
+                        start += since.elapsed();
+                    }
                     continue;
                 }
                 followups.0.lock().unwrap().paused = false;
                 progress.status("Pause unavailable for this process");
                 partial(progress.clone());
             }
-            if start.elapsed().as_secs() > 1200 || progress.text.len() > 1_000_000 {
+            if interactive
+                && requests.poll(
+                    req.grants.as_ref().unwrap(),
+                    rpc.as_mut().unwrap(),
+                    &mut progress,
+                    &mut start,
+                )?
+            {
+                partial(progress.clone());
+            }
+            if (progress.permission.is_none() && start.elapsed().as_secs() > 1200)
+                || progress.text.len() > 1_000_000
+            {
                 return Err("Time or output limit reached.");
             }
             if dirty && last.elapsed().as_millis() >= 32 {
@@ -1080,7 +1104,8 @@ pub fn chat(
                 } else if steering.completed && steering.in_flight.is_none() {
                     return progress.finish();
                 }
-            } else if let Some(stream) = rpc.as_mut()
+            } else if !interactive
+                && let Some(stream) = rpc.as_mut()
                 && let Some(text) = followups.next(false)
             {
                 stream
@@ -1151,7 +1176,18 @@ pub fn chat(
                     }
                     steering.completed = true;
                 }
+            } else if interactive
+                && matches!(
+                    v["type"].as_str(),
+                    Some("control_request" | "control_cancel_request")
+                )
+            {
+                requests.receive(&v, req.cwd.as_deref(), rpc.as_mut().unwrap())?;
+                continue;
             } else if v["type"] == "result" && v["parent_tool_use_id"].is_null() {
+                if progress.permission.is_some() {
+                    return Err(FAILED);
+                }
                 progress.info.tokens = v["usage"]["input_tokens"]
                     .as_u64()
                     .zip(v["usage"]["output_tokens"].as_u64());
@@ -1194,6 +1230,16 @@ pub fn chat(
                         continue;
                     }
                     progress.update(&v);
+                    // Keep stdin open for permission responses on subsequent Claude turns.
+                    if interactive {
+                        let Some(text) = followups.next(true) else {
+                            return progress.finish();
+                        };
+                        stream
+                            .write_all(claude_input(&text, &[]).as_bytes())
+                            .map_err(|_| FAILED)?;
+                        continue;
+                    }
                     while let Some(text) = followups.next(true) {
                         stream
                             .write_all(claude_input(&text, &[]).as_bytes())
@@ -1248,6 +1294,7 @@ fn pausing_job_holds_shell_until_resume() {
 #[test]
 fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
     let mut req = Invocation {
+        grants: None,
         #[cfg(windows)]
         preview_job: None,
         verified: Verified(Provider::Codex),

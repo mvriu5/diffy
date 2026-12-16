@@ -105,6 +105,9 @@ impl Thread {
     }
 
     pub(super) fn agent_status(&self) -> (u8, &'static str, u32) {
+        if self.partial.permission.is_some() {
+            return (0, "Permission needed", GOLD);
+        }
         if self.cancel.is_some() {
             return (1, "Working", 0x54a7ff);
         }

@@ -273,8 +273,11 @@ and cached image downloads. Authenticated downloads stay in memory.
    composer. With the same model and no queue, Codex receives the message in
    the active turn. If that turn just
    ended, Gitboard continues in the same thread. Claude receives follow-ups
-   through its live input stream. Use **Pause** at the top right of the
-   message box to suspend the local agent. Click **Resume** to continue.
+   through its live input stream. In Claude Agent mode with interactive
+   permissions, Gitboard forwards each follow-up when the current turn
+   finishes so the input stream stays open for approvals. Use **Pause** at
+   the top right of the message box to suspend the local agent. Click
+   **Resume** to continue.
    Pausing does not stop remote requests already in flight.
    You can attach up to eight sources. When a
    source matches exactly one checkout, that folder is selected automatically.
@@ -466,6 +469,11 @@ and token counts when available. Run metadata stays in memory.
 
 Codex uses workspace-write for edits and tests. Claude Agent mode allows
 specific Bash commands for type checks, lint, tests and Git inspection.
+When Claude asks for Bash permission, Gitboard shows the command and working
+directory above the composer. Choose **Allow once**, **Allow for this chat**
+or **Deny**. Claude receives your answer and continues automatically.
+Chat approvals apply to the exact command, execution options and working
+directory in this chat until Gitboard exits. They do not carry into child chats.
 Project scripts run with your user permissions. Only run trusted projects.
 On Windows, Gitboard gives the agent process a Git safe.directory entry
 for its verified worktree and prefers Git Bash when installed.
@@ -522,11 +530,8 @@ Gitboard builds a local summary from file names and change types. Local
 suggestions use `feat` when any file was added and `fix` otherwise. Check
 the type before committing, since file status alone cannot identify a bug fix.
 
-On an open PR, **Review local changes** uses the connected checkout directly
-when the PR branch is checked out and includes the current PR head. This
-requires a single matching checkout and a PR within the same repository.
-The commit suggestion for this view is generated locally. No additional
-worktree is created.
+On an open PR, choose **More → Start review** to review the diff manually.
+
 **Settings → Repositories** also lists active chat worktrees.
 Gitboard automatically removes clean, Gitboard-created worktrees when you
 delete their chat or merge their linked PR. Dashboard sync also checks for

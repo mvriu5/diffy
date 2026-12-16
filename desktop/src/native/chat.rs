@@ -159,6 +159,8 @@ pub(super) struct Thread {
     #[serde(skip)]
     followups: Option<LiveInput>,
     #[serde(skip)]
+    grants: ai::chat_cli::permissions::Grants,
+    #[serde(skip)]
     queued: std::collections::VecDeque<QueuedPrompt>,
 }
 struct LiveInput {
@@ -596,76 +598,6 @@ impl Board {
         self.open_linked_task(thread, cx);
     }
 
-    pub(super) fn review_local_pull(&mut self, url: String, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
-        let Some(project) = self.chat.project_for_link(&url) else {
-            return;
-        };
-        let owner = api.clone();
-        let link = url.clone();
-        let task = cx.background_spawn(async move {
-            let target = projects::PullTarget::load(&api, &project, &link, true)?;
-            project.local_pull(target)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |b, cx| {
-                if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
-                    return;
-                }
-                let tree = match result {
-                    Ok(tree) => tree,
-                    Err(error) => {
-                        b.error = Some(error);
-                        cx.notify();
-                        return;
-                    }
-                };
-                let name = tree.project.name.clone();
-                let id = if let Some(t) = b.chat.store.threads.iter_mut().find(|t| {
-                    t.target_pr == url
-                        && t.tree
-                            .as_ref()
-                            .is_some_and(|w| w.direct() && w.path == tree.path)
-                }) {
-                    if !t.busy {
-                        t.tree = Some(tree);
-                        t.pushed.clear();
-                        t.notice.clear();
-                        t.needs_attention = false;
-                        t.live = Default::default();
-                        t.generation += 1;
-                    }
-                    t.id
-                } else {
-                    let id = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_micros() as u64;
-                    b.chat.store.threads.insert(
-                        0,
-                        Thread {
-                            id,
-                            title: format!("Local changes · {}", tree.branch),
-                            project: Some(tree.project.clone()),
-                            tree: Some(tree),
-                            target_pr: url.clone(),
-                            pr: url,
-                            mode: Mode::Ask,
-                            ..Default::default()
-                        },
-                    );
-                    id
-                };
-                b.tabs.changes(id, name);
-                b.populate_changes(None);
-                b.save_chat();
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn open_linked_task(&mut self, thread: Thread, cx: &mut Context<Self>) {
         self.panel.clear();
         self.options_open = false;
@@ -902,6 +834,7 @@ impl Board {
             cx.notify();
             return;
         }
+        let grants = self.chat.get(id).unwrap().grants.clone();
         let followups = ai::chat_cli::Followups::default();
         self.chat.get_mut(id).unwrap().followups = Some(LiveInput {
             provider: provider.clone(),
@@ -1005,6 +938,7 @@ impl Board {
                 let mut status_job = None;
                 let answer = ai::chat_cli::chat(
                     ai::chat_cli::Invocation {
+                        grants: Some(grants),
                         git_tools: tree.filter(|_| write && !full).map(|w| {
                             let preview = w.clone();
                             let mut worktree = w.clone();
@@ -1050,7 +984,7 @@ impl Board {
                                 let _ = events.try_send(Event::ProjectStatus(ok));
                             }));
                         }
-                        if !s
+                        if s.permission.is_some() || !s
                             .last_message()
                             .trim_start()
                             .starts_with("{\"gitboard_chats\"")

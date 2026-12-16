@@ -166,6 +166,18 @@ impl Board {
                         cx.notify()
                     })),
             );
+        if pr(item) {
+            let target = item.clone();
+            menu = menu.child(
+                select_option("begin", false)
+                    .child(icon("pr", MUTED))
+                    .child("Start review")
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        b.item_menu = None;
+                        b.open_review(target.clone(), cx)
+                    })),
+            );
+        }
         if !review {
             let target = item.clone();
             menu = menu.child(

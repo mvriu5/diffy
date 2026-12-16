@@ -914,19 +914,6 @@ impl Board {
             } else if item_action::green(item) {
                 actions = actions.child(label("Ready to merge", GREEN, 13.));
             }
-            let url = text(item, "url").to_owned();
-            if item["state"] != "CLOSED"
-                && item["state"] != "MERGED"
-                && self.chat.project_for_link(&url).is_some()
-            {
-                actions = actions.child(
-                    button("Review local changes")
-                        .id("local-pr-changes")
-                        .on_click(
-                            cx.listener(move |b, _, _, cx| b.review_local_pull(url.clone(), cx)),
-                        ),
-                );
-            }
             if let Some(task) = chat::PrTask::select(feedback, item_action::conflicting(item)) {
                 let url = text(item, "url").to_owned();
                 actions = actions.child(
@@ -941,16 +928,6 @@ impl Board {
                     button("Agent Review")
                         .id("agent-review")
                         .on_click(cx.listener(move |b, _, _, cx| b.open_agent_review(&url, cx))),
-                );
-            }
-            if !feedback {
-                actions = actions.child(
-                    button("Start review")
-                        .id("begin")
-                        .when(requested && !failed && item["isDraft"] != true, |el| {
-                            primary(self.accent, el)
-                        })
-                        .on_click(cx.listener(move |b, _, _, cx| b.open_review(v.clone(), cx))),
                 );
             }
         } else {

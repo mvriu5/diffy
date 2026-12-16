@@ -226,7 +226,8 @@ pub fn inspect(dir: &Path) -> Result<Project> {
     })
 }
 impl Project {
-    pub(super) fn local_pull(&self, target: PullTarget) -> Result<Tree> {
+    #[cfg(test)]
+    fn local_pull(&self, target: PullTarget) -> Result<Tree> {
         self.check()?;
         if !target.head_only
             || !target.repo.eq_ignore_ascii_case(&self.name)

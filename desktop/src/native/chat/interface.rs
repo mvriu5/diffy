@@ -1338,6 +1338,9 @@ impl Board {
         if has_refs {
             area = area.child(refs);
         }
+        if let Some(request) = &t.partial.permission {
+            area = area.child(self.permission_card(request, cx));
+        }
         if let Some(next) = t.queued.front() {
             let model = if next.model.is_empty() {
                 &next.provider
@@ -1371,6 +1374,74 @@ impl Board {
                 .child(area),
         )
     }
+    fn permission_card(
+        &self,
+        request: &Arc<ai::chat_cli::permissions::Prompt>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        use ai::chat_cli::permissions::Decision;
+        let mut actions = row().gap(px(6.)).flex_wrap();
+        for (i, (title, decision)) in [
+            ("Allow once", Decision::Once),
+            ("Allow for this chat", Decision::Chat),
+            ("Deny", Decision::Deny),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let prompt = request.clone();
+            actions = actions.child(
+                button(title)
+                    .when(i == 0, |el| primary(self.accent, el))
+                    .id(("bash-permission", i))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        let thread = b.conversation();
+                        if thread
+                            .partial
+                            .permission
+                            .as_ref()
+                            .is_some_and(|p| Arc::ptr_eq(p, &prompt))
+                            && thread
+                                .cancel
+                                .as_ref()
+                                .is_some_and(|c| !c.load(Ordering::Relaxed))
+                        {
+                            prompt.answer(decision);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let mut options = request.input.clone();
+        let options = options.as_object_mut().unwrap();
+        let command = options.remove("command").unwrap();
+        options.remove("description");
+        let code = command
+            .as_str()
+            .unwrap()
+            .chars()
+            .fold(String::new(), |mut s, ch| {
+                if (ch.is_control() && !matches!(ch, '\n' | '\t'))
+                    || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                {
+                    s.extend(ch.escape_unicode());
+                } else {
+                    s.push(ch);
+                }
+                s
+            });
+        col().flex_none().gap(px(7.)).p(px(12.)).rounded(px(CARD_RADIUS))
+            .border_1().border_color(rgb(GOLD)).bg(rgb(SURFACE))
+            .child(heading("Allow Claude to run this Bash command?").whitespace_normal())
+            .child(muted(request.cwd.display().to_string()))
+            .child(div().id(gpui::SharedString::from(format!("permission-command-{}", request.id))).max_h(px(150.)).overflow_scroll()
+                .font_family("Geist Mono").text_size(px(13.)).line_height(px(19.))
+                .child(code))
+            .when(!options.is_empty(), |el| el.child(muted(json!(options).to_string())))
+            .child(muted("Runs with your user permissions. Chat approval applies to this exact command and options until Gitboard closes."))
+            .child(actions)
+    }
+
     pub(super) fn scroll_chat_end(&self) {
         if let Some(page) = self.tabs.current() {
             let scroll = &page.scroll;

@@ -49,7 +49,6 @@ fn fade(c: u32, start: u8, end: u8) -> gpui::Background {
         linear_color_stop(tinted(c, start), 0.),
         linear_color_stop(tinted(c, end), 1.),
     )
-    .into()
 }
 impl Graph {
     fn radial(&self) -> bool {
@@ -396,16 +395,13 @@ impl Graph {
                             window.paint_path(p, rgb(c));
                         }
                     }
-                    for i in 0..n {
+                    for (i, &value) in s.values.iter().take(n).enumerate() {
                         if kind == Kind::Scatter || i == active || n <= 6 {
                             let radius = if i == active { 4. } else { 2.6 };
                             for (r, color) in [(radius + 1.5, SURFACE), (radius, c)] {
                                 window.paint_quad(
-                                    fill(
-                                        rect(x(i) - r, y(s.values[i]) - r, r * 2., r * 2.),
-                                        rgb(color),
-                                    )
-                                    .corner_radii(px(r)),
+                                    fill(rect(x(i) - r, y(value) - r, r * 2., r * 2.), rgb(color))
+                                        .corner_radii(px(r)),
                                 );
                             }
                         }
@@ -439,7 +435,7 @@ impl Graph {
             );
         }
         let mut ticks = div().relative().h(px(20.));
-        for i in 0..n {
+        for (i, text) in self.labels.iter().take(n).enumerate() {
             if n <= 5 || i == 0 || i == n - 1 || i == n / 2 {
                 let center = if bars {
                     (i as f32 + 0.5) / n as f32
@@ -448,7 +444,7 @@ impl Graph {
                 };
                 let width = if n <= 5 { 1. / n as f32 } else { 0.29 };
                 let left = (center - width * 0.5).clamp(0., 1. - width);
-                let tick = label(self.labels[i].clone(), MUTED, 11.)
+                let tick = label(text.clone(), MUTED, 11.)
                     .truncate()
                     .absolute()
                     .left(relative(left))

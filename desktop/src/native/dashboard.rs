@@ -483,7 +483,9 @@ impl Board {
         let reloading = self.busy && self.api.is_some() && self.polling.show_loading();
         let refresh = ghost()
             .id("refresh")
-            .when(reloading, |el| el.child(motion::spin(icon("refresh", MUTED))))
+            .when(reloading, |el| {
+                el.child(motion::spin(icon("refresh", MUTED)))
+            })
             .when(!reloading, |el| el.child(icon("refresh", MUTED)))
             .w(px(BUTTON_HEIGHT))
             .px_0()

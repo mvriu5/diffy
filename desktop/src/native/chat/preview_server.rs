@@ -455,7 +455,10 @@ mod lifecycle {
         assert!(addr.ip().is_loopback());
         if role == "launcher" {
             std::io::stdin().read_exact(&mut [0]).unwrap();
-            // The preview outlives the agent process, just as in production.
+            #[expect(
+                clippy::zombie_processes,
+                reason = "The preview must outlive its launcher in this Windows test"
+            )]
             let _server = helper("server", addr).spawn().unwrap();
         } else {
             let _listener = TcpListener::bind(addr).unwrap();

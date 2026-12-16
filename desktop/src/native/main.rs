@@ -2,10 +2,10 @@
 #[path = "../ai.rs"]
 mod ai;
 mod ambient;
-#[cfg(any(windows, target_os = "macos"))]
-mod background;
 #[path = "../api.rs"]
 mod api;
+#[cfg(any(windows, target_os = "macos"))]
+mod background;
 #[path = "../cache.rs"]
 mod cache;
 mod chat;
@@ -161,7 +161,9 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "arrow-down" => r#"<path d="M8 2v12M2.5 8.5 8 14l5.5-5.5"/>"#,
         "arrow-left" => r#"<path d="M13.5 8h-11M7.5 3l-5 5 5 5"/>"#,
         "arrow-right" => r#"<path d="M2.5 8h11M8.5 3l5 5-5 5"/>"#,
-        "open-external" => r#"<path d="M9 2h5v5M14 2 7.5 8.5M6 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V10"/>"#,
+        "open-external" => {
+            r#"<path d="M9 2h5v5M14 2 7.5 8.5M6 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V10"/>"#
+        }
         "down" => r#"<path d="m4 6 4 4 4-4"/>"#,
         "left" => r#"<path d="m10 4-4 4 4 4"/>"#,
         "close" => r#"<path d="M4 4l8 8m0-8-8 8"/>"#,

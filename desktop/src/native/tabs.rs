@@ -375,7 +375,10 @@ impl Tabs {
     }
     #[cfg(windows)]
     pub(super) fn preview_servers(&self, id: u64) -> Option<&chat::preview_server::Servers> {
-        self.pages.iter().find(|p| p.target.chat_id() == Some(id)).map(|p| &p.preview_servers)
+        self.pages
+            .iter()
+            .find(|p| p.target.chat_id() == Some(id))
+            .map(|p| &p.preview_servers)
     }
     pub fn changes_id(&self) -> Option<u64> {
         self.current()?.target.changes_id()

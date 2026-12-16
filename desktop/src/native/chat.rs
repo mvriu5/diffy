@@ -1111,7 +1111,7 @@ impl Board {
         let untracked =
             !target.is_empty() && !self.data.assigned.iter().any(|p| p["url"] == target);
         enum Outcome {
-            Renamed(Tree),
+            Renamed(Box<Tree>),
             PushFailed(String, &'static str),
             Pushed(String, usize, Option<Box<(V, V)>>, bool),
             Created(V, bool, bool),
@@ -1122,7 +1122,7 @@ impl Board {
                 Action::RenameBranch => {
                     let issue = rename.ok_or("This branch cannot be renamed.")?;
                     tree.rename_issue_branch(&issue)?;
-                    Ok(Outcome::Renamed(tree))
+                    Ok(Outcome::Renamed(Box::new(tree)))
                 }
                 Action::CommitPush | Action::Push => {
                     if tree.head()? != expected {
@@ -1268,7 +1268,7 @@ impl Board {
                             .into();
                         }
                         Outcome::Renamed(tree) => {
-                            t.tree = Some(tree);
+                            t.tree = Some(*tree);
                             t.notice = "Local branch renamed. Changes preserved.".into();
                         }
                         Outcome::Removed => t.worktree_removed(),

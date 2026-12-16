@@ -870,9 +870,17 @@ impl Board {
                 actions = actions.child(label("Ready to merge", GREEN, 13.));
             }
             let url = text(item, "url").to_owned();
-            if item["state"] != "CLOSED" && item["state"] != "MERGED" && self.chat.project_for_link(&url).is_some() {
-                actions = actions.child(button("Review local changes").id("local-pr-changes")
-                    .on_click(cx.listener(move |b, _, _, cx| b.review_local_pull(url.clone(), cx))));
+            if item["state"] != "CLOSED"
+                && item["state"] != "MERGED"
+                && self.chat.project_for_link(&url).is_some()
+            {
+                actions = actions.child(
+                    button("Review local changes")
+                        .id("local-pr-changes")
+                        .on_click(
+                            cx.listener(move |b, _, _, cx| b.review_local_pull(url.clone(), cx)),
+                        ),
+                );
             }
             if let Some(task) = chat::PrTask::select(feedback, item_action::conflicting(item)) {
                 let url = text(item, "url").to_owned();

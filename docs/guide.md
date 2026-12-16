@@ -318,6 +318,11 @@ step when available. Choose **View changes** to inspect live worktree changes.
 Right-click a conversation to open its linked issue or pull request.
 A blue dot on the Chat icon indicates that an agent is running.
 
+When an agent needs Bash permission or sends a decision card, Gitboard
+requests foreground focus and opens the waiting chat, even if the window
+was hidden. Windows also flashes its taskbar button. If you're already
+working in another Gitboard tab, use the alert to switch to the chat.
+
 Closing the last window while a chat or a Git action in Chat is running keeps
 Gitboard in the background. Launch Gitboard again on Windows or click its Dock
 icon on macOS to return to the live session. If the window stays closed,
@@ -340,12 +345,13 @@ closes the issue. The overview groups the PR under its issue. For older
 PRs without explicit links it also recognizes branch names such as
 `feature/452-login` and `fix/453-timeout` in the same repository.
 
-On an open PR, **Build changes**, **Fix merge conflict**, and the combined
+On an open PR, **Build changes**, **Fix merge conflicts**, and the combined
 action open an editable Agent prompt. Choose a model and press **Send** or
 **Ctrl + Enter** to start. **Build changes** uses the current review requests
 and unresolved inline feedback. The worktree
-starts at the PR head. If the PR also has merge conflicts, **Fix conflicts &
-build changes** replaces both actions. The Agent resolves the conflicts first
+starts at the PR head. **Fix merge conflicts** resolves only the conflicts
+and leaves review feedback open. When both conflicts and feedback are present,
+you can also choose **Fix conflicts & build changes**. The Agent resolves the conflicts first
 and finishes the merge locally with the restricted Agent tools. It then
 addresses review feedback in the same worktree. Choose **Commit and Push**
 for remaining edits or **Push** for an already committed merge.
@@ -470,10 +476,12 @@ and token counts when available. Run metadata stays in memory.
 Codex uses workspace-write for edits and tests. Claude Agent mode allows
 specific Bash commands for type checks, lint, tests and Git inspection.
 When Claude asks for Bash permission, Gitboard shows the command and working
-directory above the composer. Choose **Allow once**, **Allow for this chat**
-or **Deny**. Claude receives your answer and continues automatically.
-Chat approvals apply to the exact command, execution options and working
-directory in this chat until Gitboard exits. They do not carry into child chats.
+directory above the composer. Choose **Allow once**, **Deny** or
+**Allow command for this chat**. The last option remembers the exact command,
+execution options and working directory in this chat until Gitboard exits.
+**Full access for this chat** immediately approves pending and future Bash
+commands and enables full access for later Agent messages until you revoke it
+with the shield. Neither type of chat approval carries into child chats.
 Project scripts run with your user permissions. Only run trusted projects.
 On Windows, Gitboard gives the agent process a Git safe.directory entry
 for its verified worktree and prefers Git Bash when installed.

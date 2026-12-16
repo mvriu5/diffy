@@ -1383,8 +1383,9 @@ impl Board {
         let mut actions = row().gap(px(6.)).flex_wrap();
         for (i, (title, decision)) in [
             ("Allow once", Decision::Once),
-            ("Allow for this chat", Decision::Chat),
+            ("Allow command for this chat", Decision::Chat),
             ("Deny", Decision::Deny),
+            ("Full access for this chat", Decision::FullAccess),
         ]
         .into_iter()
         .enumerate()
@@ -1393,6 +1394,9 @@ impl Board {
             actions = actions.child(
                 button(title)
                     .when(i == 0, |el| primary(self.accent, el))
+                    .when(decision == Decision::FullAccess, |el| {
+                        el.text_color(rgb(RED))
+                    })
                     .id(("bash-permission", i))
                     .on_click(cx.listener(move |b, _, _, cx| {
                         let thread = b.conversation();
@@ -1406,7 +1410,10 @@ impl Board {
                                 .as_ref()
                                 .is_some_and(|c| !c.load(Ordering::Relaxed))
                         {
-                            prompt.answer(decision);
+                            if prompt.answer(decision) && decision == Decision::FullAccess {
+                                b.chat_mut().full_access = true;
+                                b.save_chat();
+                            }
                             cx.notify();
                         }
                     })),
@@ -1438,7 +1445,7 @@ impl Board {
                 .font_family("Geist Mono").text_size(px(13.)).line_height(px(19.))
                 .child(code))
             .when(!options.is_empty(), |el| el.child(muted(json!(options).to_string())))
-            .child(muted("Runs with your user permissions. Chat approval applies to this exact command and options until Gitboard closes."))
+            .child(muted("Command approval covers these exact options here until Gitboard closes. Full access allows all commands immediately, including access to files outside the worktree, credentials, network and Git publishing. It stays on until you turn it off with the shield.").whitespace_normal())
             .child(actions)
     }
 

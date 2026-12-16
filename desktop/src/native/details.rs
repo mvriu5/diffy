@@ -914,11 +914,11 @@ impl Board {
             } else if item_action::green(item) {
                 actions = actions.child(label("Ready to merge", GREEN, 13.));
             }
-            if let Some(task) = chat::PrTask::select(feedback, item_action::conflicting(item)) {
+            for &task in chat::PrTask::available(feedback, item_action::conflicting(item)) {
                 let url = text(item, "url").to_owned();
                 actions = actions.child(
                     button(task.label())
-                        .id("run-pr-task")
+                        .id(("run-pr-task", task as usize))
                         .on_click(cx.listener(move |b, _, _, cx| b.run_pr_task(&url, task, cx))),
                 );
             }

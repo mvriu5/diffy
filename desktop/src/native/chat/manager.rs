@@ -108,6 +108,9 @@ impl Thread {
         if self.partial.permission.is_some() {
             return (0, "Permission needed", GOLD);
         }
+        if self.pending_input {
+            return (0, "Reply needed", GOLD);
+        }
         if self.cancel.is_some() {
             return (1, "Working", 0x54a7ff);
         }

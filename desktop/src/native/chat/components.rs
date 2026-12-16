@@ -60,7 +60,7 @@ For GitHub questions use the fresh Gitboard GitHub source before local Git or sh
 {"type":"docker","items":[{"label":"api","state":"running","detail":"api:latest • 8080","log":"Ready"}]}
 {"type":"agentstatus","items":[{"label":"Reviewer","state":"running","detail":"Checking changes"}]}
 {"type":"accordion","items":[{"label":"Details","children":[{"type":"markdown","text":"Notes"}]}]}
-Indices are zero-based. Images must be project/worktree-relative PNG, JPEG, GIF or WebP files. Use devicepreview inline for responsive web previews. All decisions, approvals and action buttons only draft visible replies. Wait for a user message before acting. Activity states: pending/running/done/failed/skipped/stopped. Git graph newest first, parent IDs must match included hashes exactly or refer to older omitted history.
+Indices are zero-based. Images must be project/worktree-relative PNG, JPEG, GIF or WebP files. Use devicepreview inline for responsive web previews. When you cannot continue without the user's input, end your answer with a gitboard ask or approval widget. Reserve ask, approval, multiselect and choicecards for decisions that require a reply. Use actions for optional next steps. All decisions, approvals and action buttons only draft visible replies. Wait for a user message before acting. Activity states: pending/running/done/failed/skipped/stopped. Git graph newest first, parent IDs must match included hashes exactly or refer to older omitted history.
 {"type":"table","columns":["File","State"],"rows":[["main.rs","OK"]]}
 {"type":"code","language":"rust","text":"..."}
 {"type":"diff","text":"-old\n+new"}
@@ -419,6 +419,25 @@ impl Document {
             }
         }
         doc
+    }
+
+    pub(super) fn requests_input(&self) -> bool {
+        fn requires_reply(widget: &Widget) -> bool {
+            match widget {
+                Widget::Ask { .. }
+                | Widget::Approval(_)
+                | Widget::Multiselect(_)
+                | Widget::Choicecards(_) => true,
+                Widget::Accordion { items } | Widget::Tabs { items } => items
+                    .iter()
+                    .any(|pane| pane.children.iter().any(requires_reply)),
+                Widget::Columns { children } => children.iter().any(requires_reply),
+                _ => false,
+            }
+        }
+        self.pages
+            .values()
+            .any(|p| !p.incomplete && p.parts.iter().any(requires_reply))
     }
 
     pub(super) fn previews(&self) -> impl Iterator<Item = (&str, String)> {

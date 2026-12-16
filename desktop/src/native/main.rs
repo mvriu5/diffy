@@ -594,6 +594,7 @@ impl Board {
                 })
                 .unwrap_or(true)
         });
+        board.watch_chat_input(window, cx);
         board.start_polling(window, cx);
         board.watch_docker(cx);
         board
@@ -1880,6 +1881,7 @@ impl Board {
         .when(!self.panel.is_empty(), |el| {
             el.child(self.overlay_layer(window, cx))
         })
+        .children(self.input_alert(cx))
         .children(closing)
         .children(self.lightbox(content_size(window), cx))
         .children(self.cleanup_alert.as_ref().map(|(message, _)| {

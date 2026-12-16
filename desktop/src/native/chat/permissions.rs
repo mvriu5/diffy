@@ -4,6 +4,7 @@ use super::*;
 pub enum Decision {
     Once,
     Chat,
+    FullAccess,
     Deny,
 }
 
@@ -19,8 +20,8 @@ pub struct Prompt {
 }
 
 impl Prompt {
-    pub fn answer(&self, decision: Decision) {
-        let _ = self.answer.set(decision);
+    pub fn answer(&self, decision: Decision) -> bool {
+        self.answer.set(decision).is_ok()
     }
 
     fn key(&self) -> (PathBuf, Value) {
@@ -33,6 +34,8 @@ impl Prompt {
 
 #[derive(Default)]
 pub(super) struct Requests {
+    // The current Claude process was started in manual mode.
+    full_access: bool,
     queue: VecDeque<Arc<Prompt>>,
     waiting_since: Option<Instant>,
 }
@@ -104,19 +107,21 @@ impl Requests {
         while let Some(p) = self.queue.front() {
             let decision = if let Some(answer) = p.answer.get() {
                 *answer
-            } else if grants.0.lock().unwrap().contains(&p.key()) {
+            } else if self.full_access || grants.0.lock().unwrap().contains(&p.key()) {
                 Decision::Once
             } else {
                 break;
             };
             let response = match decision {
                 Decision::Deny => denied(),
-                Decision::Chat | Decision::Once => {
+                Decision::Chat | Decision::Once | Decision::FullAccess => {
                     json!({"behavior":"allow","updatedInput":p.input})
                 }
             };
             reply(out, &p.id, response)?;
-            if decision == Decision::Chat {
+            if decision == Decision::FullAccess {
+                self.full_access = true;
+            } else if decision == Decision::Chat {
                 grants.0.lock().unwrap().push(p.key());
             }
             self.queue.pop_front();
@@ -202,6 +207,31 @@ mod tests {
         assert_eq!(v["response"]["behavior"], "deny");
         assert!(run.progress.permission.is_none());
         assert!(run.grants.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn full_access_allows_queued_and_future_commands_only_for_this_process() {
+        let mut run = Run::default();
+        run.receive("a", "repo", json!({"command":"npm test"}));
+        run.receive("b", "repo", json!({"command":"npm run lint"}));
+        run.choose(Decision::FullAccess);
+        assert!(run.progress.permission.is_none());
+        let replies: Vec<_> = serde_json::Deserializer::from_slice(&run.out)
+            .into_iter::<Value>()
+            .map(|v| v.unwrap()["response"].clone())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        for (reply, id) in replies.iter().zip(["a", "b"]) {
+            assert_eq!(reply["request_id"], id);
+            assert_eq!(reply["response"]["behavior"], "allow");
+        }
+        run.out.clear();
+        run.receive("c", "repo", json!({"command":"npm run build"}));
+        assert_eq!(run.response()["response"]["behavior"], "allow");
+        // After revocation a new manual process reuses only exact grants.
+        run.pending = Requests::default();
+        run.receive("d", "repo", json!({"command":"npm test"}));
+        assert!(run.progress.permission.is_some());
     }
 
     #[test]

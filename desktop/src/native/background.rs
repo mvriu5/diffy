@@ -37,6 +37,10 @@ impl Board {
             loop {
                 executor.timer(Duration::from_millis(250)).await;
                 let keep_waiting = this.update_in(cx, |b, window, cx| {
+                    // A chat may already have restored the window for a decision.
+                    if !b.backgrounded {
+                        return false;
+                    }
                     #[cfg(windows)]
                     let reopen = wake.requested();
                     #[cfg(target_os = "macos")]
@@ -70,7 +74,7 @@ impl Board {
 }
 
 #[cfg(windows)]
-mod win {
+pub(super) mod win {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0},
@@ -121,7 +125,27 @@ mod win {
         }
     }
 
-    pub(super) fn show(window: &gpui::Window, visible: bool) -> bool {
+    pub(crate) fn flash(window: &gpui::Window) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FLASHW_TRAY, FLASHWINFO, FlashWindowEx};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+            return;
+        };
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: raw.hwnd.get() as _,
+            dwFlags: FLASHW_TRAY,
+            uCount: 5,
+            dwTimeout: 0,
+        };
+        unsafe {
+            FlashWindowEx(&info);
+        }
+    }
+
+    pub(crate) fn show(window: &gpui::Window, visible: bool) -> bool {
         let Ok(handle) = HasWindowHandle::window_handle(window) else {
             return false;
         };

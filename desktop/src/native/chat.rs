@@ -7,6 +7,7 @@ use std::{
 pub(super) const PROMPT_HEIGHT: f32 = 76.;
 mod agent_review;
 mod attachments;
+mod attention;
 mod branch;
 use branch::IssueBranch;
 pub(super) mod browser;
@@ -45,19 +46,19 @@ pub(super) enum PrTask {
 }
 
 impl PrTask {
-    pub(super) fn select(feedback: bool, conflicts: bool) -> Option<Self> {
+    pub(super) fn available(feedback: bool, conflicts: bool) -> &'static [Self] {
         match (feedback, conflicts) {
-            (true, true) => Some(Self::Both),
-            (true, false) => Some(Self::Feedback),
-            (false, true) => Some(Self::Conflicts),
-            (false, false) => None,
+            (true, true) => &[Self::Conflicts, Self::Both],
+            (true, false) => &[Self::Feedback],
+            (false, true) => &[Self::Conflicts],
+            (false, false) => &[],
         }
     }
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Feedback => "Build changes",
-            Self::Conflicts => "Fix merge conflict",
+            Self::Conflicts => "Fix merge conflicts",
             Self::Both => "Fix conflicts & build changes",
         }
     }
@@ -140,6 +141,8 @@ pub(super) struct Thread {
     busy: bool,
     #[serde(skip)]
     reading_done: bool,
+    #[serde(skip)]
+    pending_input: bool,
     #[serde(skip)]
     partial: ai::chat_cli::Progress,
     #[serde(skip)]
@@ -464,6 +467,11 @@ fn title(prompt: &str) -> String {
 }
 impl Board {
     pub(super) fn read_chat(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.panel.is_empty()
+            && let Some(t) = self.chat.get_mut(id)
+        {
+            t.pending_input = false;
+        }
         if !self.chat.completed.contains(&id) {
             return;
         }
@@ -775,6 +783,7 @@ impl Board {
         t.needs_attention = false;
         t.busy = true;
         t.reading_done = false;
+        t.pending_input = false;
         t.live.confirm = None;
         t.before_run = None;
         t.diff.clear();
@@ -1048,6 +1057,9 @@ impl Board {
                                 persist = false;
                             }
                             Event::Text(s) => {
+                                if t.new_permission(&s) {
+                                    cx.emit(attention::InputNeeded(id));
+                                }
                                 if s.text != t.partial.text {
                                     t.inspector.update_components(&s.text, true);
                                 }
@@ -1096,6 +1108,8 @@ impl Board {
                                         t.inspector.update_components(&text.text, false);
                                         let document =
                                             std::mem::take(&mut t.inspector.live_components);
+                                        t.pending_input = document.requests_input();
+                                        let needs_input = t.pending_input;
                                         if write && t.feedback {
                                             t.review_threads = snapshot;
                                         }
@@ -1113,6 +1127,9 @@ impl Board {
                                         b.launch_children(children, api.clone(), cx);
                                         if b.start_next_run(id, api.clone(), cx) {
                                             return;
+                                        }
+                                        if needs_input {
+                                            cx.emit(attention::InputNeeded(id));
                                         }
                                         if !b.preferences.muted.contains("chat-done") {
                                             b.chat.completed.insert(id);
@@ -1462,14 +1479,16 @@ mod tests {
                     focus: false,
                     ..Default::default()
                 },
-                move |_, cx| {
+                move |window, cx| {
                     cx.new(|cx| {
                         let mut board = Board {
                             focus: Some(cx.focus_handle()),
                             ..Default::default()
                         };
+                        board.watch_chat_input(window, cx);
                         board.chat.file = path;
                         board.chat.store.threads.push(Thread {
+                            id: 17,
                             busy: true,
                             ..Default::default()
                         });
@@ -1491,9 +1510,25 @@ mod tests {
                 executor.timer(Duration::from_millis(600)).await;
                 handle
                     .update(cx, |b, w, cx| {
-                        if signaled && !b.backgrounded && visible(w) {
+                        assert!(signaled && !b.backgrounded && visible(w));
+                        b.run_in_background(w, cx);
+                    })
+                    .unwrap();
+                executor.timer(Duration::from_millis(500)).await;
+                handle
+                    .update(cx, |b, w, cx| {
+                        assert!(b.backgrounded && !visible(w));
+                        let t = &mut b.chat.store.threads[0];
+                        t.busy = false;
+                        t.pending_input = true;
+                        cx.emit(attention::InputNeeded(t.id));
+                    })
+                    .unwrap();
+                executor.timer(Duration::from_millis(750)).await;
+                handle
+                    .update(cx, |b, w, cx| {
+                        if !b.backgrounded && visible(w) && b.tabs.chat_id() == Some(17) {
                             b.run_in_background(w, cx);
-                            b.chat.store.threads[0].busy = false;
                         }
                     })
                     .unwrap();
@@ -1554,11 +1589,12 @@ mod tests {
 
     #[test]
     fn pr_task_combines_conflicts_and_feedback_in_one_thread() {
-        assert_eq!(PrTask::select(false, false), None);
-        assert_eq!(PrTask::select(true, false), Some(PrTask::Feedback));
-        assert_eq!(PrTask::select(false, true), Some(PrTask::Conflicts));
-        let task = PrTask::select(true, true).unwrap();
-        assert_eq!(task, PrTask::Both);
+        assert!(PrTask::available(false, false).is_empty());
+        assert_eq!(PrTask::available(true, false), &[PrTask::Feedback]);
+        assert_eq!(PrTask::available(false, true), &[PrTask::Conflicts]);
+        let tasks = PrTask::available(true, true);
+        assert_eq!(tasks, &[PrTask::Conflicts, PrTask::Both]);
+        let task = tasks[1];
         let url = "https://github.com/org/app/pull/42";
         let thread = State::default().pr_thread(url, task).unwrap();
         assert_eq!(thread.mode, Mode::Agent);
@@ -1680,8 +1716,10 @@ mod tests {
 
     #[test]
     fn last_chat_model_survives_restart_and_applies_to_review_and_idle_chats() {
-        let mut b = Board::default();
-        b.settings = json!({"active":"claude","models":{"claude":"luna"}});
+        let mut b = Board {
+            settings: json!({"active":"claude","models":{"claude":"luna"}}),
+            ..Default::default()
+        };
         b.chat.store = serde_json::from_value(json!({"projects":[],"threads":[]})).unwrap();
         assert_eq!(b.chat_model(&b.chat.draft), ("claude", "luna"));
         b.select_chat_model("codex", "chosen");

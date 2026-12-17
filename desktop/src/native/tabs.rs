@@ -114,7 +114,20 @@ pub(super) struct Target {
     pub pull: bool,
 }
 impl Target {
+    const FACTORY: &'static str = "factory:";
+
+    fn factory() -> Self {
+        Self {
+            path: Self::FACTORY.into(),
+            number: None,
+            pull: false,
+        }
+    }
+
     pub fn parse(url: &str) -> Option<Self> {
+        if url == Self::FACTORY {
+            return Some(Self::factory());
+        }
         if let Some(id) = url.strip_prefix("note:") {
             return Some(Self::note(id.parse().ok()?));
         }
@@ -169,7 +182,10 @@ impl Target {
         self.path.strip_prefix("changes:")?.parse().ok()
     }
     fn local(&self) -> bool {
-        self.note_id().is_some() || self.chat_id().is_some() || self.changes_id().is_some()
+        self.path == Self::FACTORY
+            || self.note_id().is_some()
+            || self.chat_id().is_some()
+            || self.changes_id().is_some()
     }
     fn chat_id(&self) -> Option<u64> {
         self.path.strip_prefix("chat:")?.parse().ok()
@@ -185,7 +201,9 @@ impl Target {
         url
     }
     fn symbol(&self) -> (&'static str, u32) {
-        if self.number.is_none() {
+        if self.path == Self::FACTORY {
+            ("factory", GOLD)
+        } else if self.number.is_none() {
             ("repo", 0x79b8ff)
         } else if self.pull {
             ("pr", PURPLE)
@@ -260,6 +278,9 @@ impl Page {
             .unwrap_or(&self.saved_title)
     }
     fn title(&self) -> String {
+        if self.target.path == Target::FACTORY {
+            return "Software Factory".into();
+        }
         if self.target.changes_id().is_some() {
             return format!("Changes · {}", self.saved_title);
         }
@@ -369,6 +390,10 @@ impl Tabs {
         } else {
             None
         }
+    }
+    pub fn factory_open(&self) -> bool {
+        self.current()
+            .is_some_and(|p| p.target.path == Target::FACTORY)
     }
     pub fn note_id(&self) -> Option<i64> {
         self.current()?.target.note_id()
@@ -730,6 +755,19 @@ impl Render for TabDrag {
     }
 }
 impl Board {
+    pub(crate) fn open_factory(&mut self, cx: &mut Context<Self>) {
+        self.center_until = None;
+        self.hover_task = None;
+        if self.notifications.open {
+            self.close_notifications(cx);
+        }
+        self.tabs.push(Target::factory(), None, false);
+        if !self.feed.loading {
+            self.poll_runs(cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn restore_tabs(&mut self) {
         if self.tabs.session_path.is_some() {
             return;
@@ -1844,6 +1882,26 @@ mod tests {
             ..Default::default()
         }), ..Default::default() };
         assert_eq!(board.next_review().map(number), Some(6));
+    }
+    #[test]
+    fn factory_reuses_one_local_tab_and_preserves_chat_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        let mut tabs = Tabs::load(file.clone());
+        tabs.chat(42, "First".into());
+        tabs.push(Target::factory(), None, false);
+        tabs.push(Target::factory(), None, false);
+        assert_eq!(tabs.pages.len(), 2);
+        tabs.navigate(false);
+        assert_eq!(tabs.chat_id(), Some(42));
+        tabs.navigate(true);
+        assert!(tabs.factory_open());
+        tabs.save(4).unwrap();
+        let restored = Tabs::load(file);
+        assert!(restored.factory_open());
+        let page = restored.current().unwrap();
+        assert!(page.target.local());
+        assert_eq!(page.title(), "Software Factory");
     }
     #[test]
     fn chat_tabs_restore_without_github_fetch() {

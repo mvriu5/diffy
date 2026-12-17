@@ -108,17 +108,58 @@ fn flip(p: &Portrait, t: f32, reverse: bool) -> Div {
         .size(px(28.))
         .child(img(frames[if reverse { (24 - i) % 24 } else { i }].clone()).size_full())
 }
+fn hard_hat() -> Div {
+    div()
+        .absolute()
+        .left(px(1.))
+        .top(px(-3.))
+        .w(px(20.))
+        .h(px(10.))
+        .child(
+            div()
+                .absolute()
+                .left(px(2.))
+                .top(px(1.))
+                .w(px(16.))
+                .h(px(9.))
+                .rounded_t(px(8.))
+                .bg(rgb(0xffbb27)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(8.))
+                .w(px(4.))
+                .h(px(8.))
+                .rounded_t(px(1.))
+                .bg(rgb(0xffdf70)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .w_full()
+                .h(px(3.))
+                .rounded(px(1.))
+                .bg(rgb(0xffcf45))
+                .border_b_1()
+                .border_color(rgb(0xb46710)),
+        )
+}
+
 impl Board {
     pub(crate) fn mascot(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let state = &self.life;
         let p = portrait(self.accent);
         let mut frame = div().relative().size(px(22.)).flex_none();
         let anim = !cx.reduce_motion();
+        let jump = state
+            .jump
+            .filter(|(at, _)| anim && at.elapsed().as_millis() < 590);
         let mut moving = false;
         let face = if !anim {
             icon(self.accent, 22.)
-        } else if let Some((at, rev)) = state.jump.filter(|(at, _)| at.elapsed().as_millis() < 590)
-        {
+        } else if let Some((at, rev)) = jump {
             moving = true;
             flip(&p, at.elapsed().as_secs_f32() / 0.59, rev)
         } else if let Some((at, old, _)) = state
@@ -159,14 +200,53 @@ impl Board {
         if moving {
             window.request_animation_frame()
         }
-        frame = frame.child(face);
+        let count = self.chat.factory_count();
+        frame = frame.child(face.when(count > 0 && jump.is_none(), |face| face.child(hard_hat())));
+        if count > 0 {
+            frame = frame.child(
+                label(
+                    if count > 99 {
+                        "99+".into()
+                    } else {
+                        count.to_string()
+                    },
+                    0x241928,
+                    9.5,
+                )
+                .absolute()
+                .right(px(-10.))
+                .bottom(px(-4.))
+                .min_w(px(15.))
+                .line_height(px(13.))
+                .px(px(3.))
+                .text_center()
+                .font_weight(FontWeight::BOLD)
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(SURFACE))
+                .bg(rgb(0xffcf45)),
+            );
+        }
         div().child(
             frame
                 .id("pip-title")
                 .cursor_pointer()
-                .on_click(cx.listener(|b, _, _, cx| {
-                    b.life.click();
-                    cx.notify()
+                .when(self.api.is_some(), |pip| {
+                    pip.tooltip(move |_, cx| {
+                        let noun = if count == 1 { "agent" } else { "agents" };
+                        let title = format!(
+                            "Software Factory · {count} {noun} working\nShift + click to open"
+                        );
+                        cx.new(|_| ReviewTip(title, String::new(), FG)).into()
+                    })
+                })
+                .on_click(cx.listener(|b, event: &gpui::ClickEvent, _, cx| {
+                    if event.modifiers().shift && b.api.is_some() {
+                        b.open_factory(cx);
+                    } else {
+                        b.life.click();
+                        cx.notify()
+                    }
                 }))
                 .on_mouse_move(cx.listener(|b, e: &gpui::MouseMoveEvent, _, cx| {
                     let x = ((f32::from(e.position.x) - 24.) / 5.).clamp(-2., 2.);

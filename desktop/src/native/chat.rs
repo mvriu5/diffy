@@ -20,6 +20,7 @@ mod delegation;
 #[cfg(windows)]
 mod dictation;
 mod editor;
+pub(crate) mod factory;
 pub(crate) mod flow;
 mod github;
 mod inspector;

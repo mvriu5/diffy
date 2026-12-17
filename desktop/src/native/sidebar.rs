@@ -98,7 +98,7 @@ fn flight_reverses_without_jumping_and_settles() {
 }
 
 impl Board {
-    pub(crate) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn sidebar(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ready = self.api.is_some();
         if self.tabs.current().is_some() {
             self.navigation.0.set(None);
@@ -114,6 +114,11 @@ impl Board {
             .py(px(14.))
             .gap(px(6.))
             .bg(rgb(SURFACE));
+        // Windows already shows Pip in its custom title bar.
+        #[cfg(not(windows))]
+        {
+            rail = rail.child(self.mascot(_window, cx).mb(px(6.)));
+        }
         let count = nodes(&self.notifications.items).len();
         // Page IDs also index scroll state and keyboard navigation.
         for (index, name, title) in [

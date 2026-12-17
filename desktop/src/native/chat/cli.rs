@@ -267,11 +267,29 @@ pub struct Worker {
     pub task: String,
     pub status: String,
     pub activity: String,
+    pub previous: std::collections::VecDeque<String>,
     pub model: String,
+}
+
+impl Worker {
+    fn update_activity(&mut self, text: &str) {
+        let next = summary(text);
+        if next.is_empty() || next == self.activity {
+            return;
+        }
+        if !self.activity.is_empty() {
+            if self.previous.len() == 5 {
+                self.previous.pop_front();
+            }
+            self.previous.push_back(std::mem::take(&mut self.activity));
+        }
+        self.activity = next;
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct RunInfo {
+    pub spawned: Option<std::time::Instant>,
     pub workers: BTreeMap<String, Worker>,
     pub tokens: Option<(u64, u64)>,
     pub model: String,
@@ -290,6 +308,9 @@ impl RunInfo {
     }
 
     fn collaboration(&mut self, item: &Value) {
+        if item["tool"] == "spawnAgent" {
+            self.spawned = Some(std::time::Instant::now());
+        }
         let states = item["agentsStates"].as_object();
         let receivers = item["receiverThreadIds"]
             .as_array()
@@ -315,7 +336,7 @@ impl RunInfo {
                 worker.status = status.into();
             }
             if let Some(message) = state["message"].as_str() {
-                worker.activity = summary(message);
+                worker.update_activity(message);
             }
         }
     }
@@ -335,12 +356,17 @@ impl RunInfo {
                 let activity = match item["type"].as_str() {
                     Some("commandExecution") => item["command"].as_str(),
                     Some("agentMessage") => item["text"].as_str(),
-                    Some("fileChange") => item["changes"][0]["path"].as_str(),
+                    Some("fileChange") => {
+                        if let Some(path) = item["changes"][0]["path"].as_str() {
+                            worker.update_activity(&format!("Editing {path}"));
+                        }
+                        None
+                    }
                     Some("mcpToolCall" | "dynamicToolCall") => item["tool"].as_str(),
                     _ => None,
                 };
                 if let Some(s) = activity {
-                    worker.activity = summary(s);
+                    worker.update_activity(s);
                 }
             }
             _ => return false,
@@ -466,7 +492,7 @@ impl Progress {
             if let Some(worker) = self.info.worker(id)
                 && let Some(tool) = event["content_block"]["name"].as_str()
             {
-                worker.activity = summary(tool);
+                worker.update_activity(tool);
             }
             return true;
         }
@@ -539,6 +565,9 @@ impl Progress {
                 if v["subtype"] != "task_started" && !self.info.workers.contains_key(id) {
                     return false;
                 }
+                if v["subtype"] == "task_started" {
+                    self.info.spawned = Some(std::time::Instant::now());
+                }
                 let Some(worker) = self.info.worker(id) else {
                     return false;
                 };
@@ -547,7 +576,7 @@ impl Progress {
                     worker.task = summary(v["description"].as_str().unwrap_or_default());
                 } else if let Some(s) = v["summary"].as_str().or_else(|| v["description"].as_str())
                 {
-                    worker.activity = summary(s);
+                    worker.update_activity(s);
                 }
             }
             (Some("item/started"), _) => match item["type"].as_str() {
@@ -993,6 +1022,8 @@ fn codex_workers_do_not_mix_into_the_main_reply() {
     assert_eq!(worker.task, "Check tests");
     assert_eq!(worker.status, "completed");
     assert_eq!(worker.activity, "All passed");
+    assert_eq!(worker.previous[0], "cargo test");
+    assert!(p.info.spawned.is_some());
 }
 
 #[test]
@@ -1004,6 +1035,8 @@ fn claude_task_events_update_the_same_worker() {
     p.update(&json!({"type":"system","subtype":"task_notification","tool_use_id":"a","status":"completed","summary":"Done"}));
     assert_eq!(p.info.workers["a"].status, "completed");
     assert_eq!(p.info.workers["a"].task, "Review UI");
+    assert_eq!(p.info.workers["a"].previous[0], "Reading file");
+    assert!(p.info.spawned.is_some());
 }
 
 #[test]

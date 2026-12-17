@@ -28,7 +28,7 @@ pub(crate) struct Inspector {
     tab: Tab,
     started: Option<Instant>,
     duration: Option<Duration>,
-    last: ai::chat_cli::RunInfo,
+    pub(super) last: ai::chat_cli::RunInfo,
 }
 
 pub(super) const RESIZE_WIDTH: f32 = 8.;

@@ -14,6 +14,7 @@ mod dashboard;
 mod data;
 mod details;
 mod editors;
+mod factory;
 #[path = "../github.rs"]
 mod github;
 mod insights;
@@ -117,6 +118,7 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
 
 fn icon(name: &str, color: u32) -> gpui::Svg {
     let path = match name {
+        "factory" => r#"<path d="M1.5 14V2h3v6l5-3v3l5-3v9ZM4 11h1m2.5 0h1m2.5 0h1"/>"#,
         "alert" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V9M8 11.5v.1"/>"#,
         "appearance" => {
             r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 1.75a6.25 6.25 0 0 0 0 12.5Z" fill="black"/>"#
@@ -294,6 +296,7 @@ struct Board {
     life: pip::life::Life,
     pulse: pulse::Pulse,
     chat: chat::State,
+    factory: factory::State,
     docker: docker::State,
     tabs: tabs::Tabs,
     lookups: lookups::Lookups,
@@ -1431,7 +1434,7 @@ impl Render for Board {
 }
 
 impl Board {
-    fn workspace_row(&self, content: Div, cx: &mut Context<Self>) -> Div {
+    fn workspace_row(&self, content: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         row()
             .relative()
             .flex_1()
@@ -1441,7 +1444,7 @@ impl Board {
             .p(px(CONTENT_INSET))
             .pl(px(SIDEBAR_WIDTH))
             .child(content)
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
     }
 
     fn page_frame(&self, wide: bool, wave: Option<f32>) -> Div {
@@ -1474,6 +1477,11 @@ impl Board {
         } else {
             self.page_wave.sample(page_id, cx.reduce_motion(), window)
         };
+        if self.tabs.factory_open() {
+            return self
+                .page_frame(true, wave)
+                .child(self.factory_view(content_width, window, cx));
+        }
         let (scroll, fade) = detail.map_or_else(
             || {
                 (
@@ -1715,7 +1723,7 @@ impl Board {
                             .child(motion::loading(skeleton(false))),
                     )
                 });
-            return root.child(self.workspace_row(content, cx));
+            return root.child(self.workspace_row(content, window, cx));
         }
         if self.api.is_none() {
             return root
@@ -1786,7 +1794,7 @@ impl Board {
         #[cfg(not(windows))]
         let root = root.children(self.tab_strip(window, cx));
         root.child(
-            self.workspace_row(content, cx)
+            self.workspace_row(content, window, cx)
                 .when(self.notifications.open && self.panel.is_empty(), |row| {
                     row.child(self.notification_popover(window, cx))
                 }),
@@ -1941,7 +1949,11 @@ fn main() {
     if background::reopen() {
         return;
     }
-    gpui_platform::application().run(|cx: &mut App| {
+    launch(Board::new, 1160., 800.);
+}
+
+fn launch(create: fn(&mut Window, &mut Context<Board>) -> Board, width: f32, height: f32) {
+    gpui_platform::application().run(move |cx: &mut App| {
         let _ = cx.text_system().add_fonts(vec![
             std::borrow::Cow::Borrowed(include_bytes!("Geist400.ttf")),
             std::borrow::Cow::Borrowed(include_bytes!("Geist500.ttf")),
@@ -1951,7 +1963,7 @@ fn main() {
             std::borrow::Cow::Borrowed(include_bytes!("GeistMono600.ttf")),
         ]);
         textfield::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1160.), px(800.)), cx);
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.open_window(
             WindowOptions {
@@ -1964,7 +1976,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Board::new(window, cx)),
+            move |window, cx| cx.new(|cx| create(window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true)

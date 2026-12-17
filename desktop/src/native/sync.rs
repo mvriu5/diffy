@@ -385,7 +385,9 @@ impl Board {
             .polling
             .last
             .is_none_or(|t| t.elapsed().as_secs() >= self.polling.interval());
-        if self.tab == 2 && self.tabs.current().is_none() && !self.polling.inactive {
+        if (self.tab == 2 && self.tabs.current().is_none() || self.tabs.factory_open())
+            && !self.polling.inactive
+        {
             self.poll_runs(cx);
         }
         if due {

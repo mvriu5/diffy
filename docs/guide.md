@@ -425,6 +425,22 @@ under their original owner's control.
 {"type":"steps","items":[{"label":"Build","state":"done"},{"label":"Tests","state":"running"}]}
 ```
 
+### Software Factory
+
+Hold **Shift** and click Pip in the upper left to open the Software Factory tab.
+Pip wears a hard hat while agents are active. The badge includes agents waiting
+for input. A regular click still makes Pip jump.
+
+Hover over a character to see up to six recent steps. Dotted lines connect
+subagents to their coordinator. Double-click to open the chat. For a provider
+subagent, this opens the chat that started it. Finished chats stay visible for
+90 seconds. The wall display reflects the latest run in the Actions feed.
+
+Select **Demo** to explore the office with eight sample characters. Select
+**Exit demo** to return to live activity. The demo starts no agent sessions.
+
+![Software Factory demo with eight agents and two teams](images/software-factory-demo.png)
+
 ### GitHub in chat
 
 Ask “Which issues are open in code0-tech/sculptor?” or “Show open PRs” with

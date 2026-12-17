@@ -231,6 +231,7 @@ fn git_step(progress: &mut Progress, name: &str, args: &Value) {
 }
 
 pub struct Invocation {
+    pub effort: String,
     pub grants: Option<permissions::Grants>,
     pub git_tools: Option<GitTools>,
     #[cfg(windows)]
@@ -976,6 +977,9 @@ pub fn chat(
     if provider == Provider::Claude && !req.model.is_empty() {
         cmd.args(["--model", &req.model]);
     }
+    if provider == Provider::Claude && !req.effort.is_empty() {
+        cmd.args(["--effort", &req.effort]);
+    }
 
     #[cfg(windows)]
     {
@@ -1163,8 +1167,11 @@ pub fn chat(
                     let thread = v["result"]["thread"]["id"].as_str().ok_or(FAILED)?;
                     progress.root_id = thread.to_owned();
                     progress.info.model = v["result"]["model"].as_str().unwrap_or_default().into();
-                    writeln!(stream, "{}", codex_turn(thread, &req.input, &req.images))
-                        .map_err(|_| FAILED)?;
+                    let mut turn = codex_turn(thread, &req.input, &req.images);
+                    if !req.effort.is_empty() {
+                        turn["params"]["effort"] = json!(req.effort);
+                    }
+                    writeln!(stream, "{}", turn).map_err(|_| FAILED)?;
                     phase = 3;
                 } else if v["id"] == 3 {
                     steering.turn = Some(v["result"]["turn"]["id"].as_str().ok_or(FAILED)?.into());
@@ -1294,6 +1301,7 @@ fn pausing_job_holds_shell_until_resume() {
 #[test]
 fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
     let mut req = Invocation {
+        effort: String::new(),
         grants: None,
         #[cfg(windows)]
         preview_job: None,

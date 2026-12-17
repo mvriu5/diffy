@@ -261,8 +261,26 @@ impl Board {
                     .when(item_action::conflicting(item), |el| {
                         el.child(self.conflict_badge(item, cx))
                     })
-                    .when(!state.is_empty(), |el| {
-                        el.child(self.pipeline_dot(item, "row-pipeline", cx))
+                    .map(|el| {
+                        if self.runs.iter().any(|r| workflows::matches_pull(r, item)) {
+                            el.child(
+                                row()
+                                    .id("approval-required")
+                                    .cursor_pointer()
+                                    .child(workflows::warning())
+                                    .side_tip(format!("approval-{row_id}"), self, cx, || {
+                                        tooltip_label("Approval required · Open Actions", FG)
+                                    })
+                                    .on_click(cx.listener(|b, _, _, cx| {
+                                        cx.stop_propagation();
+                                        b.visit_section(2, cx);
+                                    })),
+                            )
+                        } else {
+                            el.when(!state.is_empty(), |el| {
+                                el.child(self.pipeline_dot(item, "row-pipeline", cx))
+                            })
+                        }
                     }),
             )
             .child(

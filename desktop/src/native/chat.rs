@@ -167,17 +167,19 @@ pub(super) struct Thread {
     queued: std::collections::VecDeque<QueuedPrompt>,
 }
 struct LiveInput {
+    effort: String,
     provider: String,
     model: String,
     inbox: ai::chat_cli::Followups,
 }
 struct QueuedPrompt {
+    effort: String,
     provider: String,
     model: String,
     prompt: String,
 }
 impl Thread {
-    fn send_followup(&mut self, prompt: String) {
+    fn send_followup(&mut self, prompt: String, effort: String) {
         let Some(live) = &self.followups else { return };
         if self
             .cancel
@@ -191,9 +193,11 @@ impl Thread {
         if !self.queued.is_empty()
             || live.provider != self.provider
             || live.model != self.model
+            || live.effort != effort
             || !live.inbox.send(prompt.clone())
         {
             self.queued.push_back(QueuedPrompt {
+                effort,
                 provider: self.provider.clone(),
                 model: self.model.clone(),
                 prompt,
@@ -227,6 +231,8 @@ impl Thread {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    #[serde(default)]
+    efforts: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     last_model: Option<(String, String)>,
     #[serde(default)]
@@ -681,8 +687,10 @@ impl Board {
             cx.notify();
             return;
         }
+        let (provider, model) = self.chat_model(t);
+        let effort = self.chat_effort(provider, model).to_owned();
         if t.followups.is_some() {
-            self.chat_mut().send_followup(prompt);
+            self.chat_mut().send_followup(prompt, effort);
             self.save_chat();
             self.scroll_chat_end();
             self.autofocus = Some(Field::Prompt);
@@ -692,7 +700,6 @@ impl Board {
         let Some(api) = self.api.clone() else {
             return;
         };
-        let (provider, model) = self.chat_model(t);
         if let Err(message) = self.validate_run(t, provider) {
             self.chat_mut().notice = message.into();
             cx.notify();
@@ -714,6 +721,7 @@ impl Board {
             id,
             api,
             QueuedPrompt {
+                effort,
                 provider,
                 model,
                 prompt,
@@ -750,6 +758,7 @@ impl Board {
         cx: &mut Context<Self>,
     ) {
         let QueuedPrompt {
+            effort,
             provider,
             model,
             prompt,
@@ -846,6 +855,7 @@ impl Board {
         let grants = self.chat.get(id).unwrap().grants.clone();
         let followups = ai::chat_cli::Followups::default();
         self.chat.get_mut(id).unwrap().followups = Some(LiveInput {
+            effort: effort.clone(),
             provider: provider.clone(),
             model: model.clone(),
             inbox: followups.clone(),
@@ -947,6 +957,7 @@ impl Board {
                 let mut status_job = None;
                 let answer = ai::chat_cli::chat(
                     ai::chat_cli::Invocation {
+                        effort,
                         grants: Some(grants),
                         git_tools: tree.filter(|_| write && !full).map(|w| {
                             let preview = w.clone();
@@ -1687,6 +1698,7 @@ mod tests {
             provider: "codex".into(),
             model: "a".into(),
             followups: Some(LiveInput {
+                effort: String::new(),
                 provider: "codex".into(),
                 model: "a".into(),
                 inbox: Default::default(),
@@ -1695,13 +1707,14 @@ mod tests {
         };
         t.partial.text = "abc".into();
         t.partial.status("Denke nach");
-        t.send_followup("live".into());
+        t.send_followup("live".into(), String::new());
         assert_eq!(t.turns[0].sent_at, Some((3, 1)));
         assert_eq!(t.turns.len(), 1);
         t.model = "b".into();
-        t.send_followup("second".into());
+        t.send_followup("second".into(), "high".into());
         t.model = "a".into();
-        t.send_followup("third".into());
+        t.send_followup("third".into(), String::new());
+        assert_eq!(t.queued[0].effort, "high");
         assert_eq!(t.turns.len(), 1);
         assert_eq!(t.queued[0].model, "b");
         assert_eq!(t.queued[1].model, "a");
@@ -1710,8 +1723,26 @@ mod tests {
         assert_eq!(t.prompt, "second\n\nthird\n\ndraft");
         assert!(t.queued.is_empty());
         t.provider = "claude".into();
-        t.send_followup("other provider".into());
+        t.send_followup("other provider".into(), String::new());
         assert_eq!(t.queued[0].provider, "claude");
+    }
+
+    #[test]
+    fn effort_is_saved_per_model_and_ignores_obsolete_levels() {
+        let mut b = Board {
+            settings: json!({"options":{"codex":[{"id":"a","efforts":["low","ultra"]},{"id":"b","efforts":["low"]}]}}),
+            ..Default::default()
+        };
+        b.chat
+            .store
+            .efforts
+            .insert("codex/a".into(), "ultra".into());
+        b.chat.store = serde_json::from_value(json!(b.chat.store)).unwrap();
+        assert_eq!(b.chat_effort("codex", "a"), "ultra");
+        assert_eq!(b.chat_effort("codex", "b"), "");
+        assert_eq!(b.chat_effort("claude", "a"), "");
+        b.settings["options"]["codex"][0]["efforts"] = json!(["low"]);
+        assert_eq!(b.chat_effort("codex", "a"), "");
     }
 
     #[test]

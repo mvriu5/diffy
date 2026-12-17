@@ -388,7 +388,24 @@ impl Board {
                     return;
                 }
             };
-            if is_pr {
+            if !is_pr {
+                let _ = this.update(cx, |b, cx| {
+                    if b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &api)) {
+                        b.pending_pulls.insert_issue(Arc::make_mut(&mut b.data), &created, &repo_name);
+                        let group = if nodes(&created["assignees"]).iter().any(|a| text(a, "login").eq_ignore_ascii_case(&me)) {
+                            repo_name.as_str()
+                        } else {
+                            OTHER_ISSUES
+                        };
+                        b.collapsed.remove(group);
+                        if matches!(b.filter, 2 | 3) {
+                            b.filter = 0;
+                        }
+                        b.lookups.issues.invalidate(&repo_name);
+                        cx.notify();
+                    }
+                });
+            } else {
                 let _ = this.update(cx, |b, cx| {
                     b.pending_pulls.insert(
                         Arc::make_mut(&mut b.data),
@@ -455,7 +472,6 @@ impl Board {
                 .await;
             let _ = this.update(cx, |b, cx| {
                 if !is_pr {
-                    b.lookups.issues.invalidate(&b.form.repo);
                     if b.create_more && b.panel == "issue" {
                         // Next issue: same repo, board and assignee, empty text.
                         b.form.busy = false;

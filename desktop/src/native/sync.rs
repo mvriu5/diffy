@@ -328,6 +328,8 @@ impl Board {
                         .detach();
                         if b.tab == 2 && b.tabs.current().is_none() && b.feed.due() {
                             b.load_runs(cx)
+                        } else if b.tab != 2 && !b.polling.inactive {
+                            b.check_approvals(cx)
                         }
                     }
                     Err(e) => {

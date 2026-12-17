@@ -920,7 +920,9 @@ impl Board {
     }
     fn select_model(&mut self, cx: &mut Context<Self>) {
         self.model = text(&self.settings["models"], &self.provider).into();
-        if self.provider == "claude" && self.settings["options"]["claude"].is_null() {
+        if (self.provider == "claude" || self.connected("claude"))
+            && self.settings["options"]["claude"].is_null()
+        {
             self.setting_request(json!({"action":"claudemodels"}), cx)
         }
     }

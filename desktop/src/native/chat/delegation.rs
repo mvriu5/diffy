@@ -207,6 +207,7 @@ impl Board {
         for mut child in children {
             let id = child.id;
             let request = QueuedPrompt {
+                effort: self.chat_effort(&child.provider, &child.model).to_owned(),
                 prompt: std::mem::take(&mut child.prompt),
                 provider: child.provider.clone(),
                 model: child.model.clone(),
@@ -262,6 +263,7 @@ mod tests {
             links: vec!["https://github.com/o/r/pull/1".into(), context::DASH.into()],
             turns: vec![Turn::request("Shared test instructions".into(), &[], &[])],
             followups: Some(LiveInput {
+                effort: String::new(),
                 provider: "codex".into(),
                 model: "model".into(),
                 inbox: Default::default(),

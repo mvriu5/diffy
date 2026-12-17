@@ -1,5 +1,52 @@
 use super::*;
 use jiff::{Timestamp, Zoned, civil::Date};
+
+fn workflow_approval(run: &V) -> bool {
+    run["status"] == "action_required" || run["conclusion"] == "action_required"
+}
+
+pub(super) fn candidate(run: &V) -> bool {
+    workflow_approval(run) || run["status"] == "waiting"
+}
+
+fn deployments(run: &V) -> impl Iterator<Item = &V> {
+    nodes(&run["pending_deployments"])
+        .iter()
+        .filter(|d| d["current_user_can_approve"] == true || !nodes(&d["reviewers"]).is_empty())
+}
+
+pub(super) fn needs_approval(run: &V) -> bool {
+    workflow_approval(run) || deployments(run).next().is_some()
+}
+
+pub(super) fn matches_pull(run: &V, item: &V) -> bool {
+    pr(item)
+        && !text(item, "headRefOid").is_empty()
+        && run["head_sha"] == item["headRefOid"]
+        && text(&run["repository"], "full_name").eq_ignore_ascii_case(repo(item))
+        && needs_approval(run)
+}
+
+pub(super) fn warning() -> Div {
+    label("!", 0x201500, 12.)
+        .font_weight(FontWeight::BOLD)
+        .size(px(16.))
+        .line_height(px(16.))
+        .text_center()
+        .rounded_full()
+        .bg(rgb(GOLD))
+}
+
+fn approval_request(repo: &str, id: u64, environment: Option<u64>) -> (String, V) {
+    let path = format!("/repos/{repo}/actions/runs/{id}");
+    match environment {
+        Some(env) => (
+            format!("{path}/pending_deployments"),
+            json!({"environment_ids":[env],"state":"approved","comment":"Approved via Gitboard"}),
+        ),
+        None => (format!("{path}/approve"), json!({})),
+    }
+}
 #[derive(Default)]
 pub(super) struct Jobs {
     run: Option<u64>,
@@ -10,6 +57,7 @@ pub(super) struct Jobs {
     logs: HashMap<u64, Result<String>>,
     pending: HashSet<u64>,
     busy: HashSet<u64>,
+    pub(super) approved: HashSet<u64>,
 }
 
 pub(super) fn color(v: &V) -> u32 {
@@ -545,23 +593,100 @@ impl Board {
         }
         body.child(list)
     }
-    fn run_command(&mut self, id: u64, path: String, cx: &mut Context<Self>) {
+    fn run_command(&mut self, id: u64, path: String, body: V, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         if !self.jobs.busy.insert(id) {
             return;
         }
         cx.notify();
-        let task = cx.background_spawn(async move { api.json(&path, Some(json!({}))) });
+        let owner = api.clone();
+        let approval = path.ends_with("/approve") || path.ends_with("/pending_deployments");
+        let task = cx.background_spawn(async move { api.json(&path, Some(body)) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
+                if !b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
+                    return;
+                }
                 b.jobs.busy.remove(&id);
+                if approval && result.is_ok() {
+                    // A refresh may still be returning the pre-approval run.
+                    b.jobs.approved.insert(id);
+                }
                 b.error = result.err();
                 b.load_runs(cx);
                 cx.notify()
             });
         })
         .detach();
+    }
+
+    fn approval_panel(&self, run: &V, id: u64, cx: &mut Context<Self>) -> Div {
+        let repo = text(&run["repository"], "full_name");
+        let busy = self.jobs.busy.contains(&id) || self.jobs.approved.contains(&id);
+        let approve = |environment: Option<u64>, cx: &mut Context<Self>| {
+            let (path, body) = approval_request(repo, id, environment);
+            submit(
+                if busy {
+                    "Please wait…"
+                } else if environment.is_some() {
+                    "Approve deployment"
+                } else {
+                    "Approve and run"
+                },
+                self.accent,
+                busy,
+            )
+            .h(px(38.))
+            .px(px(20.))
+            .text_size(px(14.))
+            .id(gpui::SharedString::from(format!(
+                "approve-{id}-{environment:?}"
+            )))
+            .on_click(cx.listener(move |b, _, _, cx| {
+                cx.stop_propagation();
+                if !busy {
+                    b.run_command(id, path.clone(), body.clone(), cx);
+                }
+            }))
+        };
+        let mut panel = col().bg(tinted(GOLD, 0x10)).gap(px(8.)).p(px(INSET));
+        if workflow_approval(run) {
+            let actor = text(&run["actor"], "login");
+            let sha: String = text(run, "head_sha").chars().take(7).collect();
+            panel = panel.child(
+                row()
+                    .gap(px(10.))
+                    .child(warning())
+                    .child(
+                        label(
+                            format!("Review code before running · @{actor} · {sha}"),
+                            FG,
+                            13.,
+                        )
+                        .flex_1()
+                        .truncate(),
+                    )
+                    .child(approve(None, cx)),
+            );
+        }
+        for d in deployments(run) {
+            let env = &d["environment"];
+            let mut line = row().gap(px(10.)).child(warning()).child(
+                label(format!("Deploy to {}", text(env, "name")), FG, 13.)
+                    .flex_1()
+                    .truncate(),
+            );
+            if d["current_user_can_approve"] == true
+                && let Some(env_id) = env["id"].as_u64()
+            {
+                line = line.child(approve(Some(env_id), cx));
+            } else {
+                line = line.child(label("Waiting for another reviewer", MUTED, 13.));
+            }
+            panel = panel.child(line);
+        }
+        panel
     }
 
     pub(super) fn actions(&self, cx: &mut Context<Self>) -> Div {
@@ -576,13 +701,23 @@ impl Board {
             };
             let date = t.to_zoned(now.time_zone().clone()).date();
             groups
-                .entry((run["status"] == "completed", std::cmp::Reverse(date)))
+                .entry((
+                    !needs_approval(run),
+                    run["status"] == "completed" && !needs_approval(run),
+                    std::cmp::Reverse(if needs_approval(run) {
+                        now.date()
+                    } else {
+                        date
+                    }),
+                ))
                 .or_insert_with(Vec::new)
                 .push(run);
         }
         let mut area = col().gap(px(20.)).child(self.feed_header(cx));
-        for ((done, std::cmp::Reverse(date)), runs) in groups {
-            let title = if done {
+        for ((ordinary, done, std::cmp::Reverse(date)), runs) in groups {
+            let title = if !ordinary {
+                "Approval required".into()
+            } else if done {
                 day(date, now.date())
             } else {
                 "Running".into()
@@ -628,7 +763,9 @@ impl Board {
                 let left = guess
                     .zip(run_seconds(r))
                     .map(|(total, now)| remaining(now, total));
-                let timing = if done {
+                let timing = if !ordinary {
+                    "Approval required".to_string()
+                } else if done {
                     duration
                 } else if matches!(text(r, "status"), "queued" | "waiting") {
                     "waiting".to_string()
@@ -636,7 +773,9 @@ impl Board {
                     format!("running for {duration}")
                 };
                 let mut controls = row().w(px(116.)).justify_end();
-                if !done || color(r) == RED || r["conclusion"] == "cancelled" {
+                if !workflow_approval(r)
+                    && (!done || color(r) == RED || r["conclusion"] == "cancelled")
+                {
                     let cmd = if done { "rerun" } else { "cancel" };
                     let path = format!("/repos/{repo}/actions/runs/{id}/{cmd}");
                     let busy = self.jobs.busy.contains(&id);
@@ -646,7 +785,7 @@ impl Board {
                             .on_click(cx.listener(move |b, _, _, cx| {
                                 cx.stop_propagation();
                                 if !busy {
-                                    b.run_command(id, path.clone(), cx)
+                                    b.run_command(id, path.clone(), json!({}), cx)
                                 }
                             })),
                     );
@@ -664,7 +803,10 @@ impl Board {
                     })
                     .on_mouse_move(|_, w, _| w.refresh())
                     .on_hover(|_, w, _| w.refresh())
-                    .child(self.run_dot(repo, id, color(r), cx))
+                    .when(ordinary, |el| {
+                        el.child(self.run_dot(repo, id, color(r), cx))
+                    })
+                    .when(!ordinary, |el| el.child(warning()))
                     .child(
                         col()
                             .flex_1()
@@ -732,6 +874,7 @@ impl Board {
                         .flex_none()
                         .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
                         .child(header)
+                        .when(!ordinary, |el| el.child(self.approval_panel(r, id, cx)))
                         .children(self.foldable(&format!("run-{id}"), open, || {
                             div().child(self.run_details(repo, cx))
                         })),
@@ -745,6 +888,41 @@ impl Board {
         area
     }
 }
+#[test]
+fn approval_matches_only_current_pull_revision_in_same_repo() {
+    let mut pull =
+        json!({"__typename":"PullRequest","repository":{"nameWithOwner":"a/b"},"headRefOid":"abc"});
+    let run = json!({"repository":{"full_name":"a/b"},"head_sha":"abc","status":"completed","conclusion":"action_required"});
+    assert!(matches_pull(&run, &pull));
+    pull["headRefOid"] = json!("def");
+    assert!(!matches_pull(&run, &pull));
+    pull["headRefOid"] = json!("abc");
+    pull["repository"]["nameWithOwner"] = json!("c/d");
+    assert!(!matches_pull(&run, &pull));
+    assert_eq!(
+        approval_request("a/b", 7, None).0,
+        "/repos/a/b/actions/runs/7/approve"
+    );
+}
+
+#[test]
+fn deployment_approval_excludes_timers_and_targets_one_environment() {
+    assert!(!needs_approval(&json!({"status":"queued"})));
+    let run = json!({"status":"waiting","pending_deployments":[
+        {"wait_timer":60,"reviewers":[],"current_user_can_approve":false},
+        {"environment":{"id":12},"current_user_can_approve":true},
+        {"environment":{"id":15},"reviewers":[{}],"current_user_can_approve":false}
+    ]});
+    assert_eq!(deployments(&run).count(), 2);
+    assert!(!needs_approval(
+        &json!({"status":"waiting","pending_deployments":[run["pending_deployments"][0]]})
+    ));
+    let (path, body) = approval_request("a/b", 7, Some(12));
+    assert_eq!(path, "/repos/a/b/actions/runs/7/pending_deployments");
+    assert_eq!(body["environment_ids"], json!([12]));
+    assert_eq!(body["state"], "approved");
+}
+
 #[test]
 fn action_step_timing() {
     assert_eq!(duration(0), "0 s");

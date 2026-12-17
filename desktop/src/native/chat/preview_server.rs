@@ -97,6 +97,7 @@ impl Start {
         );
         let result = ai::chat_cli::chat(
             ai::chat_cli::Invocation {
+                effort: String::new(),
                 grants: None,
                 git_tools: None,
                 preview_job: Some(job),

@@ -67,6 +67,10 @@ impl Board {
                         el.child(image)
                     }
                 })
+                .when(
+                    name == "actions" && self.runs.iter().any(workflows::needs_approval),
+                    |el| el.child(workflows::warning().absolute().top(px(-4.)).right(px(-5.))),
+                )
                 .when(name == "chat" && self.chat.has_running_agent(), |el| {
                     el.child(
                         dot(0x54a7ff)

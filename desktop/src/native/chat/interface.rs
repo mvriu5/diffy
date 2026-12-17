@@ -593,6 +593,7 @@ impl Board {
     fn chat_popup(&self, name: &'static str, height: f32, cx: &mut Context<Self>) -> Div {
         let width = match name {
             "chat-mode" => 156.,
+            "effort" => 186.,
             "model" => 280.,
             _ => 348.,
         };
@@ -600,6 +601,7 @@ impl Board {
             "attached" => self.selected_sources(name, cx),
             "project" => self.project_menu(cx),
             "model" => self.model_menu(cx),
+            "effort" => self.effort_menu(cx),
             "chat-mode" => self.mode_menu(cx),
             _ => self.context_menu(name, cx),
         };
@@ -851,6 +853,83 @@ impl Board {
         }
         list
     }
+    fn effort_levels(&self, provider: &str, model: &str) -> &[V] {
+        nodes(&self.settings["options"][provider])
+            .iter()
+            .find(|m| {
+                if model.is_empty() {
+                    m["is_default"] == true
+                } else {
+                    m["id"] == model || m["alias"] == model
+                }
+            })
+            .map(|m| nodes(&m["efforts"]))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn chat_effort(&self, provider: &str, model: &str) -> &str {
+        self.chat
+            .store
+            .efforts
+            .get(&format!("{provider}/{model}"))
+            .filter(|level| {
+                self.effort_levels(provider, model)
+                    .iter()
+                    .any(|v| v.as_str() == Some(level.as_str()))
+            })
+            .map(String::as_str)
+            .unwrap_or_default()
+    }
+
+    fn effort_label(level: &str) -> String {
+        match level {
+            "" => "Auto".into(),
+            "xhigh" => "Extra high".into(),
+            _ => {
+                let mut label = level.replace('_', " ");
+                if let Some(first) = label.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                label
+            }
+        }
+    }
+
+    fn effort_menu(&self, cx: &mut Context<Self>) -> Div {
+        let (provider, model) = self.chat_model(self.conversation());
+        let current = self.chat_effort(provider, model);
+        let mut list = col()
+            .id("effort-options")
+            .max_h(px(280.))
+            .overflow_y_scroll()
+            .child(label("Reasoning effort", MUTED, 12.).px(px(8.)).py(px(6.)));
+        let choices = self
+            .effort_levels(provider, model)
+            .iter()
+            .filter_map(V::as_str);
+        for (i, level) in std::iter::once("").chain(choices).enumerate() {
+            let key = format!("{provider}/{model}");
+            let chosen = level == current;
+            let value = level.to_owned();
+            list = list.child(
+                select_option(("effort-level", i), chosen)
+                    .child(label(Self::effort_label(level), FG, 13.).flex_1())
+                    .when(chosen, |el| el.child(icon("check", self.accent.light)))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        if value.is_empty() {
+                            b.chat.store.efforts.remove(&key);
+                        } else {
+                            b.chat.store.efforts.insert(key.clone(), value.clone());
+                        }
+                        b.chat_mut().menu = "";
+                        b.save_chat();
+                        cx.notify();
+                    })),
+            );
+        }
+        col().child(list)
+    }
+
     fn model_menu(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let (current, selected) = self.chat_model(t);
@@ -1157,7 +1236,14 @@ impl Board {
                 .unwrap_or("Repo".into());
             controls = controls.child(self.dropdown("project", repo, "repo", cx));
         }
-        let model_picker = self.dropdown("model", title, "", cx);
+        let model_picker = row()
+            .flex_wrap()
+            .gap(px(2.))
+            .child(self.dropdown("model", title, "", cx))
+            .when(!self.effort_levels(provider, model).is_empty(), |el| {
+                let label = Self::effort_label(self.chat_effort(provider, model));
+                el.child(self.dropdown("effort", format!("Effort · {label}"), "", cx))
+            });
         let accent = self.accent;
         let mut compose = col()
             .relative()
@@ -1348,8 +1434,9 @@ impl Board {
                 &next.model
             };
             area = area.child(muted(format!(
-                "Queued ({}) · Next model: {model}",
-                t.queued.len()
+                "Queued ({}) · {model} · Effort · {}",
+                t.queued.len(),
+                Self::effort_label(&next.effort)
             )));
         }
         if !t.notice.is_empty() {

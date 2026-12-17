@@ -138,6 +138,22 @@ struct Model {
     id: String,
     label: String,
     alias: Option<String>,
+    efforts: Vec<String>,
+    is_default: bool,
+}
+
+fn efforts(options: &Value) -> Vec<String> {
+    let mut levels = Vec::new();
+    for option in options.as_array().into_iter().flatten() {
+        if let Some(level) = option.as_str().or_else(|| option["effort"].as_str())
+            && !level.is_empty()
+            && level.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            && !levels.iter().any(|s| s == level)
+        {
+            levels.push(level.to_owned());
+        }
+    }
+    levels
 }
 
 fn codex_models() -> Vec<Model> {
@@ -173,6 +189,8 @@ fn visible_models(bytes: &[u8]) -> Vec<Model> {
             }
             Some(Model {
                 alias: None,
+                efforts: efforts(&v["supported_reasoning_levels"]),
+                is_default: v["is_default"] == true,
                 id: id.into(),
                 label: v["display_name"].as_str().unwrap_or(id).into(),
             })
@@ -197,6 +215,11 @@ fn parse_claude_models(stream: &str) -> Vec<Model> {
     else {
         return vec![];
     };
+    let default = rows
+        .iter()
+        .find(|row| row["value"] == "default")
+        .and_then(|row| row["resolvedModel"].as_str())
+        .map(str::to_owned);
     let mut result = Vec::new();
     for row in rows {
         let Some(value) = row["value"].as_str() else {
@@ -217,6 +240,12 @@ fn parse_claude_models(stream: &str) -> Vec<Model> {
         let name = row["displayName"].as_str().unwrap_or(id);
         result.push(Model {
             id: id.into(),
+            is_default: default.as_deref() == Some(id),
+            efforts: if row["supportsEffort"] == false {
+                vec![]
+            } else {
+                efforts(&row["supportedEffortLevels"])
+            },
             label: if name.chars().any(|c| c.is_ascii_digit()) {
                 format!("Claude {}", name.trim_start_matches("Claude "))
             } else {
@@ -767,7 +796,7 @@ mod tests {
         assert_eq!(settings.active, Some(Provider::Claude));
         let rows = json!({"type":"control_response","response":{"request_id":"models","response":{"models":[
             {"value":"default","resolvedModel":"claude-sonnet-5"},
-            {"value":"sonnet","resolvedModel":"claude-sonnet-5","displayName":"Sonnet 5"},
+            {"value":"sonnet","resolvedModel":"claude-sonnet-5","displayName":"Sonnet 5","supportedEffortLevels":["low","max"]},
             {"value":"claude-sonnet-5"},
             {"value":"claude-sonnet-4-6","displayName":"Sonnet 4.6"},
             {"value":"--invalid"}
@@ -775,6 +804,13 @@ mod tests {
         let versions = parse_claude_models(&format!("other\n{rows}"));
         assert_eq!(versions.len(), 2);
         assert_eq!(versions[0].id, "claude-sonnet-5");
+        assert!(versions[0].is_default);
+        assert_eq!(versions[0].efforts, ["low", "max"]);
+        assert!(versions[1].efforts.is_empty());
+        assert_eq!(
+            efforts(&json!([{"effort":"high"},{"effort":"ultra"},{"effort":"high"},"--invalid"])),
+            ["high", "ultra"]
+        );
         assert_eq!(versions[0].alias.as_deref(), Some("sonnet"));
         assert_eq!(versions[1].label, "Claude Sonnet 4.6");
         let models = visible_models(br#"{"models":[{"slug":"hidden","visibility":"hide"},{"slug":"gpt-x","visibility":"list"}]}"#);

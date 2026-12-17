@@ -5,6 +5,7 @@ use std::time::Instant;
 const PAGE: usize = 20;
 #[derive(Default)]
 pub(super) struct Feed {
+    reload: bool,
     pub loading: bool,
     pub menu: bool,
     pub error: Option<&'static str>,
@@ -63,12 +64,63 @@ fn catalog(api: &api::Backend, pages: usize) -> Result<(Vec<String>, bool)> {
     }
     Ok((repos, more))
 }
+type Heads = HashMap<String, HashSet<String>>;
+
+fn heads(data: &Overview) -> Heads {
+    let mut heads = Heads::new();
+    for item in data.assigned.iter().chain(&data.reviews).filter(|v| pr(v)) {
+        let sha = text(item, "headRefOid");
+        if !sha.is_empty() && !repo(item).is_empty() {
+            heads
+                .entry(repo(item).to_owned())
+                .or_default()
+                .insert(sha.to_owned());
+        }
+    }
+    heads
+}
+
+fn repository_runs(
+    api: &api::Backend,
+    name: &str,
+    login: &str,
+    heads: Option<&HashSet<String>>,
+) -> Result<Vec<V>> {
+    let path = format!("/repos/{name}/actions/runs");
+    let list = |query: &str| {
+        api.json(&format!("{path}?{query}"), None)?["workflow_runs"]
+            .as_array()
+            .cloned()
+            .ok_or("Missing workflow runs.")
+    };
+    let mut runs = list(&format!("actor={login}&per_page=10"))?;
+    // Fork runs and deployments can be triggered by someone other than the viewer.
+    for sha in heads.into_iter().flatten() {
+        for run in list(&format!("head_sha={sha}&per_page=100"))? {
+            if workflows::candidate(&run) && !runs.iter().any(|r| r["id"] == run["id"]) {
+                runs.push(run);
+            }
+        }
+    }
+    for run in &mut runs {
+        if run["status"] == "waiting"
+            && let Some(id) = run["id"].as_u64()
+        {
+            run["pending_deployments"] = api
+                .json(&format!("{path}/{id}/pending_deployments"), None)
+                .unwrap_or(V::Null);
+        }
+    }
+    Ok(runs)
+}
+
 fn fetch(
     api: &api::Backend,
     login: &str,
     pages: usize,
     subset: Option<Vec<String>>,
     known: HashSet<String>,
+    heads: Heads,
     tx: async_channel::Sender<Update>,
 ) {
     let repos = if let Some(names) = subset {
@@ -81,6 +133,12 @@ fn fetch(
                 return;
             }
         };
+        let mut names = names;
+        for name in heads.keys() {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
         let all = names.iter().cloned().collect();
         let pending: Vec<_> = names.into_iter().filter(|n| !known.contains(n)).collect();
         let _ = tx.send_blocking(Update::Catalog(all, pages, more));
@@ -97,17 +155,7 @@ fn fetch(
                     if tx.is_closed() {
                         break;
                     }
-                    let result = api
-                        .json(
-                            &format!("/repos/{name}/actions/runs?actor={login}&per_page=10"),
-                            None,
-                        )
-                        .and_then(|v| {
-                            v["workflow_runs"]
-                                .as_array()
-                                .cloned()
-                                .ok_or("Missing workflow runs.")
-                        });
+                    let result = repository_runs(api, &name, login, heads.get(&name));
                     if tx.send_blocking(Update::Runs(name, result)).is_err() {
                         break;
                     }
@@ -122,7 +170,17 @@ fn replace(runs: &mut Vec<V>, name: &str, items: Vec<V>) {
     runs.sort_by(|a, b| text(b, "created_at").cmp(text(a, "created_at")));
 }
 impl Board {
+    pub(super) fn check_approvals(&mut self, cx: &mut Context<Self>) {
+        let repos: Vec<_> = heads(&self.data).into_keys().collect();
+        if !repos.is_empty() && !self.feed.loading {
+            self.fetch_runs(0, Some(repos), cx);
+        }
+    }
     pub(super) fn load_runs(&mut self, cx: &mut Context<Self>) {
+        if self.feed.loading {
+            self.feed.reload = true;
+            return;
+        }
         self.fetch_runs(self.feed.pages.max(1), None, cx)
     }
     pub(super) fn poll_runs(&mut self, cx: &mut Context<Self>) {
@@ -141,7 +199,7 @@ impl Board {
         let active: HashSet<_> = self
             .runs
             .iter()
-            .filter(|r| r["status"] != "completed")
+            .filter(|r| r["status"] != "completed" || workflows::needs_approval(r))
             .map(|r| text(&r["repository"], "full_name").to_owned())
             .filter(|n| !self.feed.failed.contains(n))
             .collect();
@@ -178,7 +236,8 @@ impl Board {
         if subset.is_none() {
             self.feed.requested = pages;
         }
-        cx.background_spawn(async move { fetch(&api, &login, pages, subset, known, tx) })
+        let heads = heads(&self.data);
+        cx.background_spawn(async move { fetch(&api, &login, pages, subset, known, heads, tx) })
             .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
@@ -220,6 +279,11 @@ impl Board {
                 if b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner)) {
                     b.feed.loading = false;
                     b.sync_jobs(cx);
+                    if std::mem::take(&mut b.feed.reload) {
+                        b.load_runs(cx);
+                    } else {
+                        b.jobs.approved.clear();
+                    }
                     cx.notify();
                 }
             });

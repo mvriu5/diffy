@@ -696,6 +696,27 @@ pub fn links<'a>(items: &[&'a Arc<V>]) -> (HashMap<&'a str, Vec<&'a Arc<V>>>, Ha
     (children, nested)
 }
 
+#[test]
+fn created_issue_is_grouped_immediately_and_survives_search_delay() {
+    let mut pending = PendingPulls::default();
+    let mut data = Overview {
+        viewer: json!({"login":"Me"}),
+        ..Default::default()
+    };
+    let issue = json!({"node_id":"I1","number":42,"title":"Fix","html_url":"url","assignees":[{"login":"me"}]});
+    pending.insert_issue(&mut data, &issue, "a/b");
+    pending.insert_issue(&mut data, &issue, "a/b");
+    assert_eq!(groups(&data)[&(false, "a/b")].len(), 1);
+    data.assigned.clear();
+    pending.reconcile(&mut data);
+    assert_eq!(data.assigned[0]["number"], 42);
+    data.assigned = vec![Arc::new(json!({"id":"I1","title":"Latest"}))];
+    pending.reconcile(&mut data);
+    assert_eq!(data.assigned.len(), 1);
+    assert_eq!(data.assigned[0]["title"], "Latest");
+    assert!(pending.created.is_empty());
+}
+
 #[derive(Default)]
 pub struct PendingPulls {
     created: Vec<(std::time::Instant, V)>,
@@ -734,6 +755,17 @@ impl RemovedPull {
 }
 
 impl PendingPulls {
+    pub fn insert_issue(&mut self, data: &mut Overview, created: &V, repo_name: &str) {
+        let issue = json!({
+            "__typename":"Issue", "id":created["node_id"], "number":created["number"],
+            "title":created["title"], "url":created["html_url"], "state":"OPEN",
+            "createdAt":created["created_at"], "updatedAt":created["updated_at"],
+            "repository":{"nameWithOwner":repo_name}, "author":data.viewer,
+            "assignees":{"nodes":created["assignees"]}
+        });
+        self.track_created(data, issue);
+    }
+
     pub fn insert(
         &mut self,
         data: &mut Overview,
@@ -749,9 +781,12 @@ impl PendingPulls {
             "isDraft":created["draft"], "author":data.viewer, "assignees":{"nodes":[data.viewer]},
             "reviewRequests":{"nodes":reviewers.iter().map(|login| json!({"requestedReviewer":{"login":login}})).collect::<Vec<_>>()}
         });
-        if !data.assigned.iter().any(|p| p["id"] == pull["id"]) {
-            data.assigned.insert(0, Arc::new(pull.clone()));
-            self.created.push((std::time::Instant::now(), pull));
+        self.track_created(data, pull);
+    }
+    fn track_created(&mut self, data: &mut Overview, item: V) {
+        if !text(&item, "id").is_empty() && !data.assigned.iter().any(|p| p["id"] == item["id"]) {
+            data.assigned.insert(0, Arc::new(item.clone()));
+            self.created.push((std::time::Instant::now(), item));
         }
     }
     pub fn hidden(&self, id: &str) -> bool {

@@ -100,7 +100,9 @@ impl Backend {
             return Err("GitHub rejected the request.");
         }
         if response.body.trim().is_empty()
-            && (path.ends_with("/rerun") || path.ends_with("/cancel"))
+            && ["/rerun", "/cancel", "/approve", "/pending_deployments"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
         {
             return Ok(serde_json::Value::Null);
         }

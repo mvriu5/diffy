@@ -50,6 +50,8 @@ impl Board {
                             return true;
                         }
                         if b.chat.save().is_ok() && b.notes.flush() {
+                            #[cfg(windows)]
+                            pip::taskbar::clear(window);
                             cx.quit();
                             return false;
                         }

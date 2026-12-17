@@ -13,7 +13,7 @@ path = "src/native/main.rs"
 base64 = "0.22"
 tempfile = "3"
 jiff = "0.2"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 time = { version = "0.3", features = ["parsing"] }
 async-channel = "2"
 gpui = "=0.3.0"
@@ -35,6 +35,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppl
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_Storage_EnhancedStorage", "Win32_Storage_Packaging_Appx", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
 raw-window-handle = "0.6"
 wry = { version = "0.58.2", default-features = false }
 windows-sys = { version = "0.61.2", features = ["Win32_Media_Audio", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects"] }

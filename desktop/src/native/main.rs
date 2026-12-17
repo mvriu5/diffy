@@ -583,6 +583,8 @@ impl Board {
                             b.run_in_background(_window, cx);
                             return false;
                         }
+                        #[cfg(windows)]
+                        pip::taskbar::clear(_window);
                         return true;
                     }
                     b.error = Some("Could not save your notes. Retry before closing.");

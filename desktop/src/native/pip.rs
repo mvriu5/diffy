@@ -4,12 +4,15 @@ use image::{Frame, RgbaImage};
 use settings::Accent;
 use std::{cell::RefCell, time::Duration};
 
+#[cfg(windows)]
+pub(super) mod taskbar;
+
 struct Portrait {
     fur: Arc<RenderImage>,
     face: Arc<RenderImage>,
     #[cfg(windows)]
     handles: [windows_sys::Win32::UI::WindowsAndMessaging::HICON; 2],
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     png: Vec<u8>,
 }
 
@@ -71,7 +74,7 @@ impl Portrait {
                     )
                 }
             }),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             png,
         }
     }
@@ -117,10 +120,11 @@ pub(super) fn set_window_icon(_window: &Window, _accent: Accent) {
         let RawWindowHandle::Win32(raw) = handle.as_raw() else {
             return;
         };
-        for (kind, icon) in [ICON_SMALL, ICON_BIG]
-            .into_iter()
-            .zip(portrait(_accent).handles)
-        {
+        let p = portrait(_accent);
+        if let Err(e) = taskbar::update(raw.hwnd.get(), &p.png) {
+            eprintln!("Taskbar icon: {e}");
+        }
+        for (kind, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(p.handles) {
             if !icon.is_null() {
                 // SAFETY: the UI-thread cache outlives the window and its queued messages.
                 unsafe {

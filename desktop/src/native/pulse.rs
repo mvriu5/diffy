@@ -287,22 +287,36 @@ impl Board {
                 };
                 let dest = dest.clone();
                 let token = token.clone();
-                events = events.child(button(name).id(("away", i * 201 + j)).on_click(
-                    cx.listener(move |b, _, _, cx| {
-                        b.pulse.events.retain(|(_, k, _)| *k != token);
-                        match &dest {
-                            Destination::Chat(id) => b.open_chat(*id, cx),
-                            Destination::Item(url) => b.open_target(url, cx),
-                            Destination::Build(id) => {
-                                b.visit_section(2, cx);
-                                if b.jobs.run != Some(*id) {
-                                    b.toggle_run(*id, cx)
+                events = events.child(
+                    button(name)
+                        .id(("away", i * 201 + j))
+                        .on_middle(cx, {
+                            let dest = dest.clone();
+                            move |b, cx| match &dest {
+                                Destination::Chat(id) => b.open_chat(*id, TabMode::Background, cx),
+                                Destination::Item(url) => {
+                                    b.open_target(url, TabMode::Background, cx)
+                                }
+                                _ => {}
+                            }
+                        })
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            b.pulse.events.retain(|(_, k, _)| *k != token);
+                            match &dest {
+                                Destination::Chat(id) => b.open_chat(*id, TabMode::Foreground, cx),
+                                Destination::Item(url) => {
+                                    b.open_target(url, TabMode::Foreground, cx)
+                                }
+                                Destination::Build(id) => {
+                                    b.visit_section(2, cx);
+                                    if b.jobs.run != Some(*id) {
+                                        b.toggle_run(*id, cx)
+                                    }
                                 }
                             }
-                        }
-                        cx.notify()
-                    }),
-                ));
+                            cx.notify()
+                        })),
+                );
                 if !self.pulse.expanded {
                     break;
                 }

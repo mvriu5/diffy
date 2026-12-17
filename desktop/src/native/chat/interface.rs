@@ -694,7 +694,7 @@ impl Board {
                             "{key}-ref-{}",
                             seen.len()
                         )))
-                        .on_click(cx.listener(move |b, _, _, cx| b.open_target(&target, cx))),
+                        .on_tab_click(cx, move |b, mode, cx| b.open_target(&target, mode, cx)),
                 );
             }
             if seen.len() >= 8 {
@@ -803,9 +803,9 @@ impl Board {
                             .truncate()
                             .id(("open-source", idx))
                             .when(link.starts_with("https://github.com/"), |el| {
-                                el.cursor_pointer().on_click(
-                                    cx.listener(move |b, _, _, cx| b.open_target(&url, cx)),
-                                )
+                                el.cursor_pointer().on_tab_click(cx, move |b, mode, cx| {
+                                    b.open_target(&url, mode, cx)
+                                })
                             }),
                     )
                     .child(
@@ -1319,6 +1319,11 @@ impl Board {
                         )
                         .truncate(),
                     )
+                    .on_middle(cx, {
+                        let path = path.clone();
+                        let id = t.id;
+                        move |b, _| b.background_changes(id, Some(&path))
+                    })
                     .on_click(cx.listener(move |b, _, _, cx| b.open_changes(Some(&path), cx))),
             );
         }
@@ -1382,9 +1387,11 @@ impl Board {
                             .truncate()
                             .id(("attached", idx))
                             .when(source.starts_with("https://github.com/"), |el| {
-                                el.cursor_pointer().hover(|s| s.underline()).on_click(
-                                    cx.listener(move |b, _, _, cx| b.open_target(&link, cx)),
-                                )
+                                el.cursor_pointer()
+                                    .hover(|s| s.underline())
+                                    .on_tab_click(cx, move |b, mode, cx| {
+                                        b.open_target(&link, mode, cx)
+                                    })
                             }),
                     )
                     .when(!t.busy, |el| {
@@ -1760,7 +1767,7 @@ impl Board {
                 el.child(self.changes_button(id, tree, "View changes", cx))
             })
             .child(icon("right", DIM))
-            .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx)))
+            .on_tab_click(cx, move |b, mode, cx| b.open_chat(id, mode, cx))
     }
 
     fn recent_menu(&self, chat: &Thread, cx: &mut Context<Self>) -> Div {
@@ -1777,13 +1784,18 @@ impl Board {
         ] {
             if !url.is_empty() {
                 let url = url.clone();
-                menu = menu.child(context_option(key, key, caption).on_click(cx.listener(
-                    move |b, _, _, cx| {
-                        b.chat.draft.menu = "";
-                        b.open_target(&url, cx);
-                        cx.notify();
-                    },
-                )));
+                menu = menu.child(
+                    context_option(key, key, caption)
+                        .on_middle(cx, {
+                            let url = url.clone();
+                            move |b, cx| b.open_target(&url, TabMode::Background, cx)
+                        })
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            b.chat.draft.menu = "";
+                            b.open_target(&url, TabMode::Foreground, cx);
+                            cx.notify();
+                        })),
+                );
             }
         }
         for (key, glyph, caption) in [

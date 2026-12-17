@@ -166,7 +166,7 @@ fn github_tile(
         body.id(element_id(key))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER)))
-            .on_click(cx.listener(move |b, _, _, cx| b.open_target(&url, cx))),
+            .on_tab_click(cx, move |b, mode, cx| b.open_target(&url, mode, cx)),
     )
 }
 

@@ -10,7 +10,7 @@ use gpui::{
     div, fill, point, prelude::*, px, relative, rgba, size,
 };
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 actions!(
     text_field,
@@ -176,7 +176,7 @@ impl TextField {
         for token in text.split_inclusive(char::is_whitespace) {
             let end = offset + token.trim_end().len();
             if end > shared && end > offset {
-                words.push((offset..end, now + Duration::from_millis(delay)));
+                words.push((offset..end, now + std::time::Duration::from_millis(delay)));
                 delay = (delay + 36).min(180);
             }
             offset += token.len();

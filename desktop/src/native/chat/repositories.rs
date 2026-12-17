@@ -184,9 +184,10 @@ impl Board {
             let id = t.id;
             let open = button("Open chat")
                 .id(gpui::SharedString::from(format!("workspace-{id}")))
+                .on_middle(cx, move |b, cx| b.open_chat(id, TabMode::Background, cx))
                 .on_click(cx.listener(move |b, _, _, cx| {
                     b.panel.clear();
-                    b.open_chat(id, cx);
+                    b.open_chat(id, TabMode::Foreground, cx);
                 }));
             list = list.child(
                 card()

@@ -62,7 +62,7 @@ impl Board {
         first.compare_model = None;
         first.full_access = false;
         self.launch_children(vec![first, second], api, cx);
-        self.open_chat(a, cx);
+        self.open_chat(a, TabMode::Foreground, cx);
     }
 
     fn comparison_title(&self, index: usize, provider: &str, model: &str) -> Div {
@@ -250,7 +250,7 @@ impl Board {
                 ghost()
                     .id(("compare-chat", i))
                     .child("Open")
-                    .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx))),
+                    .on_tab_click(cx, move |b, mode, cx| b.open_chat(id, mode, cx)),
             );
             if s.tree.is_some() && !t.busy && !other.busy {
                 actions = actions.child(
@@ -265,7 +265,7 @@ impl Board {
                                 }
                             }
                             b.save_chat();
-                            b.open_chat(id, cx);
+                            b.open_chat(id, TabMode::Foreground, cx);
                             b.open_changes(None, cx);
                         })),
                 );

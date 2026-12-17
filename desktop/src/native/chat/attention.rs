@@ -50,7 +50,7 @@ impl Board {
                         && !b.conversation().waiting()
                         && b.tabs.chat_id() != Some(id)
                     {
-                        b.open_chat(id, cx);
+                        b.open_chat(id, TabMode::Foreground, cx);
                     }
                     #[cfg(windows)]
                     if hidden {
@@ -118,8 +118,9 @@ impl Board {
                     .hover(|s| s.bg(rgb(HOVER)))
                     .child(label(action, GOLD, 13.))
                     .child(label(t.title.clone(), FG, 13.).max_w(px(210.)).truncate())
+                    .on_middle(cx, move |b, cx| b.open_chat(id, TabMode::Background, cx))
                     .on_click(cx.listener(move |b, _, window, cx| {
-                        b.open_chat(id, cx);
+                        b.open_chat(id, TabMode::Foreground, cx);
                         cx.on_next_frame(window, move |b, _, _| {
                             if b.tabs.chat_id() == Some(id) {
                                 b.scroll_chat_end();

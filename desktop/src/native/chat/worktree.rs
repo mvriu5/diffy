@@ -791,6 +791,11 @@ impl Board {
                                     .bg(rgb(ACTIVE))
                                     .cursor_pointer()
                                     .hover(|el| el.bg(rgb(HOVER)))
+                                    .on_middle(cx, {
+                                        let name = name.clone();
+                                        let thread_id = thread.id;
+                                        move |b, _| b.background_changes(thread_id, Some(&name))
+                                    })
                                     .on_click(cx.listener(move |b, _, _, cx| {
                                         b.open_changes(Some(&name), cx)
                                     }))
@@ -880,9 +885,24 @@ impl Board {
     fn manage_changes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         primary(self.accent, button("Review & manage changes").w_full())
             .id("manage-changes")
+            .on_middle(cx, {
+                let id = self.conversation().id;
+                move |b, _| b.background_changes(id, None)
+            })
             .on_click(cx.listener(|b, _, _, cx| {
                 b.open_changes(None, cx);
             }))
+    }
+    pub(super) fn background_changes(&mut self, id: u64, file: Option<&str>) {
+        let Some(t) = self.chat.get(id) else { return };
+        if let Some(tree) = &t.tree {
+            self.background_change_page(t.id, tree.project.name.clone(), file);
+        }
+    }
+    pub(super) fn background_change_page(&mut self, id: u64, name: String, file: Option<&str>) {
+        if let Some(page) = self.tabs.background_changes(id, name) {
+            self.populate_change_page(page, id, file);
+        }
     }
     pub(super) fn open_changes(&mut self, file: Option<&str>, cx: &mut Context<Self>) {
         let t = self.chat_mut();

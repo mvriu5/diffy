@@ -34,7 +34,7 @@ impl Canvas {
         for row in y.max(0)..bottom {
             let start = ((row * width + x0) * 4) as usize;
             let end = ((row * width + x1) * 4) as usize;
-            for pixel in bytes[start..end].chunks_exact_mut(4) {
+            for pixel in bytes[start..end].as_chunks_mut::<4>().0 {
                 pixel.copy_from_slice(&[r, g, b, 255])
             }
         }
@@ -287,8 +287,10 @@ pub(super) struct State {
     cast: Cast,
     latest: HashMap<String, String>,
     feed: std::collections::VecDeque<String>,
-    frame: Option<(u64, i32, i32, Arc<gpui::RenderImage>, Vec<Seat>)>,
+    frame: Option<CachedFrame>,
 }
+
+type CachedFrame = (u64, i32, i32, Arc<gpui::RenderImage>, Vec<Seat>);
 
 fn grouped(mut agents: Vec<Agent>) -> Vec<Agent> {
     agents.sort_by_key(|a| (a.repo.clone(), a.chat));
@@ -401,7 +403,7 @@ impl Board {
             .is_some_and(|f| (f.0, f.1, f.2) == (key, w, h))
         {
             let Scene { mut canvas, seats } = scene(&agents, w, h, tick, night, ci, &state.cast);
-            for p in canvas.0.as_mut().chunks_exact_mut(4) {
+            for p in canvas.0.as_mut().as_chunks_mut::<4>().0 {
                 p.swap(0, 2)
             }
             let image = Arc::new(gpui::RenderImage::new([image::Frame::new(canvas.0)]));
@@ -504,14 +506,16 @@ impl Board {
                     .rounded(px(10.))
                     .hover(|s| s.bg(tinted(color, 0x12)))
                     .when(!demo, |el| {
-                        el.cursor_pointer().on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
-                                if e.click_count == 2 {
-                                    b.open_chat(id, cx);
-                                }
-                            }),
-                        )
+                        el.cursor_pointer()
+                            .on_middle(cx, move |b, cx| b.open_chat(id, TabMode::Background, cx))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
+                                    if e.click_count == 2 {
+                                        b.open_chat(id, TabMode::Foreground, cx);
+                                    }
+                                }),
+                            )
                     })
                     .side_tip(format!("factory-{}-{j}", a.id), self, cx, || {
                         let parent = seats

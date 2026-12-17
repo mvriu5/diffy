@@ -227,7 +227,7 @@ impl Board {
                             el.child(label(pushed, DIM, 12.).w(px(112.)).flex_none().text_right())
                         })
                         .child(icon("right", DIM))
-                        .on_click(cx.listener(move |b, _, _, cx| b.open_repo(&name, cx))),
+                        .on_tab_click(cx, move |b, mode, cx| b.open_repo(&name, mode, cx)),
                 );
             }
         }

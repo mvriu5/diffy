@@ -160,6 +160,10 @@ impl Board {
         let name = tree.project.name.clone();
         button(caption)
             .id("review-work")
+            .on_middle(cx, {
+                let name = name.clone();
+                move |b, _| b.background_change_page(id, name.clone(), None)
+            })
             .on_click(cx.listener(move |b, _, _, cx| {
                 cx.stop_propagation();
                 b.tabs.changes(id, name.clone());
@@ -194,7 +198,7 @@ impl Board {
             let info = col()
                 .id("agent-title")
                 .cursor_pointer()
-                .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx)))
+                .on_tab_click(cx, move |b, mode, cx| b.open_chat(id, mode, cx))
                 .flex_1()
                 .min_w(px(110.))
                 .child(label(t.title.clone(), FG, 13.).truncate())
@@ -215,7 +219,7 @@ impl Board {
                     ghost()
                         .child("Chat")
                         .id("open-agent")
-                        .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx))),
+                        .on_tab_click(cx, move |b, mode, cx| b.open_chat(id, mode, cx)),
                 );
             if let Some(tree) = &t.tree {
                 let caption = if !t.diff.is_empty() {
@@ -236,7 +240,7 @@ impl Board {
                 line = line.child(
                     button("Open PR")
                         .id("open-agent-pr")
-                        .on_click(cx.listener(move |b, _, _, cx| b.open_target(&url, cx))),
+                        .on_tab_click(cx, move |b, mode, cx| b.open_target(&url, mode, cx)),
                 );
             }
             rows = rows.child(line);

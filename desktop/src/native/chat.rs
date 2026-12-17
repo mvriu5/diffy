@@ -711,10 +711,15 @@ impl Board {
         cx.notify();
     }
 
-    pub(super) fn open_chat(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn open_chat(&mut self, id: u64, mode: TabMode, cx: &mut Context<Self>) {
         if let Some(t) = self.chat.get(id) {
-            self.tabs.chat(id, t.title.clone());
-            self.autofocus = Some(Field::Prompt);
+            match mode {
+                TabMode::Foreground => {
+                    self.tabs.chat(id, t.title.clone());
+                    self.autofocus = Some(Field::Prompt);
+                }
+                TabMode::Background => self.tabs.background_chat(id, t.title.clone()),
+            }
         }
         cx.notify()
     }

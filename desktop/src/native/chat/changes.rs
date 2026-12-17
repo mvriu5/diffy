@@ -134,93 +134,94 @@ impl Board {
             return col().child(label("Worktree unavailable.", MUTED, 14.));
         };
         let id = t.id;
-        let mut page =
-            col()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .when(!tree.direct(), |el| {
-                            el.child(
-                                ghost()
-                                    .id("return-chat")
-                                    .child(icon("left", MUTED))
-                                    .child("Chat")
-                                    .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx))),
-                            )
-                        })
-                        .when(!t.target_pr.is_empty() || !t.pr.is_empty(), |el| {
-                            let url = if t.target_pr.is_empty() {
-                                t.pr.clone()
-                            } else {
-                                t.target_pr.clone()
-                            };
-                            el.child(
-                                ghost().id("existing-pull").child("View PR").on_click(
-                                    cx.listener(move |b, _, _, cx| b.open_target(&url, cx)),
-                                ),
-                            )
-                        })
-                        .child(
-                            self.repo_link(&tree.project.name, MUTED, 13., cx)
-                                .min_w_0()
-                                .truncate(),
-                        )
-                        .when(!t.origin_issue.is_empty(), |el| {
-                            let url = t.origin_issue.clone();
-                            el.child(
-                                ghost().id("origin-issue").child("Issue").on_click(
-                                    cx.listener(move |b, _, _, cx| b.open_target(&url, cx)),
-                                ),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .child(
+        let mut page = col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                row()
+                    .gap(px(8.))
+                    .when(!tree.direct(), |el| {
+                        el.child(
                             ghost()
-                                .size(px(28.))
-                                .px_0()
-                                .id("refresh-worktree")
-                                .child(icon("refresh", MUTED))
-                                .side_tip("refresh-worktree", self, cx, || {
-                                    tooltip_label("Refresh changes", FG)
-                                })
-                                .on_click(cx.listener(|b, _, _, cx| {
-                                    b.chat.watch = None;
-                                    cx.notify()
-                                })),
-                        ),
-                )
-                .child(
+                                .id("return-chat")
+                                .child(icon("left", MUTED))
+                                .child("Chat")
+                                .on_tab_click(cx, move |b, mode, cx| b.open_chat(id, mode, cx)),
+                        )
+                    })
+                    .when(!t.target_pr.is_empty() || !t.pr.is_empty(), |el| {
+                        let url = if t.target_pr.is_empty() {
+                            t.pr.clone()
+                        } else {
+                            t.target_pr.clone()
+                        };
+                        el.child(
+                            ghost()
+                                .id("existing-pull")
+                                .child("View PR")
+                                .on_tab_click(cx, move |b, mode, cx| b.open_target(&url, mode, cx)),
+                        )
+                    })
+                    .child(
+                        self.repo_link(&tree.project.name, MUTED, 13., cx)
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .when(!t.origin_issue.is_empty(), |el| {
+                        let url = t.origin_issue.clone();
+                        el.child(
+                            ghost()
+                                .id("origin-issue")
+                                .child("Issue")
+                                .on_tab_click(cx, move |b, mode, cx| b.open_target(&url, mode, cx)),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        ghost()
+                            .size(px(28.))
+                            .px_0()
+                            .id("refresh-worktree")
+                            .child(icon("refresh", MUTED))
+                            .side_tip("refresh-worktree", self, cx, || {
+                                tooltip_label("Refresh changes", FG)
+                            })
+                            .on_click(cx.listener(|b, _, _, cx| {
+                                b.chat.watch = None;
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .flex_none()
+                    .child(label("Commit to", MUTED, 13.))
+                    .child(
+                        label(tree.branch.clone(), FG, HEADING)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(px(28.))
+                            .whitespace_normal(),
+                    ),
+            )
+            .when(!tree.direct(), |page| {
+                let (caption, branch) = if let Some(target) = &tree.merge {
+                    ("Push to", &target.branch)
+                } else if t.pr.is_empty() {
+                    ("PR target", &tree.base)
+                } else {
+                    ("PR created against", &tree.base)
+                };
+                page.child(
                     row()
-                        .flex_wrap()
                         .gap(px(8.))
                         .flex_none()
-                        .child(label("Commit to", MUTED, 13.))
-                        .child(
-                            label(tree.branch.clone(), FG, HEADING)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_height(px(28.))
-                                .whitespace_normal(),
-                        ),
+                        .child(label(caption, MUTED, 13.))
+                        .child(label(branch.clone(), FG, 13.).min_w_0().whitespace_normal()),
                 )
-                .when(!tree.direct(), |page| {
-                    let (caption, branch) = if let Some(target) = &tree.merge {
-                        ("Push to", &target.branch)
-                    } else if t.pr.is_empty() {
-                        ("PR target", &tree.base)
-                    } else {
-                        ("PR created against", &tree.base)
-                    };
-                    page.child(
-                        row()
-                            .gap(px(8.))
-                            .flex_none()
-                            .child(label(caption, MUTED, 13.))
-                            .child(label(branch.clone(), FG, 13.).min_w_0().whitespace_normal()),
-                    )
-                });
+            });
         if !self.chat.store.projects.contains(&tree.project) {
             return page.child(label("Reconnect this repository in Settings.", MUTED, 13.));
         }

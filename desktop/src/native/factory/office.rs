@@ -313,7 +313,7 @@ pub(super) fn desk(c: &mut Canvas, x: i32, y: i32, kind: usize, tick: u64, activ
             );
         }
     }
-    if kind % 2 == 0 {
+    if kind.is_multiple_of(2) {
         mug(c, x + 31, y - 4, tick);
     } else {
         for (i, color) in [0x545e95, 0xb85d72, light].into_iter().enumerate() {

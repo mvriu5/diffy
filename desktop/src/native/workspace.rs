@@ -455,7 +455,7 @@ impl Board {
                     .id("review-link")
                     .cursor_pointer()
                     .hover(|s| s.underline())
-                    .on_click(cx.listener(move |b, _, _, cx| b.open_item(&target, cx)))
+                    .on_tab_click(cx, move |b, mode, cx| b.open_item(&target, mode, cx))
                     .mt(px(3.))
                     .line_height(px(27.))
                     .font_weight(FontWeight::SEMIBOLD)

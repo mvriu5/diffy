@@ -4,6 +4,40 @@ mod files;
 mod split;
 use split::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabMode {
+    Foreground,
+    Background,
+}
+
+pub(super) trait TabLink: StatefulInteractiveElement + Sized {
+    fn on_middle(
+        self,
+        cx: &Context<Board>,
+        open: impl Fn(&mut Board, &mut Context<Board>) + 'static,
+    ) -> Self {
+        self.on_aux_click(cx.listener(move |b, event: &gpui::ClickEvent, _, cx| {
+            if matches!(event, gpui::ClickEvent::Mouse(click) if click.down.button == gpui::MouseButton::Middle) {
+                cx.stop_propagation();
+                open(b, cx);
+                cx.notify();
+            }
+        }))
+    }
+
+    fn on_tab_click(
+        self,
+        cx: &Context<Board>,
+        open: impl Fn(&mut Board, TabMode, &mut Context<Board>) + 'static,
+    ) -> Self {
+        let open = std::rc::Rc::new(open);
+        let background = open.clone();
+        self.on_middle(cx, move |b, cx| background(b, TabMode::Background, cx))
+            .on_click(cx.listener(move |b, _, _, cx| open(b, TabMode::Foreground, cx)))
+    }
+}
+impl<T: StatefulInteractiveElement> TabLink for T {}
+
 const PURPLE: u32 = 0xb493fa;
 
 fn pending_merge(item: &V) -> bool {
@@ -467,8 +501,18 @@ impl Tabs {
         self.dirty = true;
     }
     pub fn background_chat(&mut self, id: u64, title: String) {
-        self.add_page(Target::chat(id), None, false, title);
-        self.dirty = true;
+        self.background_local(Target::chat(id), title, false);
+    }
+    pub fn background_note(&mut self, id: i64, title: String) {
+        self.background_local(Target::note(id), title, false);
+    }
+    pub fn background_changes(&mut self, id: u64, title: String) -> Option<usize> {
+        self.background_local(Target::changes(id), title, true)
+    }
+    fn background_local(&mut self, target: Target, title: String, review: bool) -> Option<usize> {
+        let id = self.open(target, None, review, TabMode::Background)?;
+        self.by_id(id)?.saved_title = title;
+        Some(id)
     }
     pub fn rename_chat(&mut self, id: u64, title: String) {
         if let Some(page) = self
@@ -583,17 +627,30 @@ impl Tabs {
             .map(|(_, _, v)| v.clone())
     }
     fn push(&mut self, target: Target, value: Option<Arc<V>>, review: bool) -> Option<usize> {
+        self.open(target, value, review, TabMode::Foreground)
+    }
+    fn open(
+        &mut self,
+        target: Target,
+        value: Option<Arc<V>>,
+        review: bool,
+        mode: TabMode,
+    ) -> Option<usize> {
         if let Some(page) = self.pages.iter().find(|p| {
             p.review.is_some() == review
                 && p.target.path.eq_ignore_ascii_case(&target.path)
                 && p.target.number == target.number
         }) {
-            let id = page.id;
-            self.visit(Some(id));
+            if mode == TabMode::Foreground {
+                self.visit(Some(page.id));
+            }
             return None;
         }
         self.add_page(target, value, review, String::new());
-        self.visit(Some(self.next));
+        self.dirty = true;
+        if mode == TabMode::Foreground {
+            self.visit(Some(self.next));
+        }
         Some(self.next)
     }
     fn add_page(
@@ -820,7 +877,7 @@ impl Board {
             }
         }
     }
-    pub(super) fn open_repo(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_repo(&mut self, path: &str, mode: TabMode, cx: &mut Context<Self>) {
         self.open_page(
             Target {
                 path: path.to_owned(),
@@ -828,6 +885,7 @@ impl Board {
                 pull: false,
             },
             None,
+            mode,
             cx,
         );
     }
@@ -845,29 +903,43 @@ impl Board {
             .when(path.contains('/'), |el| {
                 el.cursor_pointer()
                     .hover(|s| s.underline())
-                    .on_click(cx.listener(move |b, _, _, cx| {
+                    .on_tab_click(cx, move |b, mode, cx| {
                         cx.stop_propagation();
-                        b.open_repo(&path, cx);
-                    }))
+                        b.open_repo(&path, mode, cx)
+                    })
             })
     }
-    pub(super) fn open_review(&mut self, item: V, cx: &mut Context<Self>) {
+    pub(super) fn open_review(&mut self, item: V, mode: TabMode, cx: &mut Context<Self>) {
+        self.open_review_at(item, mode, None, cx)
+    }
+    pub(super) fn open_review_at(
+        &mut self,
+        item: V,
+        mode: TabMode,
+        file: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(api) = self.api.clone() else {
             return;
         };
-        self.panel.clear();
-        self.center_until = None;
-        self.error = None;
+        if mode == TabMode::Foreground {
+            self.panel.clear();
+            self.center_until = None;
+            self.error = None;
+        }
         let target = Target {
             path: repo(&item).into(),
             number: Some(number(&item)),
             pull: true,
         };
         let item = Arc::new(item);
-        let Some(id) = self.tabs.push(target, Some(item.clone()), true) else {
+        let Some(id) = self.tabs.open(target, Some(item.clone()), true, mode) else {
             cx.notify();
             return;
         };
+        if let Some(state) = self.tabs.review_by_id(id) {
+            state.jump = file;
+        }
         self.load_review(id, item, api, cx);
     }
     pub(super) fn retry_review(&mut self, cx: &mut Context<Self>) {
@@ -930,7 +1002,7 @@ impl Board {
         .detach();
         cx.notify()
     }
-    pub(super) fn open_item(&mut self, item: &V, cx: &mut Context<Self>) {
+    pub(super) fn open_item(&mut self, item: &V, mode: TabMode, cx: &mut Context<Self>) {
         self.open_page(
             Target {
                 path: repo(item).into(),
@@ -938,20 +1010,29 @@ impl Board {
                 pull: pr(item),
             },
             Some(Arc::new(item.clone())),
+            mode,
             cx,
         );
     }
-    pub(super) fn open_target(&mut self, url: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_target(&mut self, url: &str, mode: TabMode, cx: &mut Context<Self>) {
         if let Some(target) = Target::parse(url) {
-            self.open_page(target, None, cx)
-        } else {
+            self.open_page(target, None, mode, cx)
+        } else if mode == TabMode::Foreground {
             cx.open_url(url)
         }
     }
-    fn open_page(&mut self, target: Target, value: Option<Arc<V>>, cx: &mut Context<Self>) {
-        self.center_until = None;
-        self.hover_task = None;
-        self.panel.clear();
+    fn open_page(
+        &mut self,
+        target: Target,
+        value: Option<Arc<V>>,
+        mode: TabMode,
+        cx: &mut Context<Self>,
+    ) {
+        if mode == TabMode::Foreground {
+            self.center_until = None;
+            self.hover_task = None;
+            self.panel.clear();
+        }
         let value = match (value, self.tabs.cached(&target)) {
             (Some(current), Some(cached))
                 if current["id"] == cached["id"]
@@ -968,15 +1049,21 @@ impl Board {
             }
             (current, cached) => current.or(cached),
         };
-        if self.tabs.push(target, value.clone(), false).is_none() {
-            self.reload_page(cx);
+        let Some(id) = self.tabs.open(target, value.clone(), false, mode) else {
+            if mode == TabMode::Foreground {
+                self.reload_page(cx);
+            }
             cx.notify();
             return;
-        }
+        };
         if let Some(v) = value.filter(|v| v["id"].is_string()) {
-            self.load_detail(&v, cx);
+            if mode == TabMode::Foreground {
+                self.load_detail(&v, cx);
+            } else {
+                self.refresh_detail(&v, cx);
+            }
         }
-        self.reload_page(cx);
+        self.reload_tab(id, cx);
     }
     pub(super) fn reload_page(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.tabs.active {
@@ -1822,7 +1909,9 @@ impl Board {
                     .max_w(px(if self.compact { 105. } else { 220. }))
                     .truncate(),
             )
-            .on_click(cx.listener(move |b, _, _, cx| b.open_page(target.clone(), None, cx)))
+            .on_tab_click(cx, move |b, mode, cx| {
+                b.open_page(target.clone(), None, mode, cx)
+            })
     }
     fn repository_page(&self, v: &V, page: &Page, cx: &mut Context<Self>) -> Div {
         let mut meta = row()
@@ -1904,6 +1993,43 @@ fn badge(name: &str, tint: u32) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_links_preserve_navigation_and_reuse_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tabs.json");
+        let mut tabs = Tabs::load(path.clone());
+        let target = Target::parse("https://github.com/org/project/pull/42").unwrap();
+        let id = tabs
+            .open(target.clone(), None, false, TabMode::Background)
+            .unwrap();
+        assert_eq!(tabs.active, None);
+        assert!(tabs.back.is_empty());
+        tabs.visit(Some(id));
+        tabs.chat(1, "Chat".into());
+        tabs.navigate(false);
+        tabs.current_mut().unwrap().expanded = [true, false];
+        tabs.save(0).unwrap();
+        let history = (tabs.back.clone(), tabs.forward.clone());
+        tabs.background_note(2, "Notes".into());
+        tabs.background_chat(1, "Chat".into());
+        assert!(
+            tabs.open(target.clone(), None, false, TabMode::Background)
+                .is_none()
+        );
+        let review = tabs.open(target, None, true, TabMode::Background).unwrap();
+        assert_ne!(review, id);
+        assert_eq!(tabs.active, Some(id));
+        assert_eq!(tabs.current().unwrap().expanded, [true, false]);
+        assert_eq!((&tabs.back, &tabs.forward), (&history.0, &history.1));
+        assert!(tabs.dirty);
+        tabs.save(0).unwrap();
+        let restored = Tabs::load(path);
+        assert_eq!(restored.pages.len(), 4);
+        assert_eq!(restored.active, Some(id));
+        tabs.navigate(true);
+        assert_eq!(tabs.chat_id(), Some(1));
+    }
 
     #[test]
     fn child_tabs_preserve_parent_focus_and_history() {

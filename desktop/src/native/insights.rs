@@ -625,11 +625,25 @@ impl Board {
                             label(format!("{}  ·  {}", i + 1, path), self.accent.light, 13.)
                                 .truncate()
                                 .id(gpui::SharedString::from(format!("focus-{id}-{i}")))
+                                .when(!workspace, |el| {
+                                    let pull = pull.clone();
+                                    let target = target.clone();
+                                    el.on_middle(cx, move |b, cx| {
+                                        if let Request::Summary(item) = pull.as_ref() {
+                                            b.open_review_at(
+                                                item.clone(),
+                                                TabMode::Background,
+                                                Some(target.clone()),
+                                                cx,
+                                            )
+                                        }
+                                    })
+                                })
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |b, _, _, cx| {
                                     b.panel.clear();
                                     if !workspace && let Request::Summary(item) = pull.as_ref() {
-                                        b.open_review(item.clone(), cx);
+                                        b.open_review(item.clone(), TabMode::Foreground, cx);
                                     }
                                     let state = b.tabs.review_mut();
                                     if !state.note.trim().is_empty() {

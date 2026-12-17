@@ -242,7 +242,7 @@ impl Board {
                 12.,
             ))
             .child(icon("right", DIM))
-            .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx)))
+            .on_tab_click(cx, move |b, mode, cx| b.open_chat(id, mode, cx))
     }
 }
 

@@ -366,6 +366,10 @@ impl Board {
                     cx.notify()
                 }),
             )
+            .on_middle(cx, {
+                let name = name.clone();
+                move |b, _cx| b.tabs.background_note(id, name.clone())
+            })
             .on_click(cx.listener(move |b, _, _, cx| {
                 b.tabs.open_note(id, name.clone());
                 cx.notify()

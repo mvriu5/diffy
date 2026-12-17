@@ -173,9 +173,13 @@ impl Board {
                 select_option("begin", false)
                     .child(icon("pr", MUTED))
                     .child("Start review")
+                    .on_middle(cx, {
+                        let target = target.clone();
+                        move |b, _cx| b.open_review(target.clone(), TabMode::Background, _cx)
+                    })
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.item_menu = None;
-                        b.open_review(target.clone(), cx)
+                        b.open_review(target.clone(), TabMode::Foreground, cx)
                     })),
             );
         }

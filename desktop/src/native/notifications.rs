@@ -575,9 +575,13 @@ impl Board {
                         .child(label(text(subject, "title").to_owned(), FG, 13.).truncate())
                         .child(info),
                 )
+                .on_middle(cx, {
+                    let target = target.clone();
+                    move |b, _cx| b.open_target(&target, TabMode::Background, _cx)
+                })
                 .on_click(cx.listener(move |b, _, _, cx| {
                     b.close_notifications(cx);
-                    b.open_target(&target, cx);
+                    b.open_target(&target, TabMode::Foreground, cx);
                     b.mark_notification(Some(thread.clone()), cx)
                 }));
             list = list.child(

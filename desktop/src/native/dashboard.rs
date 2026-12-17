@@ -230,16 +230,15 @@ impl Board {
             meta: !header,
         };
         let path = path.to_owned();
-        row().min_w_0().child(
-            row()
-                .id("home-repo")
-                .min_w_0()
-                .child(link)
-                .on_click(cx.listener(move |b, _, _, cx| {
+        row()
+            .min_w_0()
+            .child(row().id("home-repo").min_w_0().child(link).on_tab_click(
+                cx,
+                move |b, mode, cx| {
                     cx.stop_propagation();
-                    b.open_repo(&path, cx);
-                })),
-        )
+                    b.open_repo(&path, mode, cx)
+                },
+            ))
     }
 
     // A missing entry uses the row itself. None hides the PR chip when its issue is visible.
@@ -303,22 +302,31 @@ impl Board {
             ("copy-title", "copy", "Copy title"),
         ] {
             let item = item.clone();
-            menu = menu.child(context_option(action, glyph, caption).on_click(cx.listener(
-                move |b, _, _, cx| {
-                    cx.stop_propagation();
-                    b.row_menu = None;
-                    match action {
-                        "open-item" => b.open_item(&item, cx),
-                        "open-repo" => b.open_repo(repo(&item), cx),
-                        "github" => cx.open_url(text(&item, "url")),
-                        _ => cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                            text(&item, if action == "copy-url" { "url" } else { "title" })
-                                .to_owned(),
-                        )),
-                    }
-                    cx.notify();
-                },
-            )));
+            menu = menu.child(
+                context_option(action, glyph, caption)
+                    .on_middle(cx, {
+                        let item = item.clone();
+                        move |b, cx| match action {
+                            "open-item" => b.open_item(&item, TabMode::Background, cx),
+                            "open-repo" => b.open_repo(repo(&item), TabMode::Background, cx),
+                            _ => {}
+                        }
+                    })
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        cx.stop_propagation();
+                        b.row_menu = None;
+                        match action {
+                            "open-item" => b.open_item(&item, TabMode::Foreground, cx),
+                            "open-repo" => b.open_repo(repo(&item), TabMode::Foreground, cx),
+                            "github" => cx.open_url(text(&item, "url")),
+                            _ => cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                text(&item, if action == "copy-url" { "url" } else { "title" })
+                                    .to_owned(),
+                            )),
+                        }
+                        cx.notify();
+                    })),
+            );
         }
         Some(context_popup(*position, menu))
     }
@@ -474,10 +482,10 @@ impl Board {
                         arrow: !self.compact,
                         meta: false,
                     })
-                    .on_click(cx.listener(move |b, _, _, cx| {
+                    .on_tab_click(cx, move |b, mode, cx| {
                         cx.stop_propagation();
-                        b.open_item(&target, cx)
-                    })),
+                        b.open_item(&target, mode, cx)
+                    }),
             );
         line = line.child(div().flex_1());
         let badges = self.reviewer_badges(item, &row_id, Some(format!("row-{row_id}")), cx);

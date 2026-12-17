@@ -37,6 +37,7 @@ mod pushes;
 use pulse::Press;
 mod settings;
 mod tabs;
+use tabs::{TabLink, TabMode};
 mod textfield;
 mod tips;
 use tips::SideTip;
@@ -937,7 +938,7 @@ impl Board {
                 let Some(i) = at else { return false };
                 let item = rows[i].1.clone();
                 drop(guard);
-                self.open_item(&item, cx)
+                self.open_item(&item, TabMode::Foreground, cx)
             }
             _ => return false,
         }
@@ -1674,7 +1675,10 @@ impl Board {
             )
             .capture_any_mouse_down(cx.listener(|b, e: &gpui::MouseDownEvent, _, cx| {
                 b.life.input();
-                if e.button == gpui::MouseButton::Right {
+                if matches!(
+                    e.button,
+                    gpui::MouseButton::Right | gpui::MouseButton::Middle
+                ) {
                     return;
                 }
                 if b.text_sel.take().is_some() {
@@ -1781,12 +1785,16 @@ impl Board {
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
-                        .capture_any_mouse_down(cx.listener(move |b, _, _, cx| {
-                            if b.tabs.current().is_some_and(|p| p.id != id) {
-                                b.tabs.visit(Some(id));
-                                cx.notify()
-                            }
-                        }))
+                        .capture_any_mouse_down(cx.listener(
+                            move |b, event: &gpui::MouseDownEvent, _, cx| {
+                                if event.button != gpui::MouseButton::Middle
+                                    && b.tabs.current().is_some_and(|p| p.id != id)
+                                {
+                                    b.tabs.visit(Some(id));
+                                    cx.notify()
+                                }
+                            },
+                        ))
                         .child(pane),
                 );
             }

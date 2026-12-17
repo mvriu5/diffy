@@ -234,9 +234,9 @@ impl Board {
         self.panel.clear();
         self.palette = State::default();
         match action {
-            Action::Open(url) => self.open_target(&url, cx),
+            Action::Open(url) => self.open_target(&url, TabMode::Foreground, cx),
             Action::Note(id) => self.tabs.open_note(id, title),
-            Action::Chat(id) => self.open_chat(id, cx),
+            Action::Chat(id) => self.open_chat(id, TabMode::Foreground, cx),
             Action::Issue => self.action("plus", cx),
             Action::NewNote => self.create_note(cx),
             Action::Section(i) => self.visit_section(i, cx),
@@ -250,7 +250,7 @@ impl Board {
             }
             Action::Review => {
                 if let Some(item) = self.next_review().cloned() {
-                    self.open_review(item, cx)
+                    self.open_review(item, TabMode::Foreground, cx)
                 }
             }
         }
@@ -302,6 +302,22 @@ impl Board {
             list = list.child(
                 row()
                     .id(("palette-result", i))
+                    .on_middle(cx, move |b, cx| {
+                        let Some(entry) = b.palette.entries.get(id) else {
+                            return;
+                        };
+                        match entry.action.clone() {
+                            Action::Open(url) => b.open_target(&url, TabMode::Background, cx),
+                            Action::Note(id) => b.tabs.background_note(id, entry.title.clone()),
+                            Action::Chat(id) => b.open_chat(id, TabMode::Background, cx),
+                            Action::Review => {
+                                if let Some(item) = b.next_review().cloned() {
+                                    b.open_review(item, TabMode::Background, cx)
+                                }
+                            }
+                            _ => {}
+                        }
+                    })
                     .h(px(36.))
                     .px(px(10.))
                     .rounded(px(6.))

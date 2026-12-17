@@ -190,7 +190,7 @@ impl Board {
                 .child(
                     button("Open review")
                         .id("open-agent-review")
-                        .on_click(cx.listener(move |b, _, _, cx| b.open_review(item.clone(), cx))),
+                        .on_tab_click(cx, move |b, mode, cx| b.open_review(item.clone(), mode, cx)),
                 ),
         );
         if d.incomplete && !d.submitted {

@@ -301,7 +301,7 @@ impl Board {
             if id == 0 {
                 self.visit_section(4, cx)
             } else {
-                self.open_chat(id, cx)
+                self.open_chat(id, TabMode::Foreground, cx)
             }
         }
         let t = self.chat_mut();

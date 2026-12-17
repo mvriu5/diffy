@@ -693,7 +693,7 @@ impl Board {
                         .cursor_pointer()
                         .id(("note-ref", i))
                         .hover(|s| s.bg(rgb(ACTIVE)))
-                        .on_click(cx.listener(move |b, _, _, cx| b.open_target(&link.url, cx))),
+                        .on_tab_click(cx, move |b, mode, cx| b.open_target(&link.url, mode, cx)),
                 );
             }
             page = page.child(badges);

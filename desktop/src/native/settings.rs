@@ -1,4 +1,43 @@
 use super::*;
+use gpui::{Animation, AnimationExt};
+use std::time::Duration;
+
+pub(super) fn group() -> Div {
+    col()
+        .flex_none()
+        .gap(px(10.))
+        .p(px(15.))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(rgb(LINE))
+        .bg(rgb(SURFACE))
+}
+
+fn caption(title: &'static str) -> Div {
+    label(title, FG, 14.).font_weight(FontWeight::SEMIBOLD)
+}
+
+fn hint(text: impl Into<gpui::SharedString>) -> Div {
+    label(text, MUTED, 12.)
+        .line_height(px(18.))
+        .whitespace_normal()
+}
+
+fn reveal(view: Div, key: (&'static str, usize), reduce: bool) -> gpui::AnyElement {
+    if reduce {
+        return view.into_any_element();
+    }
+    view.with_animation(
+        key,
+        Animation::new(Duration::from_millis(220)).with_easing(|t| 1. - (1. - t).powi(3)),
+        |el, t| {
+            el.relative()
+                .top(px(7. * (1. - t)))
+                .opacity(0.35 + 0.65 * t)
+        },
+    )
+    .into_any_element()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Accent {
@@ -198,11 +237,15 @@ impl UsageTooltip {
                     .font_weight(FontWeight::SEMIBOLD),
                 ),
             )
-            .child(usage_bars(self.windows, self.loading, self.accent))
+            .child(usage_bars(self.windows, self.loading, self.accent, false))
     }
 }
-fn usage_bars(windows: ai::usage::Usage, loading: bool, accent: u32) -> Div {
-    let mut list = col().gap(px(10.));
+fn usage_bars(windows: ai::usage::Usage, loading: bool, accent: u32, horizontal: bool) -> Div {
+    let mut list = if horizontal {
+        div().flex().gap(px(20.))
+    } else {
+        col().gap(px(10.))
+    };
     if windows.iter().all(Option::is_none) {
         return list.child(
             label(
@@ -221,6 +264,7 @@ fn usage_bars(windows: ai::usage::Usage, loading: bool, accent: u32) -> Div {
         let line = row().justify_between().child(label(name, FG, 13.));
         if let Some(w) = w {
             let mut section = col()
+                .when(horizontal, |el| el.flex_1().min_w_0())
                 .gap(px(4.))
                 .child(line.child(label(
                     format!("{} used", percent(w.used)),
@@ -302,19 +346,66 @@ fn usage_thresholds() {
 }
 impl Board {
     fn color_picker(&self, cx: &mut Context<Self>) -> Div {
-        let mut themes = row().gap(px(8.));
+        let mut themes = row().gap(px(10.));
         for (title, theme) in [
             ("System", Theme::System),
             ("Dark", Theme::Dark),
             ("White", Theme::White),
         ] {
-            themes = themes.child(self.preference_button(
-                format!("theme-{title}"),
-                title,
-                self.preferences.theme == theme,
-                move |prefs| prefs.theme = theme,
-                cx,
-            ));
+            let selected = self.preferences.theme == theme;
+            let mut preview = row().h(px(58.)).overflow_hidden().rounded(px(5.));
+            for light in [false, true] {
+                if theme != Theme::System && light != (theme == Theme::White) {
+                    continue;
+                }
+                let (base, rail, ink) = if light {
+                    (0xfafafa, 0xe6e6e6, 0xbababa)
+                } else {
+                    (0x131313, 0x262626, 0x555555)
+                };
+                let mut lines = col().flex_1().gap(px(6.)).p(px(10.)).bg(gpui::rgb(base));
+                for (n, width) in [0.65, 0.92, 0.76, 0.48].into_iter().enumerate() {
+                    lines =
+                        lines.child(div().rounded_full().h(px(4.)).w(gpui::relative(width)).bg(
+                            if n == 0 {
+                                rgb(self.accent.base)
+                            } else {
+                                gpui::rgb(ink)
+                            },
+                        ));
+                }
+                preview = preview.child(
+                    row()
+                        .flex_1()
+                        .h_full()
+                        .child(div().h_full().w(px(14.)).bg(gpui::rgb(rail)))
+                        .child(lines.h_full()),
+                );
+            }
+            themes = themes.child(
+                col()
+                    .id(title)
+                    .flex_1()
+                    .gap(px(7.))
+                    .p(px(6.))
+                    .border_1()
+                    .rounded(px(CARD_RADIUS))
+                    .cursor_pointer()
+                    .border_color(rgb(if selected { self.accent.base } else { LINE }))
+                    .bg(rgb(if selected { self.accent.dark } else { SURFACE }))
+                    .hover(|el| el.border_color(rgb(MUTED)))
+                    .child(preview)
+                    .child(
+                        row()
+                            .px(px(4.))
+                            .justify_between()
+                            .child(label(title, FG, 13.))
+                            .child(radio(self.accent, selected)),
+                    )
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        b.apply_preference(|prefs| prefs.theme = theme, cx)
+                    })),
+            );
         }
         let mut choices = row().flex_wrap().justify_between();
         for (i, color) in COLORS.into_iter().enumerate() {
@@ -349,30 +440,8 @@ impl Board {
                     })),
             );
         }
-        col()
-            .flex_none()
-            .gap(px(GROUP_GAP))
-            .p(px(24.))
-            .child(label("Theme",FG,14.).font_weight(FontWeight::SEMIBOLD))
-            .child(themes)
-            .child(label("Accent color", FG, 14.).font_weight(FontWeight::SEMIBOLD))
-            .child(choices)
-            .child(label("Settings file", FG, 14.).font_weight(FontWeight::SEMIBOLD))
-            .child(label("To transfer settings, close Gitboard on both devices and copy this file to the other installation. Only use trusted files. They include agent permissions.",MUTED,12.).whitespace_normal())
-            .child(label(portable::location(), MUTED, 12.).whitespace_normal())
-            .when_some(portable::path(), |el, path| {
-                el.child(
-                    ghost()
-                        .child("Show in folder")
-                        .id("settings-location")
-                        .on_click(move |_, _, cx| cx.reveal_path(path)),
-                )
-            })
-            .child(
-                label("Images", FG, 14.)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .mt(px(6.)),
-            )
+        let images = group()
+            .child(caption("Images"))
             .child(
                 preferences::pref_row("Load GitHub images").child(self.preference_toggle(
                     "gh-images".into(),
@@ -382,20 +451,18 @@ impl Board {
                 )),
             )
             .child(
-                preferences::pref_row("Load external images").child(self.preference_toggle(
-                    "external-images".into(),
-                    self.preferences.external_images,
-                    |p| p.external_images = !p.external_images,
-                    cx,
-                )),
-            )
-            .child(
-                label(
-                    "External hosts can see your IP address when images load.",
-                    MUTED,
-                    12.,
-                )
-                .whitespace_normal(),
+                col()
+                    .child(preferences::pref_row("Load external images").child(
+                        self.preference_toggle(
+                            "external-images".into(),
+                            self.preferences.external_images,
+                            |p| p.external_images = !p.external_images,
+                            cx,
+                        ),
+                    ))
+                    .child(hint(
+                        "External hosts can see your IP address when images load.",
+                    )),
             )
             .child(
                 preferences::pref_row("Play animated GIFs").child(self.preference_toggle(
@@ -405,50 +472,91 @@ impl Board {
                     cx,
                 )),
             )
-            .child(self.cache_control(cx))
+            .child(
+                self.cache_control(cx)
+                    .pt(px(9.))
+                    .border_t_1()
+                    .border_color(rgb(LINE)),
+            );
+        let file=group().child(row().justify_between().child(caption("Settings file"))
+            .when_some(portable::path(), |el,path|el.child(button("Show in folder").id("settings-location")
+                .on_click(move |_,_,cx|cx.reveal_path(path)))))
+            .child(hint(portable::location()))
+            .child(hint("To move settings, close Gitboard on both devices and copy this file to the other installation. Only use trusted files. They include agent permissions."));
+        col()
+            .flex_none()
+            .p(px(22.))
+            .gap(px(16.))
+            .child(col().gap(px(10.)).child(heading("Theme")).child(themes))
+            .child(group().child(caption("Accent color")).child(choices))
+            .child(images)
+            .child(file)
     }
 
-    pub(super) fn settings_drawer(&self, cx: &mut Context<Self>) -> Div {
-        let heading = row()
+    pub(super) fn settings_drawer(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> Div {
+        let wide = width >= px(760.);
+        let header = row()
             .flex_none()
-            .h(px(61.))
+            .h(px(56.))
+            .px(px(18.))
+            .gap(px(10.))
             .border_b_1()
             .border_color(rgb(LINE))
-            .pl(px(24.))
-            .pr(px(16.))
-            .justify_between()
+            .child(sidebar_icon("settings", MUTED))
             .child(heading("Settings"))
+            .child(div().flex_1())
             .child(
                 dismiss()
                     .id("dismiss")
                     .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
             );
-        let mut tabs = row()
-            .flex_none()
-            .px(px(24.))
-            .h(px(ROW_HEIGHT))
-            .gap(px(INSET))
-            .border_b_1()
-            .border_color(rgb(LINE));
-        for (tab, name) in [
-            (Tab::Appearance, "Appearance"),
-            (Tab::Dashboard, "Dashboard"),
-            (Tab::Notifications, "Notifications"),
-            (Tab::Repositories, "Repositories"),
-            (Tab::Ai, "AI"),
+        let mut tabs = if wide {
+            col()
+                .w(px(168.))
+                .h_full()
+                .p(px(10.))
+                .pt(px(18.))
+                .gap(px(4.))
+                .border_r_1()
+        } else {
+            row().justify_between().px(px(10.)).h(px(49.)).border_b_1()
+        }
+        .flex_none()
+        .border_color(rgb(LINE))
+        .bg(rgb(SURFACE));
+        for (tab, name, symbol) in [
+            (Tab::Appearance, "Appearance", "appearance"),
+            (Tab::Dashboard, "Dashboard", "home"),
+            (Tab::Notifications, "Notifications", "bell"),
+            (Tab::Repositories, "Repositories", "repo"),
+            (Tab::Ai, "AI", "spark"),
         ] {
             let active = self.settings_tab == tab;
+            let ink = if active { self.accent.light } else { MUTED };
             tabs = tabs.child(
                 row()
                     .id(("settings-tab", tab as usize))
-                    .h_full()
+                    .h(px(35.))
+                    .flex_none()
+                    .gap(px(9.))
+                    .px(px(if wide { 11. } else { 8. }))
+                    .rounded(px(BUTTON_RADIUS))
                     .cursor_pointer()
-                    .border_b_2()
-                    .border_color(rgb(if active { FG } else { BG }))
+                    .when(active, |el| el.bg(rgb(self.accent.dark)))
+                    .when(!active, |el| el.hover(|s| s.bg(rgb(HOVER))))
+                    .when(wide || tab == Tab::Ai, |el| {
+                        el.child(
+                            if symbol == "home" {
+                                sidebar_icon(symbol, ink)
+                            } else {
+                                icon(symbol, ink)
+                            }
+                            .size(px(15.)),
+                        )
+                    })
                     .child(motion::tab_label(
-                        label(name, if active { FG } else { MUTED }, CONTROL)
-                            .font_weight(FontWeight::MEDIUM)
-                            .hover(|s| s.text_color(rgb(FG))),
+                        label(name, if active { ink } else { FG }, 13.)
+                            .font_weight(FontWeight::MEDIUM),
                         active,
                     ))
                     .on_click(cx.listener(move |b, _, _, cx| {
@@ -475,22 +583,31 @@ impl Board {
             Tab::Repositories => self.repositories(cx),
             Tab::Ai => self.ai_settings(cx),
         };
+        let layout = if wide { div().flex() } else { col() };
         let panel = col()
-            .w(px(570.))
+            .w(px(if wide { 752. } else { 584. }))
             .max_w_full()
             .h_full()
             .bg(rgb(BG))
             .border_r_1()
             .border_color(rgb(LINE))
-            .child(heading)
-            .child(tabs)
-            .child(content);
+            .shadow_lg()
+            .child(header)
+            .child(layout.flex_1().min_h_0().child(tabs).child(reveal(
+                col().min_w_0().min_h_0().flex_1().child(content),
+                ("settings-page", self.settings_tab as usize),
+                cx.reduce_motion(),
+            )));
         div()
             .absolute()
             .inset_0()
             .occlude()
             .flex()
-            .child(motion::drawer(panel))
+            .child(if cx.reduce_motion() {
+                panel.into_any_element()
+            } else {
+                motion::drawer(panel).into_any_element()
+            })
             .child(
                 div()
                     .flex_1()
@@ -646,70 +763,81 @@ impl Board {
                 self.limits(&self.provider),
                 pending,
                 self.accent.base,
+                true,
             ))
     }
-    fn ai_settings(&self, cx: &mut Context<Self>) -> Div {
-        let pending = self.settings_pending;
-        let claude = self.provider == "claude";
-        let service = if claude { "Claude Code" } else { "Codex" };
-        let mut choices = card()
-            .border_color(rgb(CONTROL_LINE))
-            .rounded(px(CARD_RADIUS));
+    fn provider_choices(&self, cx: &mut Context<Self>) -> Div {
+        let mut choices = row().flex_none().gap(px(12.));
         for (id, title, agent) in [
             ("codex", "ChatGPT", "Codex"),
             ("claude", "Claude", "Claude Code"),
         ] {
             let selected = self.provider == id;
-            choices = choices.child(
-                row()
-                    .id(id)
-                    .h(px(62.))
-                    .px(px(INSET))
-                    .gap(px(GROUP_GAP))
-                    .when(id == "claude", |el| el.border_t_1().border_color(rgb(LINE)))
-                    .when(selected, |el| el.bg(rgb(self.accent.dark)))
-                    .child(radio(self.accent, selected))
-                    .child(
-                        col()
-                            .child(label(title, FG, 13.).font_weight(FontWeight::SEMIBOLD))
-                            .child(label(format!("Via {agent}"), MUTED, 12.).line_height(px(18.))),
-                    )
-                    .child(div().flex_1())
-                    .when(self.connected(id), |el| el.child(self.usage_summary(id)))
-                    .when(self.settings["active"] == id, |el| {
-                        el.child(
-                            label("Default", self.accent.light, 11.)
-                                .px(px(8.))
-                                .rounded_full()
-                                .bg(rgb(self.accent.dark)),
-                        )
-                    })
-                    .when(self.settings["active"] != id, |el| {
-                        el.child(label(
-                            if self.connected(id) {
-                                "Connected"
-                            } else {
-                                "Not connected"
-                            },
-                            MUTED,
-                            11.,
-                        ))
-                    })
-                    .when(!pending, |el| {
-                        el.cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)))
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                if b.provider != id {
-                                    b.provider = id.into();
-                                    b.saved = false;
-                                    b.options_open = false;
-                                    b.select_model(cx);
-                                    cx.notify()
-                                }
-                            }))
-                    }),
-            );
+            let connected = self.connected(id);
+            let default = self.settings["active"] == id;
+            let accent = self.accent;
+            let status = if connected {
+                "Connected"
+            } else if self.settings_pending && self.settings["connected"].is_null() {
+                "Checking…"
+            } else {
+                "Not connected"
+            };
+            let tile = col()
+                .id(id)
+                .min_w_0()
+                .flex_1()
+                .gap(px(6.))
+                .p(px(12.))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(if selected { accent.base } else { CONTROL_LINE }))
+                .bg(rgb(if selected { accent.dark } else { SURFACE }))
+                .child(
+                    row()
+                        .gap(px(10.))
+                        .child(provider_mark(id).size(px(26.)).flex_none())
+                        .child(col().flex_1().child(caption(title)).child(hint(agent)))
+                        .when(default, |el| {
+                            el.child(
+                                label("Default", accent.light, 11.)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .px(px(7.))
+                                    .bg(rgb(if selected { BG } else { accent.dark }))
+                                    .rounded_full(),
+                            )
+                        })
+                        .child(radio(accent, selected)),
+                )
+                .child(signal(id, selected, accent, cx.reduce_motion()))
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .h(px(20.))
+                        .child(dot(if connected { GREEN } else { DIM }))
+                        .child(label(status, if selected { FG } else { MUTED }, 12.))
+                        .child(div().flex_1())
+                        .when(connected, |el| el.child(self.usage_summary(id))),
+                )
+                .when(!self.settings_pending && !selected, |el| {
+                    el.cursor_pointer()
+                        .hover(|style| style.border_color(rgb(accent.light)).bg(rgb(HOVER)))
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            b.provider = id.into();
+                            b.error = None;
+                            b.saved = false;
+                            b.options_open = false;
+                            b.select_model(cx);
+                            cx.notify()
+                        }))
+                });
+            choices = choices.child(tile);
         }
+        choices
+    }
+
+    fn model_field(&self, service: &'static str, cx: &mut Context<Self>) -> Div {
+        let pending = self.settings_pending;
         let options = nodes(&self.settings["options"][&self.provider]);
         let fallback = format!("{service} default");
         let current = options
@@ -735,13 +863,11 @@ impl Board {
             .child(div().flex_1())
             .child(motion::dropdown(self.options_open))
             .when(!pending, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .on_click(cx.listener(|b, _, _, cx| {
-                        b.options_open = !b.options_open;
-                        b.models_scroll.set_offset(Default::default());
-                        cx.notify()
-                    }))
+                el.on_click(cx.listener(|b, _, _, cx| {
+                    b.options_open = !b.options_open;
+                    b.models_scroll.set_offset(Default::default());
+                    cx.notify()
+                }))
             });
         let mut model_field = col().flex_none().child(model);
         if self.options_open {
@@ -791,80 +917,228 @@ impl Board {
                     workspace::scroll_track(&self.models_scroll, false, "model-scroll", cx),
                 )));
         }
-        let mut body=col().id("settings-body").overflow_y_scroll().min_h_0().flex_1().p(px(24.)).gap(px(18.))
- .child(col().flex_none().gap(px(4.)).child(label("Provider",FG,14.).font_weight(FontWeight::SEMIBOLD).line_height(px(21.))).child(label("Connect subscriptions and choose a default for new chats and AI actions.",MUTED,13.).whitespace_normal()))
- .child(choices)
- .when(self.connected(&self.provider),|el|el.child(self.usage_view(cx)))
- .child(col().flex_none().gap(px(7.)).child(label("Model",FG,13.).font_weight(FontWeight::SEMIBOLD)).child(model_field).when(!loading && !self.model.is_empty(),|el|el.child(label(self.model.clone(),MUTED,11.).line_height(px(16.)))))
- .when(!self.connected(&self.provider), |el| el
- .child(div().flex_none().text_size(px(META)).line_height(px(19.)).text_color(rgb(MUTED)).child(format!("Gitboard uses your local {service} sign-in. AI actions send relevant drafts, filtered changes or log excerpts to the provider. Filters can miss secrets. Your subscription's usage limits apply.")))
- .child(button(if claude{"Sign in with Claude"}else{"Sign in with ChatGPT"}).id("login").when(pending,|el|el.tab_stop(false).opacity(0.45).cursor_default()).when(!pending,|el|el.cursor_pointer().hover(|s|s.bg(rgb(LINE))).on_click(cx.listener(|b,_,_,cx|b.setting_request(json!({"action":"login","provider":b.provider}),cx))))));
-        if self.connected(&self.provider) {
-            let mut manage = row().flex_wrap().gap(px(8.));
-            if self.settings["active"] != self.provider {
-                manage = manage.child(button("Make default").id("default-provider").when(
-                    !pending,
-                    |el| {
-                        el.on_click(cx.listener(|b, _, _, cx| {
-                            b.setting_request(json!({"action":"default","provider":b.provider}), cx)
-                        }))
-                    },
-                ));
-            }
-            manage = manage.child(
-                ghost()
-                    .child("Disconnect")
-                    .text_color(rgb(RED))
-                    .id("disconnect-provider")
-                    .when(!pending, |el| {
-                        el.on_click(cx.listener(|b, _, _, cx| {
-                            b.setting_request(
-                                json!({"action":"disconnect","provider":b.provider}),
-                                cx,
-                            )
-                        }))
+        let show_id = !loading && !self.model.is_empty() && current != self.model;
+        col()
+            .flex_none()
+            .gap(px(6.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(caption("Model"))
+                    .when(show_id, |el| {
+                        el.child(hint(self.model.clone()).min_w_0().truncate())
                     }),
+            )
+            .child(model_field)
+    }
+
+    fn ai_settings(&self, cx: &mut Context<Self>) -> Div {
+        let pending = self.settings_pending;
+        let claude = self.provider == "claude";
+        let (service, title) = if claude {
+            ("Claude Code", "Claude")
+        } else {
+            ("Codex", "ChatGPT")
+        };
+        let connected = self.connected(&self.provider);
+        let default = self.settings["active"] == self.provider;
+        let changed = text(&self.settings["models"], &self.provider) != self.model;
+        let mut details = group().gap(px(7.)).child(self.model_field(service, cx));
+        if connected {
+            let actions = row()
+                .gap(px(8.))
+                .when(!default, |el| {
+                    el.child(
+                        button("Make default")
+                            .when(pending, |el| {
+                                el.tab_stop(false).opacity(0.45).cursor_default()
+                            })
+                            .id("default-provider")
+                            .when(!pending, |el| {
+                                el.on_click(cx.listener(|b, _, _, cx| {
+                                    b.setting_request(
+                                        json!({"action":"default","provider":b.provider}),
+                                        cx,
+                                    )
+                                }))
+                            }),
+                    )
+                })
+                .child(div().flex_1())
+                .child(
+                    ghost()
+                        .child("Disconnect")
+                        .text_color(rgb(RED))
+                        .id("disconnect-provider")
+                        .when(pending, |el| {
+                            el.opacity(0.5).tab_stop(false).cursor_default()
+                        })
+                        .when(!pending, |el| {
+                            el.on_click(cx.listener(|b, _, _, cx| {
+                                b.setting_request(
+                                    json!({"action":"disconnect","provider":b.provider}),
+                                    cx,
+                                )
+                            }))
+                        }),
+                );
+            let disconnect_hint = if default {
+                "The CLI stays signed in. Another provider becomes default if connected."
+            } else {
+                "Disconnecting keeps the CLI signed in."
+            };
+            details = details
+                .child(
+                    self.usage_view(cx)
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .pt(px(6.)),
+                )
+                .child(actions.pt(px(8.)).border_t_1().border_color(rgb(LINE)))
+                .child(hint(disconnect_hint));
+        } else {
+            let login_hint = format!(
+                "Gitboard uses your local {service} sign-in. If you’re already signed in, choose Check and enable."
             );
-            body=body.child(manage).child(label("Disconnecting leaves the CLI signed in. If you disconnect the default, the remaining provider becomes the default.",MUTED,12.).whitespace_normal());
+            let sharing = "AI actions send relevant drafts, filtered changes or log excerpts to the provider. Filters can miss secrets. Your subscription limits apply.";
+            details = details.child(hint(login_hint)).child(hint(sharing));
         }
-        body = body.child(col().flex_none().gap(px(4.))
-            .child(preferences::pref_row("Full access by default in Agent mode")
-                .child(self.preference_toggle("agent-full-access".into(), self.preferences.agent_full_access,
-                    |p| p.agent_full_access = !p.agent_full_access, cx)))
-            .child(label("Applies to all chats and providers. Agents can run commands outside the worktree, access credentials and the network, and publish Git changes. The chat shield is hidden while enabled.", MUTED, 12.).whitespace_normal()));
-        if let Some(e) = self.error {
-            body = body.child(div().text_size(px(13.)).text_color(rgb(RED)).child(e))
-        }
-        let title = if self.saved {
-            "Saved ✓"
-        } else if !self.connected(&self.provider) {
+        let full = self.preferences.agent_full_access;
+        let warning = "Applies to all chats. Agents can run commands outside the worktree, access credentials and the network, and publish Git changes. The chat shield is hidden while enabled.";
+        let access = group()
+            .gap(px(6.))
+            .when(full, |el| el.border_color(rgb(GOLD)))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(icon("shield", if full { GOLD } else { MUTED }))
+                    .child(caption("Agent permissions"))
+                    .child(div().flex_1())
+                    .child(hint("All providers")),
+            )
+            .child(
+                preferences::pref_row("Full access by default in Agent mode").child(
+                    self.preference_toggle(
+                        "agent-full-access".into(),
+                        full,
+                        |p| p.agent_full_access = !p.agent_full_access,
+                        cx,
+                    ),
+                ),
+            )
+            .child(hint(warning));
+        let intro = "Select a provider to configure it. New chats and AI actions use the default.";
+        let body = col()
+            .id("settings-body")
+            .overflow_y_scroll()
+            .min_h_0()
+            .flex_1()
+            .p(px(22.))
+            .gap(px(14.))
+            .child(
+                col()
+                    .flex_none()
+                    .gap(px(3.))
+                    .child(heading("AI providers"))
+                    .child(hint(intro)),
+            )
+            .child(self.provider_choices(cx))
+            .child(reveal(
+                details,
+                ("provider-details", claude as usize),
+                cx.reduce_motion(),
+            ))
+            .child(access);
+        let action = if !connected {
             "Check and enable"
-        } else if text(&self.settings["models"], &self.provider) != self.model {
+        } else if changed {
             "Save model"
         } else {
             "Check connection"
         };
-        let footer = div()
+        let disabled = pending || self.provider.is_empty();
+        let save = submit(action, self.accent, disabled)
+            .id("save")
+            .when(!disabled, |el| {
+                el.on_click(cx.listener(|b, _, _, cx| {
+                    b.setting_request(
+                        json!({"action":"save","provider":b.provider,"model":b.model}),
+                        cx,
+                    )
+                }))
+            });
+        let mut controls = row().gap(px(8.));
+        if connected {
+            controls = controls
+                .child(provider_mark(&self.provider))
+                .child(label(title, FG, 13.))
+                .when(self.saved, |el| el.child(label("Saved ✓", GREEN, 12.)))
+                .when(changed, |el| el.child(hint("Unsaved model")));
+        } else {
+            let login = button(format!("Sign in with {title}"))
+                .id("login")
+                .when(disabled, |el| {
+                    el.tab_stop(false).opacity(0.45).cursor_default()
+                })
+                .when(!disabled, |el| {
+                    el.on_click(cx.listener(|b, _, _, cx| {
+                        b.setting_request(json!({"action":"login","provider":b.provider}), cx)
+                    }))
+                });
+            controls = controls.child(login);
+        }
+        let footer = col()
             .flex_none()
+            .gap(px(8.))
             .border_t_1()
             .border_color(rgb(LINE))
-            .px(px(24.))
-            .py(px(16.))
+            .px(px(22.))
+            .py(px(14.))
+            .when_some(self.error, |el, e| el.child(hint(e).text_color(rgb(RED))))
             .child(
-                submit(title, self.accent, pending)
-                    .id("save")
-                    .when(!pending, |el| {
-                        el.cursor_pointer()
-                            .hover(|s| s.bg(rgb(self.accent.hover)))
-                            .on_click(cx.listener(|b, _, _, cx| {
-                                b.setting_request(
-                                    json!({"action":"save","provider":b.provider,"model":b.model}),
-                                    cx,
-                                )
-                            }))
-                    }),
+                controls
+                    .child(div().flex_1())
+                    .when(pending, |el| {
+                        el.child(div().id("ai-pending").child(Refresh::new(true)))
+                    })
+                    .child(save),
             );
-
         col().flex_1().min_h_0().child(body).child(footer)
     }
+}
+
+// A single pulse travels through the selected provider's waveform, then settles.
+fn signal(id: &'static str, selected: bool, accent: Accent, reduce: bool) -> gpui::AnyElement {
+    let draw = move |mut line: Div, t: f32| {
+        for i in 0..40 {
+            let x = i as f32 / 39.;
+            let phase = if id == "claude" { 2.4 } else { 0. };
+            let wave = (x * 13. + phase).sin().abs() * (x * 25. + phase).cos().abs();
+            let pulse = (1. - ((t * 1.5 - 0.25 - x) * 4.).abs()).max(0.);
+            let height = 3. + wave * 13. + pulse * 9.;
+            line = line.child(
+                div()
+                    .flex_1()
+                    .rounded_full()
+                    .h(px(height))
+                    .bg(rgb(if selected { accent.light } else { DIM }))
+                    .opacity(if selected {
+                        0.45 + wave * 0.25 + pulse * 0.3
+                    } else {
+                        0.32
+                    }),
+            );
+        }
+        line
+    };
+    let line = row().gap(px(2.)).h(px(26.)).flex_none();
+    if reduce || !selected {
+        return draw(line, 1.).into_any_element();
+    }
+    line.with_animation(
+        "provider-wave",
+        Animation::new(Duration::from_millis(650)),
+        draw,
+    )
+    .into_any_element()
 }

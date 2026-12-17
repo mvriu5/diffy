@@ -1,12 +1,13 @@
 //! Offline German dictation with local Whisper.
 use super::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) struct Recording {
     owner: u64,
     partial: String,
     levels: [f32; 28],
-    running: bool,
+    started: Instant,
+    sampled: Option<Instant>,
     stop: Arc<AtomicBool>,
 }
 impl Recording {
@@ -141,7 +142,8 @@ impl Board {
             owner,
             partial: String::new(),
             levels: [0.; 28],
-            running: false,
+            started: Instant::now(),
+            sampled: None,
             stop: stop.clone(),
         });
         let (tx, rx) = async_channel::bounded(12);
@@ -174,14 +176,19 @@ impl Board {
                     };
                     match update {
                         Update::Level(level) => {
-                            recording.running = true;
+                            recording.sampled = Some(Instant::now());
                             recording.levels.rotate_left(1);
-                            recording.levels[27] = (level.min(100) as f32 / 100.).sqrt();
+                            let peak = (level as f32 / 40.).min(1.).sqrt();
+                            recording.levels[27] = peak.max(recording.levels[26] * 0.68);
                         }
                         Update::Phrase(text, done) => {
                             let mut partial = std::mem::take(&mut recording.partial);
                             apply_phrase(&mut b.chat_mut().prompt, &mut partial, &text, done);
                             b.chat.dictation.as_mut().unwrap().partial = partial;
+                            let animate = !cx.reduce_motion();
+                            b.input(Field::Prompt).update(cx, |field, cx| {
+                                field.set_dictated(&b.conversation().prompt, animate, cx)
+                            });
                         }
                         Update::Done => b.chat.dictation = None,
                         Update::Failed(msg) => {
@@ -200,38 +207,45 @@ impl Board {
         .detach();
         cx.notify();
     }
-    pub(super) fn microphone(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn microphone(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let active = self.chat.dictation.is_some();
         let mut line = row().gap(px(5.));
         if let Some(r) = &self.chat.dictation {
+            let finishing = r.stop.load(Ordering::Acquire);
+            let motion = !cx.reduce_motion();
+            if motion {
+                window.request_animation_frame();
+            }
+            let time = r.started.elapsed().as_secs_f32();
+            let blend = r
+                .sampled
+                .map_or(1., |t| (t.elapsed().as_secs_f32() / 0.05).min(1.));
             let mut bars = row().gap(px(2.)).h(px(26.));
-            for level in r.levels {
+            // Interpolate the 50 ms audio samples as they travel to the left.
+            for (i, pair) in r.levels.windows(2).enumerate() {
+                let wave = if motion {
+                    0.5 + 0.5 * (i as f32 * 0.52 - time * 6.).sin()
+                } else {
+                    0.4
+                };
+                let level = if finishing || r.sampled.is_none() {
+                    0.08 + 0.42 * wave.powi(3)
+                } else if motion {
+                    (pair[0] + (pair[1] - pair[0]) * blend).max(0.10 * wave)
+                } else {
+                    pair[1]
+                };
                 bars = bars.child(
                     div()
                         .w(px(2.))
                         .h(px(3. + 21. * level))
                         .rounded_full()
+                        .opacity(0.5 + 0.5 * level.sqrt())
                         .bg(rgb(self.accent.light)),
                 );
             }
-            line = line
-                .child(pip::life::speak(
-                    self.accent,
-                    if cx.reduce_motion() { 0. } else { r.levels[27] },
-                ))
-                .child(label(
-                    if r.stop.load(Ordering::Acquire) {
-                        "Transcribing…"
-                    } else if r.running {
-                        "Whisper"
-                    } else {
-                        "Starting…"
-                    },
-                    MUTED,
-                    12.,
-                ))
-                .child(bars);
-            if r.stop.load(Ordering::Acquire) {
+            line = line.child(bars);
+            if finishing {
                 return line;
             }
         }

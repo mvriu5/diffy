@@ -84,7 +84,7 @@ impl Board {
             .p(px(22.))
             .id("repository-folders")
             .overflow_y_scroll();
-        let scan = primary(self.accent, button("Scan directory"))
+        let scan = submit("Scan directory", self.accent, false)
             .id("scan")
             .on_click(cx.listener(|b, _, _, cx| b.choose_folder(Pick::Scan, cx)));
         let locate = button("Locate folder")
@@ -102,10 +102,17 @@ impl Board {
                 }
             }));
         let help = "Connect trusted folders by their GitHub origin. Scans search up to six levels. Agent changes go into a separate worktree.";
-        list = list
-            .child(label("Local repositories", FG, 16.).font_weight(FontWeight::SEMIBOLD))
+        let folders = settings::group()
+            .child(heading("Local repositories"))
             .child(label(help, MUTED, 13.).whitespace_normal())
             .child(row().gap(px(8.)).child(scan).child(locate))
+            .child(
+                label("Clone from GitHub", FG, 13.)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(rgb(LINE)),
+            )
             .child(
                 row()
                     .gap(px(8.))
@@ -117,6 +124,10 @@ impl Board {
                     label(self.chat.status.clone(), self.accent.light, 13.).whitespace_normal(),
                 )
             });
+        list = list.child(folders);
+        if !self.chat.store.projects.is_empty() {
+            list = list.child(heading("Connected repositories").mt(px(6.)));
+        }
         for (i, p) in self.chat.store.projects.iter().enumerate() {
             list = list.child(
                 card().px(px(12.)).py(px(8.)).child(

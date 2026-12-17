@@ -101,11 +101,12 @@ pub(crate) fn submit(
     accent: settings::Accent,
     disabled: bool,
 ) -> Div {
-    primary(accent, button_base().child(title.into())).when(disabled, |el| {
-        el.tab_stop(false)
-            .cursor_default()
-            .opacity(0.45)
-            .hover(|s| s.bg(rgb(accent.base)))
+    let mut colors = accent;
+    if disabled {
+        colors.hover = colors.base;
+    }
+    primary(colors, button_base().child(title.into())).when(disabled, |el| {
+        el.tab_stop(false).cursor_default().opacity(0.45)
     })
 }
 

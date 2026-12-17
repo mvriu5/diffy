@@ -334,7 +334,11 @@ impl Board {
         }
         data
     }
-    fn apply_preference(&mut self, change: impl Fn(&mut Preferences), cx: &mut Context<Self>) {
+    pub(super) fn apply_preference(
+        &mut self,
+        change: impl Fn(&mut Preferences),
+        cx: &mut Context<Self>,
+    ) {
         let old = (
             self.preferences.github_images,
             self.preferences.external_images,
@@ -422,8 +426,11 @@ impl Board {
             }))
     }
     pub(super) fn notification_settings(&self, cx: &mut Context<Self>) -> Div {
-        let mut list = col().gap(px(8.)).child(
+        let mut list = settings::group().gap(px(8.)).child(
             pref_row("Events")
+                .pb(px(8.))
+                .border_b_1()
+                .border_color(rgb(LINE))
                 .child(label("Show", MUTED, 12.).w(px(44.)).text_center())
                 .child(label("Sound", MUTED, 12.).w(px(44.)).text_center()),
         );
@@ -459,20 +466,23 @@ impl Board {
                     cx,
                 )),
         );
+        let mut sounds = settings::group().child(pref_heading("Sound only"));
         for (key, name) in [
             ("build-pass", "Build passed"),
             ("merge-done", "Merge completed"),
             ("agent-ask", "Agent needs a decision"),
         ] {
-            list = list.child(pref_row(name).child(self.preference_toggle(
+            sounds = sounds.child(pref_row(name).child(self.preference_toggle(
                 format!("sound-{key}"),
                 self.preferences.sounds.contains(key),
                 move |p| toggle(&mut p.sounds, key),
                 cx,
             )));
         }
-        list=list.child(label("Show controls the inbox and badge. Sound plays independently for new events while Gitboard is running.",MUTED,12.).whitespace_normal().mt(px(10.)));
-        scroll_settings("event-settings", list)
+        scroll_settings("event-settings", col().gap(px(14.))
+            .child(heading("Notifications"))
+            .child(label("Show controls the inbox and badge. Sounds play independently while Gitboard is running.",MUTED,12.).whitespace_normal())
+            .child(list).child(sounds))
     }
     fn exclusion_picker(&self, cx: &mut Context<Self>) -> Div {
         let open = self.options_open;
@@ -558,10 +568,10 @@ impl Board {
     }
     pub(super) fn dashboard_settings(&self, cx: &mut Context<Self>) -> Div {
         let p = &self.preferences;
-        let mut list = col().gap(px(9.)).child(
+        let mut list = settings::group().child(
             row()
                 .justify_between()
-                .child(pref_heading("Sections"))
+                .child(pref_heading("Dashboard sections"))
                 .child(label("Drag to reorder", MUTED, 12.)),
         );
         let mut sections = col().flex_none();
@@ -583,7 +593,7 @@ impl Board {
                 .flex_none()
                 .border_t_2()
                 .border_b_2()
-                .border_color(rgb(BG))
+                .border_color(rgb(SURFACE))
                 .drag_over(move |style, from: &usize, _, _| {
                     if *from < idx {
                         style.border_t(px(0.)).pt(px(2.)).border_color(rgb(accent))
@@ -638,7 +648,7 @@ impl Board {
                 cx,
             ));
         }
-        list = list
+        let sorting = settings::group()
             .child(pref_heading("Sort within groups"))
             .child(sorts)
             .when(p.sort == Sort::Priority, |l| {
@@ -668,9 +678,9 @@ impl Board {
                 )),
             )
             .child(pref_heading("Dependabot & Renovate"))
-            .child(bots)
-            .child(pref_heading("Exclude from dashboard"));
-        list = list.child(self.exclusion_picker(cx));
+            .child(bots);
+        let mut exclusions = settings::group().child(pref_heading("Exclude from dashboard"));
+        exclusions = exclusions.child(self.exclusion_picker(cx));
         for (index, name) in p
             .excluded
             .iter()
@@ -679,7 +689,7 @@ impl Board {
             .enumerate()
         {
             let name = name.clone();
-            list = list.child(
+            exclusions = exclusions.child(
                 pref_row(&exclusion_title(&name)).child(
                     dismiss()
                         .id(("remove-exclusion", index))
@@ -697,7 +707,14 @@ impl Board {
                 ),
             );
         }
-        scroll_settings("dashboard-settings", list)
+        scroll_settings(
+            "dashboard-settings",
+            col()
+                .gap(px(14.))
+                .child(list)
+                .child(sorting)
+                .child(exclusions),
+        )
     }
 }
 fn exclusion_title(name: &str) -> String {
@@ -748,9 +765,7 @@ pub(super) fn pref_row(title: &str) -> Div {
     )
 }
 fn pref_heading(title: &str) -> Div {
-    label(title.to_owned(), FG, 14.)
-        .font_weight(FontWeight::SEMIBOLD)
-        .mt(px(8.))
+    label(title.to_owned(), FG, 14.).font_weight(FontWeight::SEMIBOLD)
 }
 fn scroll_settings(id: &'static str, list: Div) -> Div {
     col().min_h_0().flex_1().child(

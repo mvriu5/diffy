@@ -71,7 +71,7 @@ def recognize(model, audio, final):
     if not final:
         # The model treats the current end of input as a sentence boundary.
         # Hold back the word still being spoken until more audio arrives.
-        text = text.rsplit(maxsplit=1)[0].rstrip(".,!?") if text else ""
+        text = " ".join(text.split()[:-1]).rstrip(".,!?")
     return text
 
 
@@ -79,7 +79,7 @@ def stream(model, source):
     audio = []
     levels = []
     voiced = quiet = preview = 0
-    last_text = ""
+    previous = shown = []
     # Estimate the background from the quietest 10% of the last two seconds.
     recent = deque([0.0005] * 40, maxlen=40)
     while True:
@@ -112,7 +112,7 @@ def stream(model, source):
             audio, levels = audio[cut:], levels[cut:]
             voiced = sum(level > threshold for level in levels)
             quiet = preview = 0
-            last_text = ""
+            previous = shown = []
             continue
 
         if final:
@@ -122,15 +122,22 @@ def stream(model, source):
                 return
             audio, levels = [], []
             voiced = quiet = preview = 0
-            last_text = ""
+            previous = shown = []
         elif (voiced >= 3 and quiet < 4 and source.empty()
               and len(audio) >= (preview + PREVIEW_STEP if preview else FIRST_PREVIEW)):
             # Skip stale previews when inference took longer than one step.
             preview = len(audio)
-            text = recognize(model, audio, False)
-            if text and text != last_text:
-                emit("P", text)
-                last_text = text
+            words = recognize(model, audio, False).split()
+            # Only advance the preview when two passes agree on whole words.
+            stable = []
+            for old, new in zip(previous, words):
+                if old != new:
+                    break
+                stable.append(new)
+            previous = words
+            if len(stable) >= len(shown) and stable != shown:
+                emit("P", " ".join(stable))
+                shown = stable
 
 
 def decode():

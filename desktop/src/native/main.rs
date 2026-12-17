@@ -117,6 +117,8 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
 
 fn icon(name: &str, color: u32) -> gpui::Svg {
     let path = match name {
+        "appearance" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 1.75a6.25 6.25 0 0 0 0 12.5Z" fill="black"/>"#,
+        "spark" => r#"<path d="M6 3Q6.5 8 11 9Q6.5 10 6 15Q5.5 10 1 9Q5.5 8 6 3ZM12 1v5M9.5 3.5h5"/>"#,
         "check" => r#"<path d="M2.5 8.5 6 12 13.5 4.5"/>"#,
         "folder" => {
             r#"<path d="M1.5 4a1.5 1.5 0 0 1 1.5-1.5h3l2 2h5A1.5 1.5 0 0 1 14.5 6v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 12Z"/>"#
@@ -798,7 +800,7 @@ impl Board {
             return self.info(cx);
         }
 
-        self.settings_drawer(cx)
+        self.settings_drawer(viewport.width, cx)
     }
     /// Registers an option of the open menu; true when the arrow keys highlight it.
     fn nav_pick(&self, act: Act) -> bool {

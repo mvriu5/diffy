@@ -76,18 +76,6 @@ pub(super) fn special(p: &Portrait, action: Action, t: f32) -> Div {
         _ => base,
     }
 }
-pub(crate) fn speak(accent: Accent, level: f32) -> Div {
-    icon(accent, 22.).child(
-        div()
-            .absolute()
-            .left(px(9.))
-            .top(px(13.5 - level * 1.5))
-            .w(px(4.))
-            .h(px(1. + level * 4.))
-            .bg(gpui::rgb(0x26182c))
-            .rounded_full(),
-    )
-}
 
 // A small cache of rotated sprites is only created on the first click.
 fn flip(p: &Portrait, t: f32, reverse: bool) -> Div {

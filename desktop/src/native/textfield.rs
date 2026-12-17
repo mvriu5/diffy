@@ -10,6 +10,7 @@ use gpui::{
     div, fill, point, prelude::*, px, relative, rgba, size,
 };
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 actions!(
     text_field,
@@ -74,6 +75,7 @@ const MIN_AREA: f32 = 72.;
 pub struct TextField {
     focus: FocusHandle,
     content: String,
+    dictated: Vec<(Range<usize>, Instant)>,
     placeholder: SharedString,
     multiline: bool,
     selected: Range<usize>,
@@ -125,6 +127,7 @@ impl TextField {
             min_height: MIN_AREA,
             plain: false,
             markdown: false,
+            dictated: Vec::new(),
             offsets: Offsets::default(),
             popup_bounds: None,
         }
@@ -142,6 +145,7 @@ impl TextField {
             text.replace(['\r', '\n'], " ")
         };
         if text != self.content {
+            self.dictated.clear();
             self.content = text;
             self.vertical.set_offset(point(px(0.), px(0.)));
             self.last_cursor = self.content.len();
@@ -150,6 +154,36 @@ impl TextField {
             self.marked = None;
             cx.notify()
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_dictated(&mut self, text: &str, animate: bool, cx: &mut Context<Self>) {
+        if !animate || self.content == text {
+            return self.set_text(text, cx);
+        }
+        let now = Instant::now();
+        let mut words = std::mem::take(&mut self.dictated);
+        let shared = text
+            .bytes()
+            .zip(self.content.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        words.retain(|(range, start)| {
+            range.end <= shared && now.saturating_duration_since(*start).as_millis() < 200
+        });
+        let mut offset = 0;
+        let mut delay = 0;
+        for token in text.split_inclusive(char::is_whitespace) {
+            let end = offset + token.trim_end().len();
+            if end > shared && end > offset {
+                words.push((offset..end, now + Duration::from_millis(delay)));
+                delay = (delay + 36).min(180);
+            }
+            offset += token.len();
+        }
+        self.set_text(text, cx);
+        self.dictated = words;
+        self.last_cursor = usize::MAX;
     }
 
     pub(super) fn insertion_point(&self) -> Option<usize> {
@@ -511,6 +545,7 @@ impl EntityInputHandler for TextField {
             .map(|r| self.range_from16(r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
+        self.dictated.clear();
         self.content = format!(
             "{}{}{}",
             &self.content[..r.start],
@@ -538,6 +573,7 @@ impl EntityInputHandler for TextField {
             .map(|r| self.range_from16(r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
+        self.dictated.clear();
         self.content = format!(
             "{}{}{}",
             &self.content[..r.start],
@@ -689,6 +725,7 @@ fn shape(
     marked: Option<Range<usize>>,
     markdown: bool,
     caret: Option<usize>,
+    dictated: &[(Range<usize>, Instant)],
 ) -> (Vec<(usize, WrappedLine, Pixels)>, Pixels, Offsets) {
     let style = window.text_style();
     let font_size = style.font_size.to_pixels(window.rem_size());
@@ -755,6 +792,25 @@ fn shape(
                     spans.next();
                 }
                 runs.push(run(end - at));
+            }
+            _ if !dictated.is_empty() => {
+                let mut at = start;
+                let now = Instant::now();
+                for (range, begin) in dictated {
+                    if range.start < start || range.end > start + para.len() {
+                        continue;
+                    }
+                    let t = now.saturating_duration_since(*begin).as_secs_f32() / 0.20;
+                    if t < 1. {
+                        window.request_animation_frame();
+                        runs.push(run(range.start - at));
+                        let mut word = run(range.len());
+                        word.color.a *= 1. - (1. - t).powi(3);
+                        runs.push(word);
+                        at = range.end;
+                    }
+                }
+                runs.push(run(start + para.len() - at));
             }
             _ => runs.push(run(para.len())),
         }
@@ -828,6 +884,7 @@ impl Element for FieldText {
                 marked.clone(),
                 markdown,
                 caret,
+                &[],
             );
             size(width.unwrap_or(px(0.)), height)
         });
@@ -858,6 +915,7 @@ impl Element for FieldText {
             input.marked.clone(),
             input.markdown,
             Some(input.cursor()),
+            &input.dictated,
         );
         let line_height = window.line_height();
         let selected = input.selected.clone();

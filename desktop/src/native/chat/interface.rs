@@ -1576,7 +1576,7 @@ impl Board {
         if !t.busy || t.followups.is_some() {
             #[cfg(windows)]
             {
-                footer = footer.child(self.microphone(cx));
+                footer = footer.child(self.microphone(window, cx));
             }
             if t.followups.is_some() && !t.prompt.trim().is_empty() {
                 footer = footer.child(

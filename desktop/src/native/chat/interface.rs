@@ -386,56 +386,91 @@ impl Board {
                             caption
                         };
                     let activity = (anchor, range.start);
-                    let open = thread.expanded_activity.contains(&activity) || running;
+                    let detailed = thread.expanded_activity.contains(&activity);
+                    let open = if running {
+                        thread.studio.folded_activity != Some(activity)
+                    } else {
+                        detailed
+                    };
+                    let thinking =
+                        matches!(steps[last].1.as_str(), "Denke nach" | "Bereite Anfrage vor");
+                    let animate = running && !sleeping && !cx.reduce_motion();
                     let id = thread.id;
                     let header = row()
                         .id(gpui::SharedString::from(format!(
                             "activity-{key}-{}",
                             range.start
                         )))
-                        .gap(px(4.))
-                        .cursor_pointer()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .px(px(4.))
                         .rounded(px(4.))
-                        .hover(|s| s.bg(rgb(HOVER)))
+                        .when(animate && thinking, |el| {
+                            el.child(studio::thinking_wave(self.accent.light))
+                        })
                         .child(if sleeping {
                             muted(format!("Paused · {caption}"))
-                        } else if running {
+                        } else if animate && !thinking {
                             motion::activity(&caption)
                         } else {
                             muted(caption)
                         })
-                        .child(icon(if open { "down" } else { "right" }, MUTED))
-                        .on_click(cx.listener(move |b, _, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(t) = b.chat.get_mut(id) {
-                                if !t.expanded_activity.remove(&activity) {
-                                    t.expanded_activity.insert(activity);
-                                }
-                                cx.notify();
-                            }
-                        }));
+                        .when(!actions.is_empty(), |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(rgb(HOVER)))
+                                .child(motion::chevron(open, MUTED))
+                                .on_click(cx.listener(move |b, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(t) = b.chat.get_mut(id) {
+                                        if running {
+                                            t.studio.folded_activity = open.then_some(activity);
+                                            if open {
+                                                t.expanded_activity.remove(&activity);
+                                            }
+                                        } else if !t.expanded_activity.remove(&activity) {
+                                            t.expanded_activity.insert(activity);
+                                        }
+                                        cx.notify();
+                                    }
+                                }))
+                        });
                     reply = reply.child(
                         row()
                             .gap(px(8.))
                             .when(running, |el| el.child(avatar(action)))
-                            .child(header),
+                            .child(header)
+                            .when(running && open && !actions.is_empty(), |el| {
+                                el.child(
+                                    ghost()
+                                        .id(gpui::SharedString::from(format!(
+                                            "activity-mode-{key}-{}",
+                                            range.start
+                                        )))
+                                        .child(if detailed { "Summary" } else { "Details" })
+                                        .on_click(cx.listener(move |b, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(t) = b.chat.get_mut(id) {
+                                                if !t.expanded_activity.remove(&activity) {
+                                                    t.expanded_activity.insert(activity);
+                                                }
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                            }),
                     );
-                    if running && !thread.expanded_activity.contains(&activity) {
+                    if !open || actions.is_empty() {
+                        continue;
+                    }
+                    if running && !detailed {
                         reply = reply.child(self.activity_track(thread, &actions, last, cx));
-                    } else if open {
+                    } else {
                         let mut body = col()
                             .min_w_0()
                             .gap(px(6.))
                             .p(px(10.))
                             .bg(rgb(SURFACE))
                             .rounded(px(6.));
-                        if actions.is_empty() {
-                            body = body.child(muted(if running {
-                                "Preparing a response…"
-                            } else {
-                                "No further details available."
-                            }));
-                        }
                         for i in actions {
                             if let Some(detail) = details.get(&i) {
                                 body = body
@@ -1730,29 +1765,25 @@ impl Board {
 
     fn recent_menu(&self, chat: &Thread, cx: &mut Context<Self>) -> Div {
         let id = chat.id;
-        let mut menu =
-            select_list("recent-menu", 196.).on_mouse_down_out(cx.listener(|b, _, _, cx| {
-                if b.chat.draft.menu == "recent" {
-                    b.chat.draft.menu = "";
-                    cx.notify();
-                }
-            }));
+        let mut menu = context_list("recent-menu").on_mouse_down_out(cx.listener(|b, _, _, cx| {
+            if b.chat.draft.menu == "recent" {
+                b.chat.draft.menu = "";
+                cx.notify();
+            }
+        }));
         for (key, caption, url) in [
             ("issue", "Open issue", &chat.origin_issue),
             ("pr", "Open PR", &chat.pr),
         ] {
             if !url.is_empty() {
                 let url = url.clone();
-                menu = menu.child(
-                    select_option(key, false)
-                        .child(icon(key, self.accent.light).size(px(14.)))
-                        .child(label(caption, FG, 13.))
-                        .on_click(cx.listener(move |b, _, _, cx| {
-                            b.chat.draft.menu = "";
-                            b.open_target(&url, cx);
-                            cx.notify();
-                        })),
-                );
+                menu = menu.child(context_option(key, key, caption).on_click(cx.listener(
+                    move |b, _, _, cx| {
+                        b.chat.draft.menu = "";
+                        b.open_target(&url, cx);
+                        cx.notify();
+                    },
+                )));
             }
         }
         for (key, glyph, caption) in [
@@ -1761,26 +1792,15 @@ impl Board {
             ("delete", "trash", "Delete"),
         ] {
             let disabled = key == "delete" && chat.busy;
-            let color = if key == "delete" { RED } else { FG };
             menu = menu.child(
-                select_option(key, false)
-                    .child(icon(glyph, color).size(px(14.)))
-                    .child(label(caption, color, 13.))
+                context_option(key, glyph, caption)
                     .when(disabled, |el| el.opacity(0.45).cursor_default())
                     .when(!disabled, |el| {
                         el.on_click(cx.listener(move |b, _, _, cx| b.chat_action(id, key, cx)))
                     }),
             );
         }
-        div().absolute().child(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(self.chat.menu_position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(motion::dialog(menu, true)),
-            )
-            .with_priority(3),
-        )
+        context_popup(self.chat.menu_position, menu)
     }
     fn chat_action(&mut self, id: u64, action: &str, cx: &mut Context<Self>) {
         self.chat_mut().menu = "";

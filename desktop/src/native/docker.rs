@@ -14,10 +14,18 @@ enum Tab {
     Volumes,
 }
 
+#[derive(Clone, Copy)]
+struct Capacity {
+    checked: Instant,
+    cpu: Option<f64>,
+    ram: Option<f64>,
+}
+
 #[derive(Default)]
 struct Snapshot {
     engine: Engine,
     items: Vec<V>,
+    capacity: Option<Capacity>,
     stats: HashMap<String, V>,
     mounts: HashMap<String, Vec<String>>,
     warning: Option<String>,
@@ -299,7 +307,11 @@ impl Board {
         d.cache[tab as usize].loading = true;
         let generation = d.generation;
         let engine = d.engine.clone();
-        let task = cx.background_spawn(async move { engine.snapshot(tab) });
+        let capacity = d.cache[tab as usize]
+            .snapshot
+            .as_ref()
+            .and_then(|s| Some((s.engine.clone(), s.capacity?)));
+        let task = cx.background_spawn(async move { engine.snapshot(tab, capacity) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {

@@ -51,11 +51,11 @@ impl Indicator {
                     window.request_animation_frame();
                 }
                 // Keep the trailing end between the previous and current positions.
-                let limit = 42. * 4. * t * (1. - t);
+                let limit = 26. * 4. * t * (1. - t);
                 let stretch = (flight.from - y).clamp(-limit, limit);
                 let x = bounds.origin.x - px(4.);
-                for (width, extra, alpha) in [(8., 4., 14), (5., 2., 32), (2., 0., 245)] {
-                    let half = 8. + extra + stretch.abs() * 0.5;
+                for (width, extra, alpha) in [(6., 2., 16), (4., 1., 38), (2.5, 0., 245)] {
+                    let half = 6. + extra + stretch.abs() * 0.5;
                     window.paint_quad(
                         fill(
                             Bounds::new(

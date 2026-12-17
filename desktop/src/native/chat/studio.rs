@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Scene {
+    pub folded_activity: Option<(usize, usize)>,
     button: std::cell::Cell<Option<ButtonMotion>>,
     pub sent: Option<Instant>,
     pub attached: Option<Instant>,
@@ -16,6 +17,7 @@ pub(super) struct Scene {
 }
 impl Scene {
     pub fn begin(&mut self) {
+        self.folded_activity = None;
         self.delta = None;
         self.sent = Some(Instant::now());
         self.stopped = None;
@@ -72,6 +74,26 @@ impl Thread {
         self.studio.typed = Some(Instant::now())
     }
 }
+pub(super) fn thinking_wave(color: u32) -> Div {
+    row()
+        .h(px(16.))
+        .gap(px(2.))
+        .flex_none()
+        .children((0..5usize).map(|i| {
+            div()
+                .rounded_full()
+                .w(px(2.))
+                .bg(rgb(color))
+                .with_animation(("thinking", i), pulse(1350), move |el, t| {
+                    let crest = ((t - i as f32 * 0.1) * std::f32::consts::TAU)
+                        .cos()
+                        .max(0.)
+                        .powi(2);
+                    el.h(px(3. + crest * 9.)).opacity(0.42 + crest * 0.58)
+                })
+        }))
+}
+
 fn pulse(ms: u64) -> Animation {
     Animation::new(Duration::from_millis(ms))
         .repeat_synced()
@@ -365,6 +387,7 @@ impl Board {
         let mut track = col().pl(px(30.)).gap(px(1.));
         let color = self.accent.light;
         let paused = t.paused();
+        let animate = !paused && !cx.reduce_motion();
         for &i in steps.iter().rev().take(5).rev() {
             let running = i == last;
             let failed = t.partial.failed.contains(&i);
@@ -399,39 +422,48 @@ impl Board {
                 );
             } else if failed {
                 mark = mark.child(icon("close", RED))
-            } else {
+            } else if animate {
                 mark = mark.child(motion::tick(GREEN))
+            } else {
+                mark = mark.child(icon("check", GREEN))
             }
             if i != *steps.last().unwrap() {
-                mark = mark.child(
-                    div()
-                        .absolute()
-                        .top(px(17.))
-                        .w(px(1.))
-                        .bg(tinted(color, 75))
-                        .with_animation(
-                            "link",
-                            Animation::new(Duration::from_millis(190)),
-                            |el, t| el.h(px(9. * t)),
-                        ),
-                )
+                let link = div()
+                    .absolute()
+                    .top(px(17.))
+                    .w(px(1.))
+                    .bg(tinted(color, 75));
+                mark = if animate {
+                    mark.child(link.with_animation(
+                        "link",
+                        Animation::new(Duration::from_millis(190)),
+                        |el, t| el.h(px(9. * t)),
+                    ))
+                } else {
+                    mark.child(link.h(px(9.)))
+                };
             }
-            track = track.child(
-                row()
-                    .id(("step", i))
-                    .gap(px(8.))
-                    .h(px(26.))
-                    .child(mark)
-                    .child(label(step.to_owned(), if running { FG } else { MUTED }, 13.).truncate())
-                    .when(!detail.is_empty(), |el| {
-                        el.child(
-                            label(detail.to_owned(), DIM, 12.)
-                                .font_family("Geist Mono")
-                                .min_w_0()
-                                .truncate(),
-                        )
-                    }),
-            );
+            let line = row()
+                .rounded(px(5.))
+                .when(running && !paused, |el| el.bg(tinted(color, 16)))
+                .gap(px(8.))
+                .h(px(26.))
+                .child(mark)
+                .child(label(step.to_owned(), if running { FG } else { MUTED }, 13.).truncate())
+                .when(!detail.is_empty(), |el| {
+                    el.child(
+                        label(detail.to_owned(), DIM, 12.)
+                            .font_family("Geist Mono")
+                            .min_w_0()
+                            .truncate(),
+                    )
+                });
+            let wrapper = div().id(("step", i));
+            track = track.child(if animate {
+                wrapper.child(motion::chip("tool-enter", i, line))
+            } else {
+                wrapper.child(line)
+            });
         }
         let [passed, failed] = t.partial.tests;
         if passed + failed > 0 {

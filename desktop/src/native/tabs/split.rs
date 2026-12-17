@@ -20,10 +20,49 @@ pub(super) struct Slide {
     start: Instant,
 }
 impl Slide {
-    fn sample(&self, now: Instant) -> f32 {
-        let t = (now.duration_since(self.start).as_secs_f32() / 0.15).min(1.);
-        self.to + (self.from - self.to) * (1. - t).powi(3)
+    pub(super) fn at(value: f32, now: Instant) -> Self {
+        Self {
+            from: value,
+            to: value,
+            start: now,
+        }
     }
+    pub(super) fn progress(
+        &mut self,
+        dest: f32,
+        now: Instant,
+        ms: u64,
+        window: &mut Window,
+        cx: &App,
+    ) -> f32 {
+        if cx.reduce_motion() {
+            *self = Self::at(dest, now);
+            return dest;
+        }
+        let t = (now.duration_since(self.start).as_secs_f32() * 1000. / ms as f32).min(1.);
+        let value = self.to + (self.from - self.to) * (1. - t).powi(3);
+        if self.to != dest {
+            *self = Self {
+                from: value,
+                to: dest,
+                start: now,
+            };
+        }
+        if value != dest {
+            window.request_animation_frame()
+        }
+        value
+    }
+}
+pub(super) struct TabMotion {
+    position: Slide,
+    hover: Slide,
+    appear: Slide,
+}
+pub(super) struct Frame {
+    pub position: f32,
+    pub hover: f32,
+    pub appear: f32,
 }
 
 impl Tabs {
@@ -176,7 +215,12 @@ impl Tabs {
             }
         }
     }
-    pub(super) fn positions(&mut self, window: &mut Window, cx: &App) -> HashMap<usize, f32> {
+    pub(super) fn positions(
+        &mut self,
+        hovered: Option<usize>,
+        window: &mut Window,
+        cx: &App,
+    ) -> HashMap<usize, Frame> {
         if !cx.has_active_drag() {
             self.drag = None
         }
@@ -194,27 +238,27 @@ impl Tabs {
             .enumerate()
             .map(|(i, id)| {
                 let dest = i as f32;
-                let slide = self.slides.entry(id).or_insert(Slide {
-                    from: dest,
-                    to: dest,
-                    start: now,
+                let slide = self.slides.entry(id).or_insert_with(|| TabMotion {
+                    position: Slide::at(dest, now),
+                    hover: Slide::at(0., now),
+                    appear: Slide::at(0., now),
                 });
-                if slide.to != dest {
-                    *slide = Slide {
-                        from: slide.sample(now),
-                        to: dest,
-                        start: now,
-                    }
-                }
-                let pos = if cx.reduce_motion() {
-                    dest
-                } else {
-                    slide.sample(now)
-                };
-                if pos != dest {
-                    window.request_animation_frame()
-                }
-                (id, pos)
+                (
+                    id,
+                    Frame {
+                        position: slide
+                            .position
+                            .progress(dest, now, motion::FOLD_MS, window, cx),
+                        hover: slide.hover.progress(
+                            if hovered == Some(id) { 1. } else { 0. },
+                            now,
+                            motion::HOVER_MS,
+                            window,
+                            cx,
+                        ),
+                        appear: slide.appear.progress(1., now, motion::FOLD_MS, window, cx),
+                    },
+                )
             })
             .collect()
     }

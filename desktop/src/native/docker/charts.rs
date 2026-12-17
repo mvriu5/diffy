@@ -7,12 +7,18 @@ pub(super) struct History {
     total: Series,
     containers: HashMap<String, Series>,
 }
-type Series = VecDeque<(Instant, Metrics)>;
+#[derive(Default)]
+struct Series {
+    current: VecDeque<(Instant, Metrics)>,
+    previous: VecDeque<(Instant, Metrics)>,
+}
 
 #[derive(Clone, Copy)]
 struct Metrics {
     cpu: Option<f64>,
     ram: Option<f64>,
+    ram_limit: Option<f64>,
+    cpu_limit: Option<f64>,
 }
 
 fn number(raw: &str) -> Option<f64> {
@@ -41,6 +47,8 @@ fn memory(raw: &str) -> Option<f64> {
 }
 
 fn record(series: &mut Series, at: Instant, value: Metrics) {
+    let previous = &mut series.previous;
+    let series = &mut series.current;
     // Avoid joining two sessions with an invented line across an inactive interval.
     if series
         .back()
@@ -48,6 +56,7 @@ fn record(series: &mut Series, at: Instant, value: Metrics) {
     {
         series.clear();
     }
+    previous.clone_from(series);
     series.push_back((at, value));
     while series.len() > 60
         || series
@@ -58,18 +67,79 @@ fn record(series: &mut Series, at: Instant, value: Metrics) {
     }
 }
 
+type Sample = (f32, f64, Option<f64>);
+
+fn samples(series: &VecDeque<(Instant, Metrics)>, cpu: bool) -> Vec<Sample> {
+    let Some((now, _)) = series.back() else {
+        return Vec::new();
+    };
+    series
+        .iter()
+        .rev()
+        .map_while(|(at, value)| {
+            let age = now.duration_since(*at).as_secs_f32();
+            Some(if cpu {
+                (age, value.cpu?, value.cpu_limit)
+            } else {
+                (age, value.ram?, value.ram_limit)
+            })
+        })
+        .collect()
+}
+
+fn peak(points: &[Sample]) -> f64 {
+    points.iter().map(|p| p.1).fold(0., f64::max)
+}
+
+// Match each old reading to its new position. The new tip grows out of the
+// last reading, while evicted samples collapse into the left edge.
+fn interpolate(previous: &[Sample], current: &[Sample], cpu: bool, t: f32) -> Vec<(f32, f32)> {
+    if current.is_empty() {
+        return Vec::new();
+    }
+    let normalize = |points: &[Sample]| {
+        let span = points.last().map_or(1., |p| p.0.max(1.));
+        let scale = peak(points).max(if cpu { 1. } else { 1048576. });
+        move |p: Sample| (1. - p.0 / span, (p.1 / scale) as f32)
+    };
+    let end = normalize(current);
+    if previous.is_empty() || t >= 1. {
+        return current.iter().copied().map(end).collect();
+    }
+    let start = normalize(previous);
+    (0..current.len().max(previous.len() + 1))
+        .map(|i| {
+            let a = start(previous[i.saturating_sub(1).min(previous.len() - 1)]);
+            let b = end(current[i.min(current.len() - 1)]);
+            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+        })
+        .collect()
+}
+
+fn load_color(base: u32, pressure: f32) -> gpui::Rgba {
+    if pressure < 0.85 {
+        motion::blend(base, GOLD, ((pressure - 0.65) / 0.20).clamp(0., 1.))
+    } else {
+        motion::blend(GOLD, RED, ((pressure - 0.85) / 0.10).clamp(0., 1.))
+    }
+}
+
 impl History {
     pub(super) fn sample(&mut self, data: &Snapshot) {
         let now = Instant::now();
         let mut total = Metrics {
             cpu: Some(0.),
             ram: Some(0.),
+            cpu_limit: data.capacity.and_then(|c| c.cpu),
+            ram_limit: data.capacity.and_then(|c| c.ram),
         };
         for item in data.items.iter().filter(|item| running(item)) {
             let stat = data.stats.get(text(item, "Names"));
             let value = Metrics {
                 cpu: stat.and_then(|s| number(text(s, "CPUPerc").strip_suffix('%')?)),
                 ram: stat.and_then(|s| memory(text(s, "MemUsage"))),
+                ram_limit: stat.and_then(|s| memory(text(s, "MemUsage").split_once('/')?.1)),
+                cpu_limit: total.cpu_limit,
             };
             // Only display totals for complete measurements.
             total.cpu = total.cpu.zip(value.cpu).map(|(a, b)| a + b);
@@ -81,20 +151,26 @@ impl History {
             );
         }
         self.containers
-            .retain(|_, s| s.back().is_some_and(|(at, _)| *at == now));
+            .retain(|_, s| s.current.back().is_some_and(|(at, _)| *at == now));
         if data.items.is_empty() {
-            self.total.clear()
+            self.total = Series::default()
         } else {
             record(&mut self.total, now, total)
         }
     }
 
-    pub(super) fn charts(&self, id: Option<&str>, accent: u32) -> Option<Div> {
+    pub(super) fn charts(&self, id: Option<&str>, accent: u32, reduced: bool) -> Option<Div> {
         let series = match id {
             Some(id) => self.containers.get(id)?,
             None => &self.total,
         };
-        let now = series.back()?.0;
+        let now = series.current.back()?.0;
+        let progress = if reduced || series.previous.is_empty() {
+            1.
+        } else {
+            let t = (now.elapsed().as_secs_f32() / 0.65).min(1.);
+            t * t * (3. - 2. * t)
+        };
         let compact = id.is_some();
         let mut plots = row().gap(px(12.)).flex_none();
         let ram_color = if accent == 0x65aaff {
@@ -103,15 +179,28 @@ impl History {
             0x65aaff
         };
         for (cpu, title, color) in [(true, "CPU", accent), (false, "RAM", ram_color)] {
-            let points: Vec<_> = series
-                .iter()
-                .rev()
-                .map_while(|(at, value)| {
-                    let n = if cpu { value.cpu? } else { value.ram? };
-                    Some((now.duration_since(*at).as_secs_f32(), n))
-                })
-                .collect();
-            let peak = points.iter().map(|(_, n)| *n).fold(0., f64::max);
+            let points = samples(&series.current, cpu);
+            let peak = peak(&points);
+            let previous = if progress < 1. {
+                samples(&series.previous, cpu)
+            } else {
+                Vec::new()
+            };
+            let load = |p: &[Sample]| {
+                p.first()
+                    .and_then(|(_, n, limit)| limit.filter(|v| *v > 0.).map(|v| (n / v) as f32))
+            };
+            let pressure = match (load(&previous), load(&points)) {
+                (Some(a), Some(b)) => a + (b - a) * progress,
+                (_, value) => value.unwrap_or_default(),
+            };
+            let ink = load_color(color, pressure);
+            let tint = move |alpha: u8| gpui::Rgba {
+                a: f32::from(alpha) / 255.,
+                ..ink
+            };
+            let animating = !previous.is_empty() && !points.is_empty();
+            let curve = interpolate(&previous, &points, cpu, progress);
             let format = |n: f64| {
                 if cpu {
                     format!("{n:.1}%")
@@ -123,7 +212,7 @@ impl History {
             };
             let current = points
                 .first()
-                .map_or_else(|| "—".into(), |(_, value)| format(*value));
+                .map_or_else(|| "—".into(), |(_, value, _)| format(*value));
             let span = points.last().map_or(0., |p| p.0);
             let meta = match points.len() {
                 0 => "Unavailable".into(),
@@ -143,7 +232,7 @@ impl History {
                     .child(
                         row()
                             .gap(px(6.))
-                            .child(dot(color))
+                            .child(dot(color).bg(ink))
                             .child(label(title, MUTED, 12.))
                             .child(div().flex_1())
                             .child(
@@ -174,10 +263,12 @@ impl History {
                                 if points.is_empty() {
                                     return;
                                 }
-                                let scale = peak.max(if cpu { 1. } else { 1048576. });
-                                let x = |i: usize| width * (1. - points[i].0 / span.max(1.));
-                                let y = |i: usize| h * (1. - (points[i].1 / scale) as f32);
-                                if points.len() > 1 {
+                                if animating {
+                                    window.request_animation_frame();
+                                }
+                                let x = |i: usize| width * curve[i].0;
+                                let y = |i: usize| h * (1. - curve[i].1);
+                                if curve.len() > 1 {
                                     for area in [true, false] {
                                         let mut path = if area {
                                             PathBuilder::fill()
@@ -185,7 +276,7 @@ impl History {
                                             PathBuilder::stroke(px(2.))
                                         };
                                         path.move_to(xy(x(0), y(0)));
-                                        for i in 1..points.len() {
+                                        for i in 1..curve.len() {
                                             let mid = (x(i) + x(i - 1)) * 0.5;
                                             path.cubic_bezier_to(
                                                 xy(x(i), y(i)),
@@ -194,7 +285,7 @@ impl History {
                                             );
                                         }
                                         if area {
-                                            path.line_to(xy(x(points.len() - 1), h));
+                                            path.line_to(xy(x(curve.len() - 1), h));
                                             path.line_to(xy(width, h));
                                             path.close();
                                         }
@@ -204,12 +295,12 @@ impl History {
                                                     path,
                                                     linear_gradient(
                                                         180.,
-                                                        linear_color_stop(tinted(color, 90), 0.),
-                                                        linear_color_stop(tinted(color, 4), 1.),
+                                                        linear_color_stop(tint(90), 0.),
+                                                        linear_color_stop(tint(4), 1.),
                                                     ),
                                                 )
                                             } else {
-                                                window.paint_path(path, rgb(color))
+                                                window.paint_path(path, ink)
                                             }
                                         }
                                     }
@@ -221,7 +312,7 @@ impl History {
                                                 xy(width - r, y(0) - r),
                                                 size(px(r * 2.), px(r * 2.)),
                                             ),
-                                            tinted(color, alpha),
+                                            tint(alpha),
                                         )
                                         .corner_radii(px(r)),
                                     );
@@ -236,6 +327,23 @@ impl History {
         }
         Some(plots)
     }
+}
+
+#[test]
+fn chart_scrolls_and_rescales_without_jumping_when_peak_expires() {
+    let old = [(0., 10., None), (6., 20., None)];
+    let new = [(0., 5., None), (6., 10., None)];
+    let middle = interpolate(&old, &new, true, 0.5);
+    assert_eq!(middle, vec![(1., 0.5), (0.5, 0.75), (0., 1.)]);
+    assert_eq!(interpolate(&old, &new, true, 1.), vec![(1., 0.5), (0., 1.)]);
+    assert!(interpolate(&old, &[], true, 0.5).is_empty());
+}
+
+#[test]
+fn chart_color_tracks_capacity_independently_of_chart_peak() {
+    assert_eq!(load_color(GREEN, 0.5), rgb(GREEN));
+    assert_ne!(load_color(GREEN, 0.8), rgb(GREEN));
+    assert_eq!(load_color(GREEN, 1.), rgb(RED));
 }
 
 #[test]
@@ -261,10 +369,10 @@ fn partial_measurements_never_understate_total() {
         json!({"CPUPerc":"125%","MemUsage":"2MiB / 1GiB"}),
     );
     history.sample(&data);
-    assert_eq!(history.total.back().unwrap().1.cpu, None);
+    assert_eq!(history.total.current.back().unwrap().1.cpu, None);
     data.items.pop();
     history.sample(&data);
-    assert_eq!(history.total.back().unwrap().1.cpu, Some(125.));
+    assert_eq!(history.total.current.back().unwrap().1.cpu, Some(125.));
     assert_eq!(history.containers.len(), 1);
 }
 
@@ -278,25 +386,29 @@ fn history_keeps_a_bounded_window_and_breaks_after_a_pause() {
             start + Duration::from_secs(i * 6),
             Metrics {
                 cpu: Some((i % 13) as f64 * 10.),
+                ram_limit: None,
+                cpu_limit: None,
                 ram: Some((256 + i) as f64 * 1048576.),
             },
         );
     }
-    assert_eq!(history.total.len(), 51);
+    assert_eq!(history.total.current.len(), 51);
     assert_eq!(
-        history.total.front().unwrap().0,
+        history.total.current.front().unwrap().0,
         start + Duration::from_secs(240)
     );
-    assert!(history.charts(None, GREEN).is_some());
+    assert!(history.charts(None, GREEN, false).is_some());
     record(
         &mut history.total,
         start + Duration::from_secs(580),
         Metrics {
             cpu: None,
+            ram_limit: None,
+            cpu_limit: None,
             ram: None,
         },
     );
-    assert_eq!(history.total.len(), 1);
-    assert!(history.charts(None, GREEN).is_some());
-    assert!(history.charts(Some("missing"), GREEN).is_none());
+    assert_eq!(history.total.current.len(), 1);
+    assert!(history.charts(None, GREEN, false).is_some());
+    assert!(history.charts(Some("missing"), GREEN, false).is_none());
 }

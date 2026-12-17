@@ -51,6 +51,31 @@ pub(crate) fn select_option(id: impl Into<gpui::ElementId>, chosen: bool) -> gpu
         .when(chosen, |el| el.bg(rgb(HOVER)))
         .hover(|s| s.bg(rgb(ACTIVE)))
 }
+pub(crate) fn context_list(id: &'static str) -> gpui::Stateful<Div> {
+    select_list(id, 210.).gap(px(1.))
+}
+pub(crate) fn context_option(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static str,
+    caption: &'static str,
+) -> gpui::Stateful<Div> {
+    let danger = glyph == "trash";
+    select_option(id, false)
+        .gap(px(10.))
+        .child(icon(glyph, if danger { RED } else { MUTED }).size(px(15.)))
+        .child(label(caption, if danger { RED } else { FG }, 13.))
+}
+pub(crate) fn context_popup(position: gpui::Point<gpui::Pixels>, menu: gpui::Stateful<Div>) -> Div {
+    div().absolute().child(
+        gpui::deferred(
+            gpui::anchored()
+                .position(position)
+                .snap_to_window_with_margin(px(8.))
+                .child(motion::dialog(menu, true)),
+        )
+        .with_priority(3),
+    )
+}
 /// Floats a select's list right under the field it belongs to, above everything else.
 pub(crate) fn floating(list: impl IntoElement + Styled + 'static) -> Div {
     div().relative().child(

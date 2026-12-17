@@ -24,7 +24,7 @@ mod tests {
 
     fn check_inventory(engine: Engine) {
         for tab in [Tab::Containers, Tab::Images, Tab::Volumes] {
-            let data = engine.snapshot(tab).unwrap();
+            let data = engine.snapshot(tab, None).unwrap();
             if let Some(item) = data.items.first()
                 && tab != Tab::Containers
             {
@@ -266,7 +266,29 @@ impl Engine {
         Ok(self.clone())
     }
 
-    pub fn snapshot(&self, tab: Tab) -> Output<Snapshot> {
+    fn capacity(&self) -> Capacity {
+        // Query the actual Docker daemon (including WSL and remote contexts).
+        // Cache failed lookups too so a missing field never stalls every poll.
+        let info = self
+            .run(&["info", "--format", "{{.NCPU}} {{.MemTotal}}"], 3)
+            .unwrap_or_default();
+        let mut fields = info.split_whitespace();
+        let mut next = || {
+            fields
+                .next()?
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(|n| n as f64)
+        };
+        Capacity {
+            checked: Instant::now(),
+            cpu: next().map(|cores| cores * 100.),
+            ram: next(),
+        }
+    }
+
+    pub fn snapshot(&self, tab: Tab, cached: Option<(Engine, Capacity)>) -> Output<Snapshot> {
         let engine = self.resolve()?;
         let mut data = Snapshot {
             engine: engine.clone(),
@@ -278,6 +300,12 @@ impl Engine {
                 let raw = engine.run(&["ps", "-a", "--no-trunc", "--format", format], 15)?;
                 data.items = containers(&raw)?;
                 if data.items.iter().any(running) {
+                    data.capacity = cached
+                        .filter(|(source, c)| {
+                            *source == engine && c.checked.elapsed() < Duration::from_secs(60)
+                        })
+                        .map(|(_, c)| c)
+                        .or_else(|| Some(engine.capacity()));
                     match engine
                         .run(
                             &[

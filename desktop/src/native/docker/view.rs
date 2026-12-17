@@ -640,16 +640,27 @@ impl Board {
         }
         if count == 0 {
             list = list.child(
-                label(
-                    if needle.is_empty() {
-                        "No resources in this view."
-                    } else {
-                        "No matching resources."
-                    },
-                    MUTED,
-                    14.,
-                )
-                .p(px(20.)),
+                col()
+                    .items_center()
+                    .py(px(24.))
+                    .gap(px(6.))
+                    .child(motion::emblem(
+                        if needle.is_empty() {
+                            "package"
+                        } else {
+                            "search"
+                        },
+                        self.accent,
+                    ))
+                    .child(label(
+                        if needle.is_empty() {
+                            "No resources in this view."
+                        } else {
+                            "No matching resources."
+                        },
+                        MUTED,
+                        14.,
+                    )),
             );
         }
         list
@@ -763,7 +774,10 @@ impl Board {
                 .when(!data.items.is_empty(), |el| {
                     el.child(motion::running_bar(active, data.items.len()))
                 })
-                .children(d.history.charts(None, self.accent.light));
+                .children(
+                    d.history
+                        .charts(None, self.accent.light, cx.reduce_motion()),
+                );
             page = page.child(summary_card);
         }
         page = page.child(self.input(Field::DockerFilter));
@@ -975,7 +989,10 @@ impl Board {
             .px(px(16.))
             .pb(px(16.))
             .gap(px(9.))
-            .children(d.history.charts(Some(id), self.accent.light))
+            .children(
+                d.history
+                    .charts(Some(id), self.accent.light, cx.reduce_motion()),
+            )
             .child(information("Container ID", id))
             .child(information("Image", text(item, "Image")))
             .child(information(

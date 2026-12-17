@@ -1,6 +1,43 @@
 use super::*;
 use jiff::{Timestamp, Zoned, civil::Date};
 
+// A timeline in display order. GitHub's jobs endpoint doesn't expose dependencies.
+fn job_connector(id: u64, running: bool, reduce: bool) -> Div {
+    use gpui::{Animation, AnimationExt, relative};
+    div()
+        .absolute()
+        .left(px(16.))
+        .top(px(26.))
+        .bottom_0()
+        .w(px(2.))
+        .overflow_hidden()
+        .bg(if running {
+            tinted(GOLD, 0x55)
+        } else {
+            rgb(CONTROL_LINE)
+        })
+        .when(running && !reduce, |rail| {
+            rail.child(
+                div()
+                    .absolute()
+                    .w_full()
+                    .h(relative(0.42))
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(tinted(GOLD, 0), 0.),
+                        gpui::linear_color_stop(rgb(GOLD), 1.),
+                    ))
+                    .with_animation(
+                        ("job-flow", id as usize),
+                        Animation::new(std::time::Duration::from_millis(1300))
+                            .repeat()
+                            .with_max_fps(24.),
+                        |el, t| el.top(relative(1.42 * t - 0.42)),
+                    ),
+            )
+        })
+}
+
 fn workflow_approval(run: &V) -> bool {
     run["status"] == "action_required" || run["conclusion"] == "action_required"
 }
@@ -558,15 +595,16 @@ impl Board {
                 .id(("job", i))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(SURFACE)))
-                .child(motion::chevron(open, DIM))
                 .child(
                     row()
                         .size(px(14.))
+                        .flex_none()
                         .justify_center()
                         .rounded_full()
                         .bg(tinted(tint, 0x24))
                         .child(dot(tint)),
                 )
+                .child(motion::chevron(open, DIM))
                 .child(
                     label(text(job, "name").to_owned(), FG, 13.)
                         .font_weight(FontWeight::MEDIUM)
@@ -593,11 +631,33 @@ impl Board {
                     }
                     cx.notify()
                 }));
-            list = list.child(
-                div()
-                    .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
-                    .child(head),
-            );
+            let running = job["status"] == "in_progress";
+            let reduce = cx.reduce_motion();
+            let mut block = col()
+                .relative()
+                .flex_none()
+                .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
+                .child(head)
+                .when(i > 0, |el| {
+                    let live = running || jobs[i - 1]["status"] == "in_progress";
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(16.))
+                            .top(px(-1.))
+                            .h(px(13.))
+                            .w(px(2.))
+                            .bg(if live {
+                                tinted(GOLD, 0x55)
+                            } else {
+                                rgb(CONTROL_LINE)
+                            }),
+                    )
+                })
+                .when(i + 1 < jobs.len(), |el| {
+                    let live = running || jobs[i + 1]["status"] == "in_progress";
+                    el.child(job_connector(id, live, reduce))
+                });
             if open {
                 let mut steps = col().pl(px(30.)).pr(px(10.)).pb(px(10.));
                 let timeline = nodes(&job["steps"]);
@@ -659,7 +719,7 @@ impl Board {
                                 b.jobs.logs.remove(&id);
                                 b.fetch_log(name.clone(), id, cx);
                             }));
-                            list = list.child(div().id(("steps", i)).child(steps));
+                            list = list.child(block.child(div().id(("steps", i)).child(steps)));
                             continue;
                         }
                         None => {
@@ -671,7 +731,7 @@ impl Board {
                                     .child(bone(130., 10.))
                                     .child(bone(160., 10.)),
                             ));
-                            list = list.child(div().id(("steps", i)).child(steps));
+                            list = list.child(block.child(div().id(("steps", i)).child(steps)));
                             continue;
                         }
                     };
@@ -736,8 +796,9 @@ impl Board {
                             }),
                     );
                 }
-                list = list.child(div().id(("steps", i)).child(motion::reveal(steps)))
+                block = block.child(div().id(("steps", i)).child(motion::reveal(steps)))
             }
+            list = list.child(block);
         }
         body.child(list)
     }

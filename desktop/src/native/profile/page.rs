@@ -246,7 +246,14 @@ impl Board {
                     .child(motion::activity("Loading repositories…")),
             )
         } else if repos.items.is_empty() {
-            list = list.child(label("No repositories found.", MUTED, 13.).p(px(16.)))
+            list = list.child(
+                col()
+                    .items_center()
+                    .p(px(16.))
+                    .gap(px(6.))
+                    .child(motion::emblem("repo", self.accent))
+                    .child(label("No repositories found.", MUTED, 13.)),
+            )
         } else if repos.next.is_some() {
             list = list.child(
                 ghost()

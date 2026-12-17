@@ -126,6 +126,8 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "spark" => {
             r#"<path d="M6 3Q6.5 8 11 9Q6.5 10 6 15Q5.5 10 1 9Q5.5 8 6 3ZM12 1v5M9.5 3.5h5"/>"#
         }
+        "search" => r#"<circle cx="6.8" cy="6.8" r="4.9"/><path d="M10.5 10.5 14 14"/>"#,
+        "command" => r#"<path d="m2 4 4 4-4 4M8 12h6"/>"#,
         "check" => r#"<path d="M2.5 8.5 6 12 13.5 4.5"/>"#,
         "folder" => {
             r#"<path d="M1.5 4a1.5 1.5 0 0 1 1.5-1.5h3l2 2h5A1.5 1.5 0 0 1 14.5 6v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 12Z"/>"#
@@ -371,6 +373,7 @@ struct Board {
     collapsed: HashSet<String>,
     expanded: HashSet<String>,
     details: HashMap<String, details::Detail>,
+    row_menu: Option<(Arc<V>, gpui::Point<gpui::Pixels>)>,
     item_menu: Option<String>,
     panel: String,
     profile: profile::State,
@@ -1005,7 +1008,7 @@ impl Board {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.menu_position.take().is_some() {
+        if self.row_menu.take().is_some() || self.tabs.menu_position.take().is_some() {
             cx.notify();
             if e.keystroke.key == "escape" {
                 cx.stop_propagation();
@@ -1058,7 +1061,7 @@ impl Board {
         if self.panel.is_empty() && self.note_key(e, window, cx) {
             return;
         }
-        if self.palette_key(&e.keystroke, cx) {
+        if self.palette_key(&e.keystroke, window.viewport_size().height, cx) {
             return;
         }
         let typing = self.field_focused(window, cx);
@@ -1802,6 +1805,7 @@ impl Board {
         .when(!self.panel.is_empty(), |el| {
             el.child(self.overlay_layer(window, cx))
         })
+        .children(self.row_popup(cx))
         .children(self.input_alert(cx))
         .children(self.feedback_overlay(window, cx))
         .children(closing)

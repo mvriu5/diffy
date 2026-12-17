@@ -20,7 +20,22 @@ struct Entry {
     body: String,
     action: Action,
 }
+fn page_size(height: gpui::Pixels) -> usize {
+    ((f32::from(height) - 210.) / 38.).clamp(2., 9.) as usize
+}
+
 impl Entry {
+    fn glyph(&self) -> &'static str {
+        match self.kind {
+            "PR" => "pr",
+            "Issue" => "issue",
+            "Repository" => "repo",
+            "Note" => "note",
+            "Chat" => "discussion",
+            _ => "command",
+        }
+    }
+
     fn new(kind: &'static str, title: impl Into<String>, action: Action) -> Self {
         let title = title.into();
         Self {
@@ -241,7 +256,12 @@ impl Board {
         }
         cx.notify()
     }
-    pub(super) fn palette_key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(super) fn palette_key(
+        &mut self,
+        k: &gpui::Keystroke,
+        height: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let shortcut =
             k.key == "k" && (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt;
         if self.panel != "palette" {
@@ -257,8 +277,8 @@ impl Board {
                 }
                 "up" => self.palette.shift(-1),
                 "down" => self.palette.shift(1),
-                "pageup" => self.palette.shift(-6),
-                "pagedown" => self.palette.shift(6),
+                "pageup" => self.palette.shift(-(page_size(height) as isize)),
+                "pagedown" => self.palette.shift(page_size(height) as isize),
                 "enter" => self.run_palette(cx),
                 _ => return true,
             }
@@ -274,7 +294,7 @@ impl Board {
     ) -> Div {
         let s = &self.palette;
         let count = s.hits.len();
-        let limit = ((f32::from(viewport.height) - 210.) / 38.).clamp(2., 9.) as usize;
+        let limit = page_size(viewport.height);
         let start = (s.selected / limit) * limit;
         let mut list = col().gap(px(2.));
         for (i, &id) in s.hits.iter().enumerate().skip(start).take(limit) {
@@ -288,13 +308,36 @@ impl Board {
                     .cursor_pointer()
                     .gap(px(8.))
                     .when(i == s.selected, |el| el.bg(rgb(self.accent.dark)))
-                    .hover(|el| el.bg(rgb(ACTIVE)))
-                    .child(label(e.kind, self.accent.light, 12.).w(px(76.)).flex_none())
+                    .when(i != s.selected, |el| el.hover(|el| el.bg(rgb(ACTIVE))))
+                    .child(
+                        icon(
+                            e.glyph(),
+                            if i == s.selected {
+                                self.accent.light
+                            } else {
+                                MUTED
+                            },
+                        )
+                        .size(px(15.))
+                        .flex_none(),
+                    )
                     .child(
                         label(e.title.clone(), FG, 13.)
                             .flex_1()
                             .min_w_0()
                             .truncate(),
+                    )
+                    .child(
+                        label(
+                            e.kind,
+                            if i == s.selected {
+                                self.accent.light
+                            } else {
+                                MUTED
+                            },
+                            12.,
+                        )
+                        .flex_none(),
                     )
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.palette.selected = i;
@@ -303,11 +346,24 @@ impl Board {
             );
         }
         if count == 0 {
-            list = list.child(label("No matches", MUTED, 13.).p(px(12.)))
+            list = list.child(
+                col()
+                    .items_center()
+                    .gap(px(5.))
+                    .py(px(12.))
+                    .child(motion::emblem("search", self.accent))
+                    .child(heading("No matches"))
+                    .child(label(
+                        "Try a shorter search or type > for commands.",
+                        MUTED,
+                        13.,
+                    )),
+            )
         }
         let status = self.chat.catalog_status();
         let panel = dialog_card()
             .w(px(620.))
+            .max_w((viewport.width - px(36.)).max(px(300.)))
             .child(
                 row()
                     .justify_between()
@@ -337,11 +393,24 @@ impl Board {
             .child(
                 row()
                     .gap(px(8.))
-                    .child(label(
-                        "↑ ↓  Select     Enter  Open     >  Commands",
-                        MUTED,
-                        12.,
-                    ))
+                    .children(
+                        [("↑ ↓", "Select"), ("Enter", "Open"), (">", "Commands")]
+                            .into_iter()
+                            .map(|(key, action)| {
+                                row()
+                                    .gap(px(5.))
+                                    .child(
+                                        label(key, FG, 11.)
+                                            .bg(rgb(BG))
+                                            .border_1()
+                                            .border_color(rgb(CONTROL_LINE))
+                                            .rounded(px(4.))
+                                            .px(px(5.))
+                                            .py(px(2.)),
+                                    )
+                                    .child(label(action, MUTED, 12.))
+                            }),
+                    )
                     .child(div().flex_1())
                     .child(label(
                         format!("{} / {}", (s.selected + 1).min(count), count),

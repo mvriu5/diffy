@@ -190,6 +190,7 @@ impl Board {
                     .items_center()
                     .p(px(32.))
                     .gap(px(6.))
+                    .child(motion::emblem("search", self.accent))
                     .child(heading("No matching notes"))
                     .child(label("Try another title or phrase.", MUTED, 13.)),
             );

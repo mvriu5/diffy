@@ -93,6 +93,97 @@ impl RenderOnce for HomeLink {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Slide {
+    target: f32,
+    offset: f32,
+    start: Instant,
+}
+
+impl Slide {
+    fn advance(&mut self, target: f32, now: Instant) -> f32 {
+        let t = (now.duration_since(self.start).as_secs_f32() / 0.24).min(1.);
+        let remaining = self.offset * (1. - t).powi(3);
+        if self.target == target {
+            return remaining;
+        }
+        // Keep long jumps local so text never sweeps across unrelated cards.
+        self.offset = (self.target + remaining - target).clamp(-ROW_HEIGHT, ROW_HEIGHT);
+        self.target = target;
+        self.start = now;
+        self.offset
+    }
+}
+
+#[derive(IntoElement)]
+struct SortedRow {
+    key: gpui::SharedString,
+    y: f32,
+    view: Div,
+}
+
+impl RenderOnce for SortedRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if cx.reduce_motion() {
+            return self.view;
+        }
+        let now = Instant::now();
+        let state = window.use_keyed_state(self.key, cx, |_, _| {
+            Cell::new(Slide {
+                target: self.y,
+                offset: 0.,
+                start: now,
+            })
+        });
+        let state = state.read(cx);
+        let mut slide = state.get();
+        let dy = slide.advance(self.y, now);
+        state.set(slide);
+        if dy.abs() < 0.1 {
+            return self.view;
+        }
+        window.request_animation_frame();
+        self.view.relative().top(px(dy)).bg(rgb(BG))
+    }
+}
+
+#[derive(IntoElement)]
+struct StatusChange {
+    name: String,
+    color: u32,
+    view: Div,
+}
+
+impl RenderOnce for StatusChange {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if cx.reduce_motion() {
+            return self.view;
+        }
+        let key = (self.name, self.color);
+        let state = window.use_state(cx, |_, _| std::cell::RefCell::new((key.clone(), None)));
+        let mut state = state.read(cx).borrow_mut();
+        if state.0 != key {
+            *state = (key, Some(Instant::now()));
+        }
+        let Some(start) = state.1 else {
+            return self.view;
+        };
+        let t = (start.elapsed().as_secs_f32() / 0.32).min(1.);
+        if t >= 1. {
+            state.1 = None;
+            return self.view;
+        }
+        window.request_animation_frame();
+        let fade = (1. - t).powi(3);
+        self.view
+            .relative()
+            .top(px(4. * fade))
+            .opacity(1. - 0.55 * fade)
+            .rounded_full()
+            .bg(tinted(self.color, (56. * (1. - t)) as u8))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cache(std::cell::RefCell<Option<Snapshot>>);
 struct Snapshot {
@@ -193,6 +284,44 @@ impl Board {
         }
         sources
     }
+    pub(super) fn row_popup(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (item, position) = self.row_menu.as_ref()?;
+        let mut menu =
+            context_list("home-actions").on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                b.row_menu = None;
+                cx.notify();
+            }));
+        for (action, glyph, caption) in [
+            (
+                "open-item",
+                if pr(item) { "pr" } else { "issue" },
+                "Open in tab",
+            ),
+            ("open-repo", "repo", "Open repository"),
+            ("github", "open-external", "Open on GitHub"),
+            ("copy-url", "copy", "Copy link"),
+            ("copy-title", "copy", "Copy title"),
+        ] {
+            let item = item.clone();
+            menu = menu.child(context_option(action, glyph, caption).on_click(cx.listener(
+                move |b, _, _, cx| {
+                    cx.stop_propagation();
+                    b.row_menu = None;
+                    match action {
+                        "open-item" => b.open_item(&item, cx),
+                        "open-repo" => b.open_repo(repo(&item), cx),
+                        "github" => cx.open_url(text(&item, "url")),
+                        _ => cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            text(&item, if action == "copy-url" { "url" } else { "title" })
+                                .to_owned(),
+                        )),
+                    }
+                    cx.notify();
+                },
+            )));
+        }
+        Some(context_popup(*position, menu))
+    }
     fn item(
         &self,
         item: &Arc<V>,
@@ -201,7 +330,7 @@ impl Board {
         parent: bool,
         statuses: &HashMap<&str, Option<&Arc<V>>>,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> (Div, bool) {
         let id = text(item, "id").to_owned();
         let sub = parent_issue.is_some();
         let row_id = match parent_issue {
@@ -245,11 +374,14 @@ impl Board {
         .absolute()
         .inset_0();
         if !visible {
-            return div()
-                .relative()
-                .flex_none()
-                .h(px(if sub { CHILD_HEIGHT } else { ROW_HEIGHT }))
-                .child(measure);
+            return (
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(if sub { CHILD_HEIGHT } else { ROW_HEIGHT }))
+                    .child(measure),
+                false,
+            );
         }
         let mut line = row()
             .relative()
@@ -361,7 +493,18 @@ impl Board {
                 })
                 .when_some(
                     statuses.get(id.as_str()).copied().unwrap_or(Some(item)),
-                    |el, source| el.child(self.status_chip(source, &row_id, cx)),
+                    |el, source| {
+                        let status = self.status_of(source);
+                        el.child(StatusChange {
+                            name: text(status, "name").to_owned(),
+                            color: if status["name"].is_string() {
+                                editors::status_color(text(status, "color"))
+                            } else {
+                                DIM
+                            },
+                            view: self.status_chip(source, &row_id, cx),
+                        })
+                    },
                 ),
         );
         let state = text(
@@ -409,6 +552,7 @@ impl Board {
             );
         let data = item.clone();
         let hovered = item.clone();
+        let target = item.clone();
         let fold_key = row_id.clone();
         let result = col()
             .flex_none()
@@ -431,6 +575,16 @@ impl Board {
                 )
                 .id(gpui::SharedString::from(row_id.clone()))
                 .cursor_pointer()
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
+                        if b.panel.is_empty() && b.text_sel.is_none() {
+                            b.row_menu = Some((target.clone(), e.position));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                )
                 .on_hover(cx.listener(move |b, inside: &bool, _, cx| {
                     b.hover_task = None;
                     if *inside && !open && b.panel.is_empty() {
@@ -452,22 +606,25 @@ impl Board {
                     cx.notify()
                 })),
             );
-        result.children(self.foldable(&fold_key, open, || {
-            div()
-                .relative()
-                .child(self.item_detail(item, review, sub, cx))
-                .when(parent, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .left(px(INSET + 8.))
-                            .top_0()
-                            .bottom_0()
-                            .w(px(1.))
-                            .bg(rgb(CONTROL_LINE)),
-                    )
-                })
-        }))
+        (
+            result.children(self.foldable(&fold_key, open, || {
+                div()
+                    .relative()
+                    .child(self.item_detail(item, review, sub, cx))
+                    .when(parent, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(INSET + 8.))
+                                .top_0()
+                                .bottom_0()
+                                .w(px(1.))
+                                .bg(rgb(CONTROL_LINE)),
+                        )
+                    })
+            })),
+            true,
+        )
     }
     fn group(
         &self,
@@ -535,19 +692,36 @@ impl Board {
                     .collect::<Vec<_>>(),
             )
         };
+        let mut y = 0.;
         for item in items {
             let id = text(item, "id");
             if (grouped && dependency(item)) || nested.contains(id) {
                 continue;
             }
             let pulls = children.get(id);
-            group = group.child(self.item(item, review, None, pulls.is_some(), statuses, cx));
+            let (line, mut visible) = self.item(item, review, None, pulls.is_some(), statuses, cx);
+            let mut view = line;
             if let Some(pulls) = pulls {
+                view = col().flex_none().child(view);
                 for child in pulls {
-                    group = group.child(self.item(child, false, Some(item), false, statuses, cx))
+                    let (line, shown) = self.item(child, false, Some(item), false, statuses, cx);
+                    visible |= shown;
+                    view = view.child(line);
                 }
-                group = group.child(div().h(px(1.)))
+                view = view.child(div().h(px(1.)))
             }
+            // Track order within this group only. Expanding details or scrolling
+            // must not trigger movement. Keep linked PRs attached to their issue.
+            group = if visible {
+                group.child(SortedRow {
+                    key: format!("sort-{review}-{id}").into(),
+                    y,
+                    view,
+                })
+            } else {
+                group.child(view)
+            };
+            y += ROW_HEIGHT + pulls.map_or(0., |p| CHILD_HEIGHT * p.len() as f32 + 1.);
         }
         let deps: Vec<_> = items.iter().filter(|i| dependency(i)).collect();
         if grouped && !deps.is_empty() {
@@ -588,7 +762,7 @@ impl Board {
             group = group.children(self.foldable(&format!("deps{name}"), shown, || {
                 let mut list = col().w_full();
                 for item in &deps {
-                    list = list.child(self.item(item, review, None, false, statuses, cx))
+                    list = list.child(self.item(item, review, None, false, statuses, cx).0)
                 }
                 list
             }));
@@ -709,7 +883,7 @@ impl Board {
                     .items_center()
                     .mt(px(60.))
                     .gap(px(8.))
-                    .child(motion::emblem("check", self.accent))
+                    .child(motion::completed(self.accent))
                     .child(heading("You're all caught up"))
                     .child(label(
                         "No issues, pull requests or reviews to show.",
@@ -720,6 +894,33 @@ impl Board {
         }
         body
     }
+}
+
+#[test]
+fn reorder_starts_in_place_and_reverses_without_jumping() {
+    let start = Instant::now();
+    let mut slide = Slide {
+        target: ROW_HEIGHT,
+        offset: 0.,
+        start,
+    };
+    assert_eq!(slide.advance(ROW_HEIGHT, start), 0.);
+    assert_eq!(slide.advance(0., start), ROW_HEIGHT);
+    let mid = start + std::time::Duration::from_millis(120);
+    let position = slide.advance(0., mid);
+    assert_eq!(position, ROW_HEIGHT / 8.);
+    assert_eq!(slide.advance(ROW_HEIGHT, mid) + ROW_HEIGHT, position);
+    assert_eq!(
+        slide.advance(ROW_HEIGHT, mid + std::time::Duration::from_millis(240)),
+        0.
+    );
+    assert_eq!(
+        slide.advance(
+            ROW_HEIGHT * 20.,
+            mid + std::time::Duration::from_millis(250)
+        ),
+        -ROW_HEIGHT
+    );
 }
 
 #[test]

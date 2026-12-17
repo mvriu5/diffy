@@ -530,7 +530,7 @@ impl Board {
         let id = actions.id;
         let doc = self.notes.get(id)?;
         let mut menu =
-            select_list("note-actions", 210.).on_mouse_down_out(cx.listener(move |b, _, _, cx| {
+            context_list("note-actions").on_mouse_down_out(cx.listener(move |b, _, _, cx| {
                 if b.notes.actions.as_ref().is_some_and(|a| a.id == id) {
                     b.notes.actions = None;
                     cx.notify();
@@ -553,67 +553,47 @@ impl Board {
             ]
         };
         for (key, caption) in choices {
-            let color = if matches!(key, "delete" | "confirm") {
-                RED
-            } else {
-                FG
-            };
             let glyph = match key {
                 "pin" => "pin",
                 "cancel" => "close",
                 "delete" | "confirm" => "trash",
                 _ => "note",
             };
-            menu = menu.child(
-                select_option(key, false)
-                    .child(icon(glyph, color))
-                    .child(label(caption, color, 13.))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        cx.stop_propagation();
-                        if key == "delete" {
-                            if let Some(a) = b.notes.actions.as_mut() {
-                                a.confirming = true;
-                            }
-                        } else {
-                            b.notes.actions = None;
-                            match key {
-                                "confirm" => {
-                                    if b.notes.delete(id) {
-                                        b.notes.layout_revision += 1;
-                                        b.pulse.removed = Some((
-                                            std::time::Instant::now(),
-                                            "Note deleted".into(),
-                                        ));
-                                        b.tabs.close_note(id);
-                                        b.notes.notice = None;
-                                    } else {
-                                        b.error = Some("Could not delete the note.");
-                                    }
-                                }
-                                "pin" => {
-                                    if !b.notes.toggle_pin(id) {
-                                        b.error = Some("Could not update the pin.");
-                                    }
-                                }
-                                "pdf" | "md" => b.export_note(id, key == "pdf", cx),
-                                _ => {}
-                            }
+            menu = menu.child(context_option(key, glyph, caption).on_click(cx.listener(
+                move |b, _, _, cx| {
+                    cx.stop_propagation();
+                    if key == "delete" {
+                        if let Some(a) = b.notes.actions.as_mut() {
+                            a.confirming = true;
                         }
-                        cx.notify();
-                    })),
-            );
+                    } else {
+                        b.notes.actions = None;
+                        match key {
+                            "confirm" => {
+                                if b.notes.delete(id) {
+                                    b.notes.layout_revision += 1;
+                                    b.pulse.removed =
+                                        Some((std::time::Instant::now(), "Note deleted".into()));
+                                    b.tabs.close_note(id);
+                                    b.notes.notice = None;
+                                } else {
+                                    b.error = Some("Could not delete the note.");
+                                }
+                            }
+                            "pin" => {
+                                if !b.notes.toggle_pin(id) {
+                                    b.error = Some("Could not update the pin.");
+                                }
+                            }
+                            "pdf" | "md" => b.export_note(id, key == "pdf", cx),
+                            _ => {}
+                        }
+                    }
+                    cx.notify();
+                },
+            )));
         }
-        Some(
-            div().absolute().child(
-                gpui::deferred(
-                    gpui::anchored()
-                        .position(actions.position)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(menu),
-                )
-                .with_priority(3),
-            ),
-        )
+        Some(context_popup(actions.position, menu))
     }
 
     pub(super) fn note_options_button(&self, id: i64, cx: &mut Context<Self>) -> Div {

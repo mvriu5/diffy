@@ -170,6 +170,46 @@ pub(crate) fn running_bar(running: usize, total: usize) -> Div {
     )
 }
 
+// A single ripple when the last outstanding item disappears.
+pub(crate) fn completed(accent: settings::Accent) -> Div {
+    let mut scene = col()
+        .relative()
+        .flex_none()
+        .size(px(86.))
+        .items_center()
+        .justify_center();
+    for i in 0usize..2 {
+        scene = scene.child(
+            div()
+                .absolute()
+                .rounded_full()
+                .border_1()
+                .border_color(tinted(accent.light, 120))
+                .with_animation(
+                    ("complete-ring", i),
+                    Animation::new(Duration::from_millis(780)),
+                    move |el, t| {
+                        let p = ((t - i as f32 * 0.18) / 0.82).clamp(0., 1.);
+                        el.inset(px(20. * (1. - p).powi(2)))
+                            .opacity((1. - p).powi(2))
+                    },
+                ),
+        );
+    }
+    scene.child(
+        col()
+            .relative()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .size(px(50.))
+            .bg(rgb(accent.dark))
+            .border_1()
+            .border_color(tinted(accent.light, 115))
+            .child(check(accent.light)),
+    )
+}
+
 // Draw the page icon as a stack of small sheets. The back sheets slide out
 // from behind the front one, then the accent strokes write themselves in.
 pub(crate) fn emblem(symbol: &'static str, accent: settings::Accent) -> Div {

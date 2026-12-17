@@ -230,10 +230,13 @@ struct SavedPage {
 #[derive(Default)]
 pub(super) struct Tabs {
     pub(super) menu_position: Option<gpui::Point<gpui::Pixels>>,
+    menu_tab: Option<usize>,
+    count: Option<Slide>,
+    exiting: Option<(usize, String, std::time::Instant)>,
     pairs: Vec<[usize; 2]>,
     pub rendering: Option<usize>,
     drag: Option<Preview>,
-    slides: HashMap<usize, Slide>,
+    slides: HashMap<usize, TabMotion>,
     session_path: Option<std::path::PathBuf>,
     dirty: bool,
     sidebar: usize,
@@ -622,8 +625,18 @@ impl Tabs {
         });
     }
     fn close_all(&mut self) {
+        self.close_except(None);
+    }
+    fn close_except(&mut self, keep: Option<usize>) {
+        if keep.is_some_and(|id| !self.pages.iter().any(|page| page.id == id)) {
+            return;
+        }
+        self.exiting = None;
         self.menu_position = None;
         self.pages.retain_mut(|page| {
+            if Some(page.id) == keep {
+                return true;
+            }
             if let Some(review) = page.review.as_mut()
                 && (review.sending || review.unsaved())
             {
@@ -633,12 +646,13 @@ impl Tabs {
             false
         });
         self.drag = None;
-        self.slides.clear();
+        self.slides
+            .retain(|id, _| self.pages.iter().any(|page| page.id == *id));
         self.pairs.clear();
         self.back.clear();
         self.forward.clear();
-        let active = self
-            .active
+        let active = keep
+            .or(self.active)
             .filter(|id| self.pages.iter().any(|page| page.id == *id))
             .or_else(|| self.pages.first().map(|page| page.id));
         self.activate(active);
@@ -654,6 +668,9 @@ impl Tabs {
         }
         let sibling = self.partner(id);
         self.unpair(id);
+        if let Some((index, page)) = self.pages.iter().enumerate().find(|(_, p)| p.id == id) {
+            self.exiting = Some((index, page.title(), std::time::Instant::now()));
+        }
         self.slides.remove(&id);
         self.drag = None;
         self.pages.retain(|p| p.id != id);
@@ -679,21 +696,19 @@ impl Tabs {
     }
 }
 #[cfg(windows)]
-fn strip_width(viewport: f32, count: usize) -> f32 {
+fn strip_width(viewport: f32, count: f32) -> f32 {
     // Keep at least 48 px draggable even when the tabs fill the title bar.
     let available = viewport - SIDEBAR_WIDTH - 3. * WINDOW_BUTTON_WIDTH - 48.;
-    available.min(
-        NAV_WIDTH + count as f32 * MAX_TAB_WIDTH + count.saturating_sub(1) as f32 * MAX_TAB_GAP,
-    )
+    available.min(NAV_WIDTH + count * MAX_TAB_WIDTH + (count - 1.).max(0.) * MAX_TAB_GAP)
 }
 
 // The navigation controls take 16 px of padding, two 25 px buttons and two 3 px gaps.
 const NAV_WIDTH: f32 = 72.;
 const MAX_TAB_WIDTH: f32 = 222.;
 const MAX_TAB_GAP: f32 = 5.;
-fn tab_geometry(viewport: f32, count: usize) -> (f32, f32) {
+fn tab_geometry(viewport: f32, count: f32) -> (f32, f32) {
     let available = (viewport - NAV_WIDTH).max(0.);
-    let n = count.max(1) as f32;
+    let n = count.max(1.);
     let gap = (available / n * 0.06).min(MAX_TAB_GAP);
     let width = ((available - gap * (n - 1.)) / n).min(MAX_TAB_WIDTH);
     (width, gap)
@@ -704,11 +719,11 @@ fn tabs_fit_without_horizontal_scrolling() {
         for n in 1..=200 {
             #[cfg(windows)]
             let viewport = {
-                let strip = strip_width(viewport, n);
+                let strip = strip_width(viewport, n as f32);
                 assert!(strip + SIDEBAR_WIDTH + 3. * WINDOW_BUTTON_WIDTH + 48. <= viewport);
                 strip
             };
-            let (w, gap) = tab_geometry(viewport, n);
+            let (w, gap) = tab_geometry(viewport, n as f32);
             assert!(w > 0. && w <= 222.);
             assert!(w * n as f32 + gap * (n - 1) as f32 <= viewport - 72. + 0.01);
         }
@@ -1111,49 +1126,80 @@ impl Board {
                 gpui::MouseButton::Right,
                 cx.listener(|b, e: &gpui::MouseUpEvent, _, cx| {
                     cx.stop_propagation();
+                    b.tabs.menu_tab = None;
                     b.tabs.menu_position = Some(e.position);
                     cx.notify();
                 }),
             )
             .when_some(self.tabs.menu_position, |el, position| {
-                let menu = select_list("tab-actions", 172.)
+                let menu = context_list("tab-actions")
                     .on_mouse_down_out(cx.listener(|b, _, _, cx| {
                         b.tabs.menu_position = None;
                         cx.notify();
                     }))
+                    .when_some(self.tabs.menu_tab, |menu, id| {
+                        menu.child(
+                            context_option("close-tab-here", "close", "Close tab").on_click(
+                                cx.listener(move |b, _, _, cx| {
+                                    cx.stop_propagation();
+                                    b.tabs.close(id);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .when(self.tabs.pages.len() > 1, |menu| {
+                            menu.child(
+                                context_option("close-other-tabs", "close", "Close other tabs")
+                                    .on_click(cx.listener(move |b, _, _, cx| {
+                                        cx.stop_propagation();
+                                        b.tabs.close_except(Some(id));
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                    })
                     .child(
-                        select_option("close-all-tabs", false)
-                            .child(icon("close", MUTED))
-                            .child("Close all tabs")
-                            .on_click(cx.listener(|b, _, _, cx| {
+                        context_option("close-all-tabs", "close", "Close all tabs").on_click(
+                            cx.listener(|b, _, _, cx| {
                                 cx.stop_propagation();
                                 b.tabs.close_all();
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     );
-                el.child(
-                    div().absolute().child(
-                        gpui::deferred(
-                            gpui::anchored()
-                                .position(position)
-                                .snap_to_window_with_margin(px(8.))
-                                .child(menu),
-                        )
-                        .with_priority(3),
-                    ),
-                )
+                el.child(context_popup(position, menu))
             })
     }
 
     pub(super) fn tab_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let viewport = f32::from(window.viewport_size().width);
-        let positions = self.tabs.positions(window, cx);
+        let now = std::time::Instant::now();
+        let hovered = self
+            .tip_hover
+            .as_ref()
+            .and_then(|(key, _)| key.strip_prefix("peek-")?.parse().ok());
+        let positions = self.tabs.positions(hovered, window, cx);
+        let n = self.tabs.pages.len() as f32;
+        // Interpolate the slot count so existing tabs resize smoothly even at full width.
+        let count = self
+            .tabs
+            .count
+            .get_or_insert_with(|| Slide::at(n, now))
+            .progress(n, now, motion::FOLD_MS, window, cx);
+        let exit = self.tabs.exiting.as_ref().map_or(1., |(_, _, start)| {
+            (now.duration_since(*start).as_secs_f32() * 1000. / motion::FOLD_MS as f32).min(1.)
+        });
+        if cx.reduce_motion() || exit >= 1. {
+            self.tabs.exiting = None;
+        } else {
+            window.request_animation_frame();
+        }
         let tabs = &self.tabs;
-        if tabs.pages.is_empty() {
+        if tabs.pages.is_empty() && tabs.exiting.is_none() {
             return None;
         }
         #[cfg(windows)]
-        let viewport = strip_width(viewport, tabs.pages.len());
+        let viewport = strip_width(viewport, count);
         let mut bar = row()
             .w(px(viewport))
             .h(px(TAB_BAR_HEIGHT))
@@ -1180,12 +1226,14 @@ impl Board {
                     })),
             );
         }
-        let (width, gap) = tab_geometry(viewport, tabs.pages.len());
+        let (width, gap) = tab_geometry(viewport, count);
         let mut list = row()
             .flex_1()
             .min_w_0()
             .gap(px(gap))
             .id("tabs")
+            .relative()
+            .h(px(30.))
             .overflow_hidden()
             .on_drag_move(
                 cx.listener(move |b, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
@@ -1202,11 +1250,29 @@ impl Board {
                 b.tabs.drop_tab(drag.id);
                 cx.notify()
             }));
+        // Only retain a paint-only label during exit. The page and its handlers
+        // are removed immediately, including when a background tab is closed.
+        if let Some((index, title, _)) = &tabs.exiting {
+            list = list.child(
+                row()
+                    .absolute()
+                    .left(px(*index as f32 * (width + gap)))
+                    .top(px(6. * exit))
+                    .h(px(30.))
+                    .w(px(width * (1. - exit)))
+                    .overflow_hidden()
+                    .rounded(px(7.))
+                    .bg(rgb(ACTIVE))
+                    .opacity((1. - exit).powi(2))
+                    .child(label(title.clone(), MUTED, 13.).ml(px(8.)).truncate()),
+            );
+        }
         // A pair shares one frame but occupies two slots for drag hit testing.
         let mut group = None;
         for (index, page) in tabs.pages.iter().enumerate() {
             let id = page.id;
-            let shift = (positions[&id] - index as f32) * (width + gap);
+            let frame = &positions[&id];
+            let shift = (frame.position - index as f32) * (width + gap);
             let highlighted = tabs.drag.as_ref().is_some_and(|drag| drag.highlights(id));
             let pair = tabs.pair(id);
             let paired = pair.is_some();
@@ -1292,6 +1358,7 @@ impl Board {
                 )
                 .h(px(if paired { 26. } else { 30. }))
                 .w(px(width))
+                .when(!paired, |el| el.flex_none())
                 .min_w_0()
                 .overflow_hidden()
                 .px(px(if width < 50. {
@@ -1304,19 +1371,33 @@ impl Board {
                 .gap(px(if compact { 3. } else { 6. }))
                 .justify_center()
                 .rounded(px(7.))
-                .bg(rgb(if active { ACTIVE } else { BG }))
+                .bg(motion::blend(
+                    if active { ACTIVE } else { BG },
+                    HOVER,
+                    frame.hover,
+                ))
+                .opacity(frame.appear)
+                .top(px(6. * (1. - frame.appear)))
                 .when(!paired && width >= 6., |el| {
-                    el.border_1()
-                        .border_color(rgb(if active { CONTROL_LINE } else { LINE }))
+                    el.border_1().border_color(motion::blend(
+                        if active { CONTROL_LINE } else { LINE },
+                        if active {
+                            self.accent.light
+                        } else {
+                            CONTROL_LINE
+                        },
+                        frame.hover,
+                    ))
                 })
                 .cursor_pointer()
-                .hover(|s| s.border_color(rgb(CONTROL_LINE)))
                 .relative()
                 .when(!paired, |el| el.left(px(shift)))
                 .when(paired, |el| {
-                    el.rounded(px(5.))
-                        .bg(rgb(if active { self.accent.dark } else { BG }))
-                        .hover(|s| s.bg(rgb(HOVER)))
+                    el.rounded(px(5.)).bg(motion::blend(
+                        if active { self.accent.dark } else { BG },
+                        HOVER,
+                        frame.hover,
+                    ))
                 })
                 .when(!paired && highlighted, |el| {
                     el.border_color(rgb(self.accent.light))
@@ -1407,6 +1488,16 @@ impl Board {
                             })),
                     )
                 })
+                .on_mouse_up(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |b, e: &gpui::MouseUpEvent, _, cx| {
+                        cx.stop_propagation();
+                        b.hover_tip(&format!("peek-{id}"), false, cx);
+                        b.tabs.menu_tab = Some(id);
+                        b.tabs.menu_position = Some(e.position);
+                        cx.notify();
+                    }),
+                )
                 .on_mouse_down(
                     gpui::MouseButton::Middle,
                     cx.listener(move |b, _, _, cx| {
@@ -1983,6 +2074,22 @@ mod tests {
         assert!(tabs.pairs.is_empty() && tabs.back.is_empty() && tabs.forward.is_empty());
         tabs.save(0).unwrap();
         assert!(Tabs::load(file).pages.is_empty());
+    }
+    #[test]
+    fn close_others_keeps_clicked_tab_and_unsent_reviews() {
+        let mut tabs = Tabs::default();
+        tabs.open_note(10, "keep".into());
+        tabs.open_note(11, "close".into());
+        tabs.push(
+            Target::parse("https://github.com/o/r/pull/42").unwrap(),
+            None,
+            true,
+        );
+        tabs.review_by_id(3).unwrap().note = "draft".into();
+        tabs.close_except(Some(1));
+        assert_eq!(tabs.note_id(), Some(10));
+        assert_eq!(tabs.pages.len(), 2);
+        assert!(tabs.review_by_id(3).unwrap().close_blocked);
     }
     #[test]
     fn close_all_keeps_unsent_and_sending_reviews() {

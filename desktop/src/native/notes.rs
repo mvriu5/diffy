@@ -524,11 +524,9 @@ impl Board {
             );
         }
         const GAP: f32 = 18.;
-        let mut page = col().gap(px(GAP)).child(
+        let actions = || {
             row()
                 .gap(px(8.))
-                .child(heading("Notes"))
-                .child(div().flex_1())
                 .child(
                     button("Import .md")
                         .id("import-note")
@@ -540,7 +538,14 @@ impl Board {
                         .on_click(cx.listener(|b, _, _, cx| {
                             b.create_note(cx);
                         })),
-                ),
+                )
+        };
+        let mut page = col().gap(px(GAP)).child(
+            row()
+                .h(px(BUTTON_HEIGHT))
+                .child(heading("Notes"))
+                .child(div().flex_1())
+                .when(!self.notes.documents.is_empty(), |el| el.child(actions())),
         );
         if let Some((_, msg)) = self.notes.notice {
             page = page.child(label(msg, MUTED, 13.));
@@ -552,18 +557,19 @@ impl Board {
             return page.child(
                 self.empty_state(window, GAP)
                     .gap(px(8.))
-                    .child(sidebar_icon("notes", self.accent.light).size(px(28.)))
-                    .child(heading("No notes yet"))
+                    .child(motion::emblem("note", self.accent))
+                    .child(heading("Your first note"))
                     .child(label(
-                        "Create a Markdown note to save it on this device.",
+                        "Write in Markdown. Notes stay on this device.",
                         MUTED,
-                        13.,
-                    )),
+                        CONTROL,
+                    ))
+                    .child(motion::section(actions().mt(px(10.)), 2)),
             );
         }
         for (pinned, heading) in [(true, "Pinned"), (false, "Recent notes")] {
             let mut list = card();
-            let mut any = false;
+            let mut count = 0;
             for (index, doc) in self
                 .notes
                 .documents
@@ -571,7 +577,7 @@ impl Board {
                 .filter(|d| d.pinned == pinned)
                 .enumerate()
             {
-                any = true;
+                count += 1;
                 let id = doc.id;
                 let name = doc.name();
                 let excerpt: String = doc
@@ -637,13 +643,14 @@ impl Board {
                         })),
                 );
             }
-            if any {
-                page = page.child(
+            if count > 0 {
+                page = page.child(motion::section(
                     col()
                         .gap(px(8.))
-                        .child(label(heading, MUTED, 13.).font_weight(FontWeight::SEMIBOLD))
+                        .child(section_title(heading, count))
                         .child(list),
-                );
+                    usize::from(!pinned),
+                ));
             }
         }
         page

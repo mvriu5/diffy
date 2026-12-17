@@ -1,41 +1,4 @@
 use super::*;
-use std::sync::OnceLock;
-
-fn logo() -> Arc<gpui::Image> {
-    static LOGO: OnceLock<Arc<gpui::Image>> = OnceLock::new();
-    LOGO.get_or_init(|| {
-        Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            include_bytes!("../../windows/Assets/Logo310.png").to_vec(),
-        ))
-    })
-    .clone()
-}
-
-pub(super) fn app_icon(size: f32) -> Div {
-    // Match the rounded corners of the 310 px asset at both display sizes.
-    let radius = px(size * 73. / 310.);
-    div()
-        .relative()
-        .size(px(size))
-        .flex_none()
-        .child(img(logo()).size_full())
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(radius)
-                .border_1()
-                .border_color(gpui::rgba(0xffffff30))
-                .shadow(vec![gpui::BoxShadow {
-                    inset: true,
-                    color: gpui::rgba(0xffffff26).into(),
-                    offset: gpui::point(px(0.), px(size * 0.025)),
-                    blur_radius: px(size * 0.055),
-                    spread_radius: px(-1.),
-                }]),
-        )
-}
 
 impl Board {
     pub(super) fn login_screen(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -47,7 +10,7 @@ impl Board {
             .w_full()
             .max_w(px(440.))
             .gap(px(if small { 12. } else { 22. }))
-            .child(app_icon(if small { 86. } else { 144. }))
+            .child(pip::icon(self.accent, if small { 60. } else { 88. }))
             .child(
                 col()
                     .items_center()

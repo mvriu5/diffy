@@ -408,10 +408,15 @@ impl Board {
                             )
                         },
                     );
+                    let mut subtitle = text(item, "Image").to_owned();
+                    if stat.is_some() {
+                        subtitle.push_str("   ·   ");
+                        subtitle.push_str(text(item, "Status"));
+                    }
                     let entry = self.docker_row(
                         id.into(),
                         name,
-                        &format!("{}   ·   {}", text(item, "Image"), text(item, "Status")),
+                        &subtitle,
                         metric,
                         if active { GREEN } else { DIM },
                         cx,
@@ -575,13 +580,8 @@ impl Board {
             (Tab::Volumes, "Volumes"),
         ] {
             tabs = tabs.child(
-                ghost()
+                page_filter(name, tab == d.tab, self.accent)
                     .id(name)
-                    .child(name)
-                    .when(tab == d.tab, |el| {
-                        el.bg(rgb(self.accent.dark))
-                            .text_color(rgb(self.accent.light))
-                    })
                     .on_click(cx.listener(move |b, _, _, cx| {
                         if b.docker.tab != tab {
                             b.change_docker(tab, b.docker.engine.clone(), cx);
@@ -616,24 +616,29 @@ impl Board {
                 .values()
                 .filter_map(|s| text(s, "CPUPerc").trim_end_matches('%').parse::<f64>().ok())
                 .sum();
-            page = page.child(
-                card().p(px(16.)).child(
-                    row()
-                        .gap(px(16.))
-                        .child(summary("Containers", data.items.len(), FG))
-                        .child(summary("Running", active, GREEN))
-                        .child(summary("Stopped", data.items.len() - active, MUTED))
-                        .child(summary(
-                            "CPU",
-                            if data.stats.is_empty() {
-                                "—".into()
-                            } else {
-                                format!("{cpu:.1}%")
-                            },
-                            FG,
-                        )),
-                ),
-            );
+            page = page.child(motion::section(
+                card()
+                    .p(px(16.))
+                    .child(
+                        row()
+                            .gap(px(16.))
+                            .child(summary("Containers", data.items.len(), FG))
+                            .child(summary("Running", active, GREEN))
+                            .child(summary("Stopped", data.items.len() - active, MUTED))
+                            .child(summary(
+                                "CPU",
+                                if data.stats.is_empty() {
+                                    "—".into()
+                                } else {
+                                    format!("{cpu:.1}%")
+                                },
+                                FG,
+                            )),
+                    )
+                    .gap(px(14.))
+                    .child(motion::running_bar(active, data.items.len())),
+                0,
+            ));
         }
         page = page.child(self.input(Field::DockerFilter));
         if d.tab == Tab::Images {

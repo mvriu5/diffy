@@ -714,7 +714,9 @@ impl Board {
                 .push(run);
         }
         let mut area = col().gap(px(20.)).child(self.feed_header(cx));
-        for ((ordinary, done, std::cmp::Reverse(date)), runs) in groups {
+        for (index, ((ordinary, done, std::cmp::Reverse(date)), runs)) in
+            groups.into_iter().enumerate()
+        {
             let title = if !ordinary {
                 "Approval required".into()
             } else if done {
@@ -722,21 +724,29 @@ impl Board {
             } else {
                 "Running".into()
             };
-            let head = row()
-                .gap(px(4.))
-                .child(label(title, FG, 13.).font_weight(FontWeight::MEDIUM))
-                .child(label(runs.len().to_string(), DIM, 13.));
+            let head = section_title(title, runs.len())
+                .when(!ordinary, |el| el.child(warning()))
+                .when(ordinary && !done, |el| {
+                    el.child(motion::spin(
+                        icon("refresh", self.accent.light).size(px(13.)),
+                    ))
+                });
             let mut list = card();
             for (i, r) in runs.iter().enumerate() {
                 let Some(id) = r["id"].as_u64() else { continue };
                 let repo = text(&r["repository"], "full_name");
                 let open = self.jobs.run == Some(id);
                 let url = text(r, "html_url").to_string();
+                let workflow = text(r, "name");
                 let mut title = text(r, "display_title").to_owned();
+                if title.is_empty() {
+                    title = workflow.to_owned();
+                }
+                let show_workflow = !workflow.is_empty() && workflow != title;
                 if let Some(attempt) = r["run_attempt"].as_u64()
                     && attempt > 1
                 {
-                    title.push_str(&format!(" · Versuch {attempt}"))
+                    title.push_str(&format!(" · Attempt {attempt}"))
                 }
                 let branch = text(r, "head_branch");
                 let end = text(r, "updated_at");
@@ -748,7 +758,7 @@ impl Board {
                         if t.date() == now.date() {
                             notifications::ago(end)
                         } else {
-                            format!("{:02}:{:02} Uhr", t.hour(), t.minute())
+                            format!("{:02}:{:02}", t.hour(), t.minute())
                         }
                     })
                     .unwrap_or_default();
@@ -772,7 +782,9 @@ impl Board {
                 } else {
                     format!("running for {duration}")
                 };
-                let mut controls = row().w(px(116.)).justify_end();
+                let mut controls = row()
+                    .w(px(if self.compact { 76. } else { 96. }))
+                    .justify_end();
                 if !workflow_approval(r)
                     && (!done || color(r) == RED || r["conclusion"] == "cancelled")
                 {
@@ -819,7 +831,13 @@ impl Board {
                                     .max_w_full()
                                     .gap(px(CONTROL_GAP))
                                     .hover(|s| s.underline())
-                                    .child(label(text(r, "name").to_owned(), MUTED, TITLE))
+                                    .when(show_workflow, |el| {
+                                        el.child(
+                                            label(workflow.to_owned(), MUTED, TITLE)
+                                                .max_w(gpui::relative(0.35))
+                                                .truncate(),
+                                        )
+                                    })
                                     .child(
                                         label(title, FG, TITLE)
                                             .font_weight(FontWeight::MEDIUM)
@@ -880,10 +898,20 @@ impl Board {
                         })),
                 );
             }
-            area = area.child(col().gap(px(CONTROL_GAP)).child(head).child(list))
+            area = area.child(motion::section(
+                col().gap(px(CONTROL_GAP)).child(head).child(list),
+                index,
+            ))
         }
         if self.runs.is_empty() && self.feed.complete() {
-            area = area.child(label("No recent workflows", MUTED, 13.))
+            area = area.child(
+                col()
+                    .mt(px(60.))
+                    .items_center()
+                    .gap(px(8.))
+                    .child(motion::emblem("workflow", self.accent))
+                    .child(heading("No recent workflow runs")),
+            );
         }
         area
     }

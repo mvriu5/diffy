@@ -25,7 +25,48 @@ fn grain(review: bool) -> Arc<gpui::RenderImage> {
         })
         .clone()
 }
-pub(super) fn scene(review: bool, accent: settings::Accent) -> impl IntoElement {
+#[derive(Default)]
+pub(super) struct Wave {
+    page: Option<usize>,
+    start: Option<std::time::Instant>,
+}
+
+impl Wave {
+    pub(super) fn sample(
+        &mut self,
+        page: usize,
+        reduced: bool,
+        window: &mut Window,
+    ) -> Option<f32> {
+        if self.page.replace(page).is_some_and(|old| old != page) {
+            self.start = Some(std::time::Instant::now());
+        }
+        let t = self.start?.elapsed().as_secs_f32() / 0.54;
+        if reduced || t >= 1. {
+            self.start = None;
+            return None;
+        }
+        window.request_animation_frame();
+        Some(t)
+    }
+}
+
+// A narrow crest followed by a softer wake, originating at the navigation edge.
+fn crest(distance: f32, t: f32) -> f32 {
+    let delta = distance - (1. - (1. - t).powi(2)) * 1.32;
+    let width = if delta < 0. { 0.24 } else { 0.09 };
+    (1. - delta.abs() / width).max(0.).powi(2) * (1. - t * t)
+}
+
+#[test]
+fn wave_has_a_soft_wake_and_fades_out() {
+    let peak = 1.32 * 0.75;
+    assert!(crest(peak, 0.5) > crest(peak - 0.1, 0.5));
+    assert!(crest(peak - 0.1, 0.5) > crest(peak + 0.1, 0.5));
+    assert_eq!(crest(1.32, 1.), 0.);
+}
+
+pub(super) fn scene(review: bool, accent: settings::Accent, wave: Option<f32>) -> impl IntoElement {
     let noise = grain(review);
     canvas(
         |_, _, _| (),
@@ -87,6 +128,23 @@ pub(super) fn scene(review: bool, accent: settings::Accent) -> impl IntoElement 
                     } else {
                         7. + fade.clamp(0., 1.) * 19.
                     }) as u32;
+                    if let Some(t) = wave {
+                        let d = (dx / w + 0.5).hypot((dy / h + 0.25) * 0.65);
+                        let strength = crest(d, t);
+                        if strength > 0.01 {
+                            let radius = 1. + 1.35 * strength;
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(
+                                        center + point(px(dx - radius), px(dy - radius)),
+                                        size(px(2. * radius), px(2. * radius)),
+                                    ),
+                                    tinted(accent.light, (strength * 96.) as u8),
+                                )
+                                .corner_radii(px(radius)),
+                            );
+                        }
+                    }
                     if alpha > 0 {
                         window.paint_quad(
                             fill(

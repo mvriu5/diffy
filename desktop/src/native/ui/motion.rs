@@ -57,7 +57,7 @@ impl RenderOnce for Chevron {
     }
 }
 
-fn blend(from: u32, to: u32, p: f32) -> gpui::Rgba {
+pub(crate) fn blend(from: u32, to: u32, p: f32) -> gpui::Rgba {
     if p == 0. {
         return rgb(from);
     }
@@ -111,6 +111,171 @@ pub(crate) fn toggle(
                     .bg(thumb),
             )
         })
+}
+
+pub(crate) fn tab_light(id: usize, width: f32, color: u32) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .relative()
+                .h(px(2.))
+                .rounded_full()
+                .bg(rgb(color))
+                .child(
+                    div()
+                        .absolute()
+                        .inset(px(-3.))
+                        .rounded_full()
+                        .bg(tinted(color, 24)),
+                )
+                .with_animation(("tab-light", id), ease(260), move |el, t| {
+                    el.w(px(width * t)).opacity(t)
+                }),
+        )
+}
+
+// Only the first few groups participate. Long lists and scroll offsets stay stable.
+pub(crate) fn section(view: Div, index: usize) -> gpui::AnyElement {
+    if index >= 5 {
+        return view.into_any_element();
+    }
+    let delay = index as u64 * 32;
+    let duration = 240 + delay;
+    view.with_animation(
+        ("section", index),
+        Animation::new(Duration::from_millis(duration)),
+        move |el, t| {
+            let p = ((t * duration as f32 - delay as f32) / 240.).clamp(0., 1.);
+            let rest = (1. - p).powi(3);
+            el.relative().top(px(8. * rest)).opacity(1. - 0.8 * rest)
+        },
+    )
+    .into_any_element()
+}
+
+pub(crate) fn conversation(accent: settings::Accent) -> Div {
+    let reply = row()
+        .absolute()
+        .top(px(27.))
+        .w(px(60.))
+        .h(px(36.))
+        .justify_center()
+        .gap(px(5.))
+        .rounded(px(13.))
+        .rounded_br(px(3.))
+        .border_1()
+        .border_color(tinted(accent.light, 130))
+        .bg(rgb(accent.dark))
+        .shadow_md()
+        .children((0..3_usize).map(|i| {
+            dot(accent.light).size(px(5.)).with_animation(
+                ("typing", i),
+                Animation::new(Duration::from_millis(650)),
+                move |el, t| {
+                    let p = (t * 3. - 0.6 - i as f32 * 0.55).clamp(0., 1.);
+                    el.relative()
+                        .top(px(-4. * (std::f32::consts::PI * p).sin()))
+                        .opacity((p * 3.).min(1.))
+                },
+            )
+        }));
+    div()
+        .relative()
+        .flex_none()
+        .w(px(94.))
+        .h(px(68.))
+        .child(
+            col()
+                .absolute()
+                .left(px(4.))
+                .w(px(56.))
+                .h(px(36.))
+                .gap(px(5.))
+                .p(px(10.))
+                .rounded(px(13.))
+                .rounded_bl(px(3.))
+                .bg(rgb(SURFACE))
+                .border_1()
+                .border_color(rgb(CONTROL_LINE))
+                .child(div().h(px(2.)).rounded_full().bg(rgb(DIM)))
+                .child(div().w(px(21.)).h(px(2.)).rounded_full().bg(rgb(DIM)))
+                .with_animation("question", ease(320), |el, t| {
+                    el.top(px(16. - 12. * t)).opacity(t)
+                }),
+        )
+        .child(reply.with_animation("reply", ease(440), |el, t| {
+            el.left(px(18. + 13. * t)).opacity(t)
+        }))
+}
+
+pub(crate) fn running_bar(running: usize, total: usize) -> Div {
+    let share = running as f32 / total.max(1) as f32;
+    div().h(px(3.)).rounded_full().bg(rgb(CONTROL_LINE)).child(
+        div().h_full().rounded_full().bg(rgb(GREEN)).with_animation(
+            "running-share",
+            ease(460),
+            move |el, t| el.w(gpui::relative(share * t)),
+        ),
+    )
+}
+
+// Draw the page icon as a stack of small sheets. The back sheets slide out
+// from behind the front one, then the accent strokes write themselves in.
+pub(crate) fn emblem(symbol: &'static str, accent: settings::Accent) -> Div {
+    let mut stack = div().relative().flex_none().w(px(100.)).h(px(76.));
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        stack = stack.child(
+            div()
+                .absolute()
+                .top(px(14.))
+                .w(px(42.))
+                .h(px(46.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(tinted(accent.light, 65))
+                .bg(rgb(accent.dark))
+                .with_animation(("sheet-edge", i), ease(440), move |el, t| {
+                    el.left(px(29. + side * 22. * t)).opacity(t * 0.72)
+                }),
+        );
+    }
+    let mut sheet = col()
+        .absolute()
+        .left(px(24.))
+        .w(px(52.))
+        .h(px(60.))
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .rounded(px(11.))
+        .border_1()
+        .border_color(tinted(accent.light, 130))
+        .bg(rgb(SURFACE))
+        .shadow_md()
+        .child(icon(symbol, accent.light).size(px(22.)));
+    for (i, width) in [26., 16.].into_iter().enumerate() {
+        sheet = sheet.child(
+            div()
+                .h(px(2.))
+                .rounded_full()
+                .bg(tinted(accent.light, 115))
+                .with_animation(
+                    ("ink", i),
+                    Animation::new(Duration::from_millis(480)),
+                    move |el, t| {
+                        let p = (t * 2. - 0.5 - i as f32 * 0.45).clamp(0., 1.);
+                        el.w(px(width * (1. - (1. - p).powi(3))))
+                    },
+                ),
+        );
+    }
+    stack.child(sheet.with_animation("front-sheet", ease(320), |el, t| el.top(px(14. - 10. * t))))
 }
 
 pub(crate) fn page(view: Div, tab: usize) -> impl IntoElement {

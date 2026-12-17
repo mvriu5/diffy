@@ -754,6 +754,18 @@ impl Board {
             }
         }
     }
+    pub(super) fn open_repo(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.open_page(
+            Target {
+                path: path.to_owned(),
+                number: None,
+                pull: false,
+            },
+            None,
+            cx,
+        );
+    }
+
     pub(super) fn repo_link(
         &self,
         path: &str,
@@ -769,15 +781,7 @@ impl Board {
                     .hover(|s| s.underline())
                     .on_click(cx.listener(move |b, _, _, cx| {
                         cx.stop_propagation();
-                        b.open_page(
-                            Target {
-                                path: path.clone(),
-                                number: None,
-                                pull: false,
-                            },
-                            None,
-                            cx,
-                        );
+                        b.open_repo(&path, cx);
                     }))
             })
     }
@@ -1233,6 +1237,13 @@ impl Board {
                         highlighted && tabs.drag.as_ref().is_some_and(Preview::grouping),
                         |el| el.border_2(),
                     )
+                    .when(active && width >= 32. && !highlighted, |el| {
+                        el.child(motion::tab_light(
+                            id,
+                            (width * 0.46).min(68.),
+                            self.accent.light,
+                        ))
+                    })
                     .when(done && width >= 18., |el| {
                         el.child(
                             dot(0x54a7ff)

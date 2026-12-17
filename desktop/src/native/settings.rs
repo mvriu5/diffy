@@ -339,8 +339,9 @@ impl Board {
                             .when(selected, |el| el.child(icon("check", color.foreground()))),
                     )
                     .child(label(color.name, if selected { FG } else { MUTED }, 12.))
-                    .on_click(cx.listener(move |b, _, _, cx| {
+                    .on_click(cx.listener(move |b, _, window, cx| {
                         b.accent = color;
+                        pip::set_window_icon(window, color);
                         if portable::update(|file| file.accent = color.name.into()).is_err() {
                             b.error = Some("Could not save the color.")
                         }

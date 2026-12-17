@@ -1,6 +1,108 @@
 use super::*;
+use gpui::{canvas, fill, point};
+use std::{cell::Cell, rc::Rc, time::Instant};
+
+#[derive(Clone, Copy)]
+struct Flight {
+    page: usize,
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+
+impl Flight {
+    fn position(self, now: Instant) -> (f32, f32) {
+        let t = (now.duration_since(self.start).as_secs_f32() / 0.28).min(1.);
+        let p = 1. - (1. - t).powi(4) * (1. + 4. * t);
+        (self.from + (self.to - self.from) * p, t)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Indicator(Rc<Cell<Option<Flight>>>);
+
+impl Indicator {
+    fn marker(&self, page: usize, accent: settings::Accent) -> impl IntoElement + use<> {
+        let state = self.0.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let now = Instant::now();
+                let to = f32::from(bounds.center().y);
+                let mut flight = Flight {
+                    page,
+                    from: to,
+                    to,
+                    start: now,
+                };
+                if !cx.reduce_motion()
+                    && let Some(last) = state.get()
+                {
+                    if last.page != page {
+                        flight.from = last.position(now).0;
+                    } else if last.to == to {
+                        flight = last;
+                    }
+                }
+                state.set(Some(flight));
+                let (y, t) = flight.position(now);
+                let moving = flight.from != to && t < 1.;
+                if moving {
+                    window.request_animation_frame();
+                }
+                // Keep the trailing end between the previous and current positions.
+                let limit = 42. * 4. * t * (1. - t);
+                let stretch = (flight.from - y).clamp(-limit, limit);
+                let x = bounds.origin.x - px(4.);
+                for (width, extra, alpha) in [(8., 4., 14), (5., 2., 32), (2., 0., 245)] {
+                    let half = 8. + extra + stretch.abs() * 0.5;
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(x - px(width * 0.5), px(y + stretch * 0.5 - half)),
+                                size(px(width), px(2. * half)),
+                            ),
+                            tinted(accent.light, alpha),
+                        )
+                        .corner_radii(px(width * 0.5)),
+                    );
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+#[test]
+fn flight_reverses_without_jumping_and_settles() {
+    use std::time::Duration;
+    let start = Instant::now();
+    let flight = Flight {
+        page: 4,
+        from: 30.,
+        to: 68.,
+        start,
+    };
+    let turn = start + Duration::from_millis(95);
+    let y = flight.position(turn).0;
+    assert!(y > 30. && y < 68.);
+    let back = Flight {
+        page: 0,
+        from: y,
+        to: 30.,
+        start: turn,
+    };
+    assert_eq!(back.position(turn).0, y);
+    assert_eq!(back.position(turn + Duration::from_millis(300)), (30., 1.));
+}
+
 impl Board {
     pub(crate) fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let ready = self.api.is_some();
+        if self.tabs.current().is_some() {
+            self.navigation.0.set(None);
+        }
         let mut rail = col()
             .absolute()
             .left_0()
@@ -27,7 +129,7 @@ impl Board {
             if name == "notifications" {
                 rail = rail.child(div().flex_1());
                 for provider in ["codex", "claude"] {
-                    if self.connected(provider) {
+                    if ready && self.connected(provider) {
                         rail = rail.child(self.usage_circle(provider, cx));
                     }
                 }
@@ -44,16 +146,19 @@ impl Board {
                 .size(px(32.))
                 .flex_none()
                 .justify_center()
-                .cursor_pointer()
+                .when(ready, |el| el.cursor_pointer())
                 .rounded(px(BUTTON_RADIUS))
                 .when(active, |el| el.bg(rgb(self.accent.dark)))
-                .when(!active, |el| el.hover(|s| s.bg(rgb(ACTIVE))))
+                .when(active && name != "notifications", |el| {
+                    el.child(self.navigation.marker(index, self.accent))
+                })
+                .when(ready && !active, |el| el.hover(|s| s.bg(rgb(ACTIVE))))
                 .when(name == "profile", |el| {
                     el.child(self.avatar(&self.data.viewer).size(px(21.)))
                 })
                 .when(name != "profile", |el| {
                     let image = sidebar_icon(name, if active { self.accent.light } else { MUTED })
-                        .when(!active, |icon| {
+                        .when(ready && !active, |icon| {
                             icon.group_hover(name, |s| s.text_color(rgb(FG)))
                         });
                     if name == "notifications"
@@ -104,6 +209,10 @@ impl Board {
                         .bg(rgb(0x4493f8)),
                     )
                 });
+            if !ready {
+                rail = rail.child(control);
+                continue;
+            }
             if name == "notifications" {
                 rail = rail.child(
                     control

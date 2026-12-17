@@ -47,6 +47,48 @@ pub(crate) fn ghost() -> Div {
         .text_color(rgb(MUTED))
         .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
 }
+pub(crate) fn page_filter(title: &'static str, active: bool, accent: settings::Accent) -> Div {
+    button_base()
+        .relative()
+        .px(px(8.))
+        .child(title)
+        .when(!active, |el| {
+            el.text_color(rgb(MUTED))
+                .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG)))
+        })
+        .when(active, |el| {
+            el.bg(rgb(accent.dark))
+                .text_color(rgb(accent.light))
+                .hover(|s| s.bg(rgb(accent.dark)).text_color(rgb(accent.light)))
+                .child(motion::tab_light(0, 24., accent.light))
+        })
+}
+
+#[test]
+fn page_filters_build_in_both_states() {
+    for active in [false, true] {
+        let _ = page_filter("Issues", active, settings::Accent::named("Blue"));
+    }
+}
+
+pub(crate) fn section_title(title: impl Into<gpui::SharedString>, count: usize) -> Div {
+    row()
+        .gap(px(8.))
+        .child(label(title, MUTED, CONTROL).font_weight(FontWeight::SEMIBOLD))
+        .child(count_badge(count, DIM, ACTIVE))
+}
+
+pub(crate) fn count_badge(count: usize, color: u32, background: u32) -> Div {
+    label(count.to_string(), color, 11.)
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(px(17.))
+        .min_w(px(18.))
+        .text_center()
+        .px(px(5.))
+        .rounded(px(5.))
+        .bg(rgb(background))
+}
+
 pub(crate) fn dismiss() -> Div {
     ghost()
         .w(px(BUTTON_HEIGHT))

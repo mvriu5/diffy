@@ -295,9 +295,11 @@ impl Board {
         let mut head = row()
             .flex_wrap()
             .gap(px(8.))
-            .child(label("My workflow runs", FG, 15.).font_weight(FontWeight::SEMIBOLD));
+            .child(heading("Workflow runs"));
         if feed.loading && feed.show_loading() {
-            return head.child(motion::loading(label("Refreshing…", MUTED, 13.)));
+            head = head.child(motion::spin(
+                icon("refresh", self.accent.light).size(px(14.)),
+            ));
         }
         let trigger = ghost()
             .id("workflow-options")
@@ -305,8 +307,9 @@ impl Board {
             .px_0()
             .child("•••")
             .when(feed.menu, |el| el.bg(rgb(ACTIVE)))
+            .when(feed.loading, |el| el.opacity(0.5).cursor_default())
             .on_click(cx.listener(|b, _, _, cx| {
-                if !b.just_closed("workflow-options") {
+                if !b.feed.loading && !b.just_closed("workflow-options") {
                     b.feed.menu = !b.feed.menu;
                     cx.notify()
                 }

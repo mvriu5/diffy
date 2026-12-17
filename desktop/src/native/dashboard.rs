@@ -1,4 +1,97 @@
 use super::*;
+use std::{cell::Cell, time::Instant};
+
+#[derive(Clone, Copy)]
+struct Fade {
+    start: Instant,
+    from: f32,
+    to: f32,
+}
+
+impl Fade {
+    fn value(self, now: Instant) -> f32 {
+        let t = (now.duration_since(self.start).as_secs_f32() * 1000. / motion::COLOR_MS as f32)
+            .min(1.);
+        self.to + (self.from - self.to) * (1. - t).powi(3)
+    }
+}
+
+#[derive(IntoElement)]
+struct HomeLink {
+    text: String,
+    owner: Option<String>,
+    color: u32,
+    accent: u32,
+    arrow: bool,
+    meta: bool,
+}
+
+impl RenderOnce for HomeLink {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_state(cx, |_, _| {
+            Cell::new(Fade {
+                start: Instant::now(),
+                from: 0.,
+                to: 0.,
+            })
+        });
+        let fade = state.read(cx).get();
+        let t = if cx.reduce_motion() {
+            fade.to
+        } else {
+            fade.value(Instant::now())
+        };
+        if t != fade.to {
+            window.request_animation_frame();
+        }
+        let header = self.owner.is_some();
+        row()
+            .id("link-ink")
+            .min_w_0()
+            .h(px(24.))
+            .cursor_pointer()
+            .on_hover(move |inside, window, cx| {
+                let now = Instant::now();
+                let state = state.read(cx);
+                let from = state.get().value(now);
+                state.set(Fade {
+                    start: now,
+                    from,
+                    to: if *inside { 1. } else { 0. },
+                });
+                window.refresh();
+            })
+            .when_some(self.owner, |el, owner| {
+                el.child(
+                    label(owner, MUTED, TITLE)
+                        .text_color(motion::blend(MUTED, self.accent, t * 0.75))
+                        .truncate(),
+                )
+                .child(label("/", DIM, TITLE).mx(px(3.)).flex_none())
+            })
+            .child(
+                label(self.text, self.color, if self.meta { META } else { TITLE })
+                    .text_color(motion::blend(self.color, self.accent, t))
+                    .when(header, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .when(!header && !self.meta, |el| {
+                        el.font_weight(FontWeight::MEDIUM)
+                    })
+                    .min_w_0()
+                    .truncate(),
+            )
+            // Reserve the arrow's space so hovering never changes truncation or hit targets.
+            .when(self.arrow, |el| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .w(px(17.))
+                        .opacity(t)
+                        .pl(px(1. + 4. * t))
+                        .child(icon("arrow-right", self.accent).size(px(12.))),
+                )
+            })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Cache(std::cell::RefCell<Option<Snapshot>>);
@@ -31,6 +124,33 @@ impl Cache {
 }
 
 impl Board {
+    fn home_repo(&self, path: &str, header: bool, cx: &mut Context<Self>) -> Div {
+        let Some((owner, name)) = path.split_once('/') else {
+            return label(path.to_owned(), FG, TITLE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate();
+        };
+        let link = HomeLink {
+            text: if header { name } else { path }.to_owned(),
+            owner: header.then(|| owner.to_owned()),
+            color: if header { FG } else { DIM },
+            accent: self.accent.light,
+            arrow: header && !self.compact,
+            meta: !header,
+        };
+        let path = path.to_owned();
+        row().min_w_0().child(
+            row()
+                .id("home-repo")
+                .min_w_0()
+                .child(link)
+                .on_click(cx.listener(move |b, _, _, cx| {
+                    cx.stop_propagation();
+                    b.open_repo(&path, cx);
+                })),
+        )
+    }
+
     // A missing entry uses the row itself. None hides the PR chip when its issue is visible.
     pub(super) fn status_sources(&self) -> HashMap<&str, Option<&Arc<V>>> {
         let items: Vec<_> = self
@@ -135,7 +255,7 @@ impl Board {
             .relative()
             .group(gpui::SharedString::from(format!("row-{row_id}")))
             .child(measure)
-            .when(chosen && !open, |el| {
+            .when(chosen || open, |el| {
                 el.bg(rgb(self.accent.dark)).child(
                     div()
                         .absolute()
@@ -158,19 +278,8 @@ impl Board {
                         .bg(rgb(CONTROL_LINE)),
                 )
             })
-            .when(open, |el| {
-                el.bg(rgb(self.accent.dark)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb(self.accent.light)),
-                )
-            })
-            .when(self.panel.is_empty(), |el| {
-                el.child(self.hover.spot(open, self.accent))
+            .when(self.panel.is_empty() && !chosen && !open, |el| {
+                el.hover(|s| s.bg(rgb(HOVER)))
             })
             .w_full()
             .h(px(if sub { CHILD_HEIGHT } else { ROW_HEIGHT - 1. }))
@@ -190,45 +299,49 @@ impl Board {
                     .rounded_bl(px(SMALL_RADIUS)),
             )
         }
-        line = line.child(div().mr(px(4.)).child(icon(
-            if pr(item) { "pr" } else { "issue" },
-            if item["isDraft"] == true {
-                DIM
-            } else if chosen || open {
-                self.accent.light
-            } else {
-                MUTED
-            },
-        )));
+        line = line.child(
+            div().mr(px(4.)).child(
+                icon(
+                    if pr(item) { "pr" } else { "issue" },
+                    if item["isDraft"] == true {
+                        DIM
+                    } else if chosen || open {
+                        self.accent.light
+                    } else {
+                        MUTED
+                    },
+                )
+                .group_hover(format!("row-{row_id}"), |s| s.text_color(rgb(FG))),
+            ),
+        );
         if review
             || parent_issue.is_some_and(|issue| repo(issue) != repo(item))
             || (!pr(item) && !assigned_to(item, text(&self.data.viewer, "login")))
         {
             line = line.child(
-                self.repo_link(repo(item), DIM, META, cx)
-                    .max_w(px(if self.compact { 62. } else { 150. }))
-                    .truncate(),
+                self.home_repo(repo(item), false, cx)
+                    .max_w(px(if self.compact { 62. } else { 150. })),
             )
         }
         let target = item.clone();
         line = line
             .child(label(format!("#{}", number(item)), DIM, META).flex_none())
             .child(
-                label(
-                    text(item, "title").to_owned(),
-                    if sub { MUTED } else { FG },
-                    TITLE,
-                )
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .id(gpui::SharedString::from(format!("title-{row_id}")))
-                .hover(|s| s.underline())
-                .cursor_pointer()
-                .on_click(cx.listener(move |b, _, _, cx| {
-                    cx.stop_propagation();
-                    b.open_item(&target, cx)
-                })),
+                row()
+                    .min_w_0()
+                    .id(gpui::SharedString::from(format!("title-{row_id}")))
+                    .child(HomeLink {
+                        text: text(item, "title").to_owned(),
+                        owner: None,
+                        color: if sub { MUTED } else { FG },
+                        accent: self.accent.light,
+                        arrow: !self.compact,
+                        meta: false,
+                    })
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        cx.stop_propagation();
+                        b.open_item(&target, cx)
+                    })),
             );
         line = line.child(div().flex_1());
         let badges = self.reviewer_badges(item, &row_id, Some(format!("row-{row_id}")), cx);
@@ -354,20 +467,20 @@ impl Board {
                 .id(gpui::SharedString::from(key.clone()))
                 .cursor_pointer()
                 .bg(rgb(SURFACE))
+                .hover(|s| s.bg(rgb(HOVER)))
                 .px(px(INSET))
                 .gap(px(7.))
                 .h(px(ROW_HEIGHT))
                 .child(motion::chevron(!closed, DIM))
-                .child(
-                    self.repo_link(&key, FG, 14., cx)
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
+                .child(self.home_repo(&key, true, cx))
                 .child(div().flex_1())
                 .when(issues > 0, |el| {
-                    el.child(label(format!("{issues} Issues"), MUTED, 12.))
+                    let noun = if issues == 1 { "issue" } else { "issues" };
+                    el.child(label(format!("{issues} {noun}"), DIM, META).flex_none())
                 })
                 .when(prs > 0, |el| {
-                    el.child(label(format!("{prs} PRs"), MUTED, 12.))
+                    let noun = if prs == 1 { "PR" } else { "PRs" };
+                    el.child(label(format!("{prs} {noun}"), DIM, META).flex_none())
                 })
                 .on_click(cx.listener(move |b, _, _, cx| {
                     if !b.collapsed.contains(&key) {
@@ -431,7 +544,9 @@ impl Board {
                 row()
                     .id(gpui::SharedString::from(key.clone()))
                     .cursor_pointer()
-                    .bg(rgb(HOVER))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .border_t_1()
+                    .border_color(rgb(LINE))
                     .h(px(40.))
                     .px(px(INSET))
                     .gap(px(10.))
@@ -468,34 +583,24 @@ impl Board {
         if self.filter != 0 && counts[self.filter - 1] == 0 {
             self.filter = 0;
         }
-        let mut filters = row().h(px(BUTTON_HEIGHT)).gap(px(ICON_GAP));
-        for (position, (idx, count)) in counts
-            .into_iter()
-            .enumerate()
-            .filter(|(_, count)| *count > 0)
-            .enumerate()
-        {
-            if position > 0 {
-                filters = filters.child(label("·", DIM, 13.))
-            }
-            let name = ["Issues", "Pull Requests", "Reviews"][idx];
+        let mut filters = row().flex_wrap().gap(px(3.));
+        for (idx, count) in counts.into_iter().enumerate().filter(|(_, n)| *n > 0) {
+            let name = ["Issues", "Pull requests", "Reviews"][idx];
+            let active = self.filter == idx + 1;
             filters = filters.child(
-                div()
+                page_filter(name, active, self.accent)
+                    .id(("filter", idx))
                     .child(motion::count(
-                        label(
-                            format!("{count} {name}"),
-                            if self.filter == idx + 1 { FG } else { MUTED },
-                            CONTROL,
-                        )
-                        .font_weight(FontWeight::MEDIUM)
-                        .hover(|s| s.text_color(rgb(FG))),
+                        count_badge(
+                            count,
+                            if active { self.accent.light } else { FG },
+                            if active { BG } else { ACTIVE },
+                        ),
                         idx,
                         count,
                     ))
-                    .id(("filter", idx))
-                    .cursor_pointer()
                     .on_click(cx.listener(move |b, _, _, cx| {
-                        b.filter = if b.filter == idx + 1 { 0 } else { idx + 1 };
+                        b.filter = if active { 0 } else { idx + 1 };
                         cx.notify()
                     })),
             );
@@ -518,7 +623,7 @@ impl Board {
         let actions = row()
             .gap(px(CONTROL_GAP))
             .child(
-                button("New issue")
+                submit("+ New issue", self.accent, false)
                     .id("plus")
                     .when(self.api.is_some(), |el| {
                         el.on_click(cx.listener(|b, _, _, cx| b.action("plus", cx)))
@@ -527,6 +632,8 @@ impl Board {
             .child(refresh);
         let mut body = col().gap(px(GROUP_GAP)).child(
             row()
+                .flex_wrap()
+                .gap(px(6.))
                 .mb(px(4.))
                 .child(filters)
                 .child(div().flex_1())
@@ -541,17 +648,22 @@ impl Board {
         }
         let statuses = self.status_sources();
         let grouped = filtered_groups(data, self.filter, self.preferences.group_bots());
+        let mut index = 0;
         for section in self.preferences.order {
             use preferences::Section::*;
             match section {
                 Reviews if matches!(self.filter, 0 | 3) && !data.reviews.is_empty() => {
-                    body = body.child(self.group(
-                        "Review requested",
-                        data.reviews.iter().collect(),
-                        true,
-                        &statuses,
-                        cx,
+                    body = body.child(motion::section(
+                        self.group(
+                            "Review requested",
+                            data.reviews.iter().collect(),
+                            true,
+                            &statuses,
+                            cx,
+                        ),
+                        index,
                     ));
+                    index += 1;
                 }
                 Assigned | Other if self.filter != 3 => {
                     for ((other, name), rows) in &grouped {
@@ -560,15 +672,56 @@ impl Board {
                         }
                         let items = rows.clone();
                         if !items.is_empty() {
-                            body = body.child(self.group(name, items, false, &statuses, cx));
+                            body = body.child(motion::section(
+                                self.group(name, items, false, &statuses, cx),
+                                index,
+                            ));
+                            index += 1;
                         }
                     }
                 }
                 _ => {}
             }
         }
+        if index == 0 && !self.busy && self.polling.error.is_none() && self.error.is_none() {
+            body = body.child(
+                col()
+                    .items_center()
+                    .mt(px(60.))
+                    .gap(px(8.))
+                    .child(motion::emblem("check", self.accent))
+                    .child(heading("You're all caught up"))
+                    .child(label(
+                        "No issues, pull requests or reviews to show.",
+                        MUTED,
+                        CONTROL,
+                    )),
+            );
+        }
         body
     }
+}
+
+#[test]
+fn link_hover_reverses_at_current_color() {
+    let start = Instant::now();
+    let duration = std::time::Duration::from_millis(motion::COLOR_MS);
+    let enter = Fade {
+        start,
+        from: 0.,
+        to: 1.,
+    };
+    let turn = start + duration / 3;
+    let from = enter.value(turn);
+    assert!(from > 0. && from < 1.);
+    let leave = Fade {
+        start: turn,
+        from,
+        to: 0.,
+    };
+    assert_eq!(leave.value(turn), from);
+    assert_eq!(leave.value(turn + duration), 0.);
+    assert_eq!(enter.value(start + duration), 1.);
 }
 
 #[test]

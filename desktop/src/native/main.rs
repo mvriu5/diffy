@@ -27,6 +27,7 @@ mod notifications;
 mod palette;
 mod panels;
 mod pipeline;
+mod pip;
 mod portable;
 mod preferences;
 mod profile;
@@ -267,6 +268,8 @@ const FIELDS: [(Field, &str, bool); 19] = [
 type DashboardRows = Vec<(String, Arc<V>)>;
 #[derive(Default)]
 struct Board {
+    navigation: sidebar::Indicator,
+    page_wave: ambient::Wave,
     #[cfg(any(windows, target_os = "macos"))]
     backgrounded: bool,
     #[cfg(windows)]
@@ -552,8 +555,10 @@ impl Board {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let config = portable::load();
+        let accent = settings::Accent::named(&config.accent);
+        pip::set_window_icon(window, accent);
         let mut board = Self {
-            accent: settings::Accent::named(&config.accent),
+            accent,
             preferences: config.preferences.normalized(),
             signed_out: github::signed_out(),
             focus: Some(focus),
@@ -1284,7 +1289,7 @@ fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 }
 
 #[cfg(windows)]
-fn titlebar(window: &Window, tabs: Option<Div>) -> Div {
+fn titlebar(window: &Window, tabs: Option<Div>, accent: settings::Accent) -> Div {
     use gpui::WindowControlArea::{Close, Drag, Max, Min};
 
     // GPUI maps these regions to native Windows hit tests, including Snap Layouts.
@@ -1305,7 +1310,7 @@ fn titlebar(window: &Window, tabs: Option<Div>) -> Div {
                 .pt(px(CONTENT_INSET))
                 .justify_center()
                 .window_control_area(Drag)
-                .child(login::app_icon(20.)),
+                .child(pip::icon(accent, 20.)),
         )
         .children(tabs)
         .child(div().flex_1().h_full().window_control_area(Drag))
@@ -1349,7 +1354,7 @@ impl Render for Board {
             };
             col()
                 .size_full()
-                .child(self.tab_header(titlebar(window, tabs), cx))
+                .child(self.tab_header(titlebar(window, tabs, self.accent), cx))
                 .child(content)
         };
         content
@@ -1357,6 +1362,33 @@ impl Render for Board {
 }
 
 impl Board {
+    fn workspace_row(&self, content: Div, cx: &mut Context<Self>) -> Div {
+        row()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(rgb(SURFACE))
+            .p(px(CONTENT_INSET))
+            .pl(px(SIDEBAR_WIDTH))
+            .child(content)
+            .child(self.sidebar(cx))
+    }
+
+    fn page_frame(&self, wide: bool, wave: Option<f32>) -> Div {
+        col()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .bg(rgb(BG))
+            .border(px(CONTENT_BORDER))
+            .border_color(rgb(LINE))
+            .rounded(px(DIALOG_RADIUS))
+            .child(ambient::scene(wide, self.accent, wave))
+    }
+
     fn page_content(
         &mut self,
         content_width: f32,
@@ -1368,6 +1400,11 @@ impl Board {
         let detail = self.tabs.current();
         let has_detail = detail.is_some();
         let page_id = detail.map_or(self.tab, |t| t.id + 7);
+        let wave = if secondary {
+            None
+        } else {
+            self.page_wave.sample(page_id, cx.reduce_motion(), window)
+        };
         let (scroll, fade) = detail.map_or_else(
             || {
                 (
@@ -1445,17 +1482,8 @@ impl Board {
                 _ => self.home(cx),
             }))
         }
-        let frame = col()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .bg(rgb(BG))
-            .border(px(CONTENT_BORDER))
-            .border_color(rgb(LINE))
-            .rounded(px(DIALOG_RADIUS))
-            .child(ambient::scene(wide, self.accent))
+        let frame = self
+            .page_frame(wide, wave)
             .when(!has_detail && self.tab == 0, |el| {
                 el.children(self.push_banners(cx).map(|banners| {
                     col()
@@ -1575,20 +1603,25 @@ impl Board {
             .text_size(px(14.))
             .line_height(px(20.));
         if self.api.is_none() && self.polling.refreshing {
-            return root.child(
-                col()
-                    .w_full()
-                    .max_w(px(912.))
-                    .mx_auto()
-                    .pt(px(PAGE_TOP))
-                    .when(self.polling.show_loading(), |el| {
-                        el.child(motion::loading(skeleton(false)))
-                    }),
-            );
+            let content = self
+                .page_frame(false, None)
+                .pl(px(PAGE_LEFT))
+                .pr(px(PAGE_RIGHT))
+                .when(self.polling.show_loading(), |el| {
+                    el.child(
+                        col()
+                            .w_full()
+                            .max_w(px(912.))
+                            .mx_auto()
+                            .pt(px(PAGE_TOP))
+                            .child(motion::loading(skeleton(false))),
+                    )
+                });
+            return root.child(self.workspace_row(content, cx));
         }
         if self.api.is_none() {
             return root
-                .child(ambient::scene(false, self.accent))
+                .child(ambient::scene(false, self.accent, None))
                 .child(self.login_screen(window, cx));
         }
         self.sync_tabs(cx);
@@ -1655,16 +1688,7 @@ impl Board {
         #[cfg(not(windows))]
         let root = root.children(self.tab_strip(window, cx));
         root.child(
-            row()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .bg(rgb(SURFACE))
-                .p(px(CONTENT_INSET))
-                .pl(px(SIDEBAR_WIDTH))
-                .child(content)
-                .child(self.sidebar(cx))
+            self.workspace_row(content, cx)
                 .when(self.notifications.open && self.panel.is_empty(), |row| {
                     row.child(self.notification_popover(window, cx))
                 }),

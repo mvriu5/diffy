@@ -198,31 +198,52 @@ impl Board {
             .get(index)
             .map(Turn::document)
             .unwrap_or(&thread.inspector.live_components);
+        let live = index == thread.turns.len();
+        let paused = live && thread.followups.as_ref().is_some_and(|f| f.inbox.paused());
         let (text, steps, details, active) = if let Some(turn) = thread.turns.get(index) {
             (&turn.text, &turn.steps, &turn.details, false)
         } else {
             let p = &thread.partial;
-            let paused = thread
-                .followups
-                .as_ref()
-                .is_some_and(|live| live.inbox.paused());
             (&p.text, &p.steps, &p.details, p.active && !paused)
         };
+        let action = if live
+            && !paused
+            && !cx.reduce_motion()
+            && !thread.waiting()
+            && thread.cancel.as_ref().is_some_and(|c| !c.load(Ordering::Relaxed))
+        {
+            pip::Action::current(&thread.partial)
+        } else {
+            pip::Action::Still
+        };
         let mut reply = col().min_w_0().gap(px(10.));
-        if index == thread.turns.len() && !thread.partial.plan.is_empty() {
+        if live && !thread.partial.plan.is_empty() {
             reply = reply.child(self.live_plan(&thread.partial.plan, cx));
         }
         for entry in timeline(text, steps, messages) {
             match entry {
                 Entry::Text(range) => {
                     let start = range.start;
-                    reply = reply.child(self.chat_answer(
+                    let pose = if !active && range.end == text.len() {
+                        action
+                    } else {
+                        pip::Action::Still
+                    };
+                    let answer = self.chat_answer(
                         &format!("{key}-{start}"),
                         &text[range],
                         start,
                         doc,
                         cx,
-                    ));
+                    );
+                    reply = reply.child(
+                        row()
+                            .items_start()
+                            .min_w_0()
+                            .gap(px(8.))
+                            .child(pip::chat(self.accent, pose))
+                            .child(answer.flex_1()),
+                    );
                 }
                 Entry::Message(i) => {
                     reply = reply.child(self.user_message(thread, anchor + i, cx));
@@ -283,7 +304,11 @@ impl Board {
                                 cx.notify();
                             }
                         }));
-                    reply = reply.child(row().child(header));
+                    reply = reply.child(
+                        row().gap(px(8.))
+                            .when(running, |el| el.child(pip::chat(self.accent, action)))
+                            .child(header),
+                    );
                     if open {
                         let mut body = col()
                             .min_w_0()
@@ -1813,7 +1838,7 @@ impl Board {
                     .items_center()
                     .mt(px(56.))
                     .gap(px(12.))
-                    .child(icon("discussion", self.accent.light).size(px(28.)))
+                    .child(motion::conversation(self.accent))
                     .child(
                         label("What can I help you with?", FG, 24.)
                             .line_height(px(32.))
@@ -1835,22 +1860,33 @@ impl Board {
             .into_iter()
             .enumerate()
             {
-                examples = examples.child(ghost().id(("sample", i)).child(caption).on_click(
-                    cx.listener(move |b, _, _, cx| {
-                        b.chat_mut().prompt = prompt.into();
-                        b.autofocus = Some(Field::Prompt);
-                        cx.notify();
-                    }),
+                let symbol = ["review-tab", "pencil", "shield"][i];
+                examples = examples.child(motion::section(
+                    div().child(
+                        button_base()
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .bg(rgb(SURFACE))
+                            .hover(|s| {
+                                s.bg(rgb(self.accent.dark))
+                                    .border_color(rgb(self.accent.light))
+                            })
+                            .id(("sample", i))
+                            .child(icon(symbol, self.accent.light).size(px(14.)))
+                            .child(caption)
+                            .on_click(cx.listener(move |b, _, _, cx| {
+                                b.chat_mut().prompt = prompt.into();
+                                b.autofocus = Some(Field::Prompt);
+                                cx.notify();
+                            })),
+                    ),
+                    i + 1,
                 ));
             }
             page = page.child(examples);
             let threads = &self.chat.store.threads;
             if !threads.is_empty() {
-                page = page.child(
-                    label("Recent chats", MUTED, 13.)
-                        .mt(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                );
+                page = page.child(section_title("Recent chats", threads.len()).mt(px(18.)));
                 let mut list = card();
                 for chat in threads
                     .iter()

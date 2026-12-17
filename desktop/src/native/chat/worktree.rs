@@ -566,12 +566,7 @@ impl Board {
     pub(crate) fn chat_header(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         if t.id == 0 {
-            return row()
-                .justify_end()
-                .flex_none()
-                .px(px(18.))
-                .pt(px(8.))
-                .child(self.inspector_toggle(cx));
+            return div();
         }
         let mut controls = row().flex_wrap().gap(px(5.));
         if let Some(tree) = &t.tree {

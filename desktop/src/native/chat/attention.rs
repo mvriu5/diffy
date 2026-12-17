@@ -17,7 +17,7 @@ impl Thread {
         })
     }
 
-    fn waiting(&self) -> bool {
+    pub(super) fn waiting(&self) -> bool {
         self.pending_input
             || (self.partial.permission.is_some()
                 && self

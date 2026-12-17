@@ -22,7 +22,7 @@ pub(super) struct Pulse {
     events: Vec<(&'static str, String, Destination)>,
     pub highlights: HashMap<String, Instant>,
     pub merged: Option<Instant>,
-    pub saved: Option<Instant>,
+    confirmation: Option<(Instant, &'static str)>,
     pub removed: Option<(Instant, String)>,
 }
 fn now() -> i64 {
@@ -43,6 +43,10 @@ fn file(login: &str) -> Option<std::path::PathBuf> {
     )
 }
 impl Pulse {
+    pub(super) fn confirm(&mut self, message: &'static str) {
+        self.confirmation = Some((Instant::now(), message));
+    }
+
     pub fn returning(&self) -> bool {
         self.returned.is_some_and(|t| t.elapsed().as_secs() < 8)
     }
@@ -434,17 +438,21 @@ impl Board {
                     .child(label(msg.clone(), MUTED, 12.)),
             );
             visible = true;
-        } else if let Some(at) = self.pulse.saved.filter(|at| at.elapsed().as_millis() < 800) {
+        } else if let Some((at, message)) = self
+            .pulse
+            .confirmation
+            .filter(|(at, _)| at.elapsed().as_millis() < 1350)
+        {
             let a = if cx.reduce_motion() {
                 1.
             } else {
-                ((0.8 - at.elapsed().as_secs_f32()) * 5.).clamp(0., 1.)
+                ((1.35 - at.elapsed().as_secs_f32()) * 5.).clamp(0., 1.)
             };
             layer = layer.child(
                 toast
                     .opacity(a)
-                    .child(motion::check(GREEN))
-                    .child(label("Saved", FG, 12.)),
+                    .child(motion::tick(GREEN))
+                    .child(label(message, FG, 13.)),
             );
             visible = true;
         }

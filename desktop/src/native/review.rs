@@ -239,6 +239,85 @@ impl ReviewState {
         }
     }
 }
+pub(super) const EVENTS: [&str; 3] = ["COMMENT", "APPROVE", "REQUEST_CHANGES"];
+pub(super) const LABELS: [&str; 3] = ["Comment", "Approve", "Request changes"];
+
+fn draft_location(draft: &V) -> String {
+    let path = text(draft, "path");
+    let end = &draft["line"];
+    let side = if draft["side"] == "LEFT" {
+        " · deleted"
+    } else {
+        ""
+    };
+    match draft["start_line"].as_u64() {
+        Some(start) => format!("{path} · L{start}–{end}{side}"),
+        None => format!("{path} · L{end}{side}"),
+    }
+}
+
+pub(super) fn decisions(
+    choice: usize,
+    own: bool,
+    sending: bool,
+    on_select: impl Fn(&mut Board, usize, &mut Context<Board>) + Copy + 'static,
+    cx: &mut Context<Board>,
+) -> Div {
+    let mut list = row().flex_wrap().gap(px(8.));
+    for (i, title) in LABELS.into_iter().enumerate() {
+        let active = choice == i;
+        let blocked = own && i != 0;
+        let ink = [FG, GREEN, RED][i];
+        let glyph = ["discussion", "check", "pencil"][i];
+        let card = row()
+            .id(("review-decision", i))
+            .flex_grow_1()
+            .flex_shrink_0()
+            .tab_index(0)
+            .tab_stop(!blocked && !sending)
+            .gap(px(8.))
+            .h(px(42.))
+            .px(px(12.))
+            .justify_center()
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(rgb(if active { ink } else { CONTROL_LINE }))
+            .bg(if active { tinted(ink, 24) } else { rgb(BG) })
+            .focus_visible(|s| s.border_color(rgb(FOCUS)))
+            .when(blocked, |el| el.opacity(0.45))
+            .when(!blocked && !sending, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.border_color(rgb(ink)).bg(tinted(ink, 28)))
+                    .on_click(cx.listener(move |b, _, _, cx| on_select(b, i, cx)))
+            })
+            .child(if i == 1 && active && !cx.reduce_motion() {
+                motion::tick(GREEN).into_any_element()
+            } else {
+                icon(glyph, if active { ink } else { MUTED })
+                    .size(px(16.))
+                    .into_any_element()
+            })
+            .child(
+                label(title, if active { ink } else { FG }, 13.).font_weight(FontWeight::MEDIUM),
+            );
+        list = list.child(card);
+    }
+    let hint = if own {
+        "You can only comment on your own pull request."
+    } else {
+        match choice {
+            1 => "Approve these changes. Other merge requirements may still apply.",
+            2 => "Explain what needs to change before merging.",
+            _ => "Leave feedback without approving or requesting changes.",
+        }
+    };
+    col()
+        .flex_none()
+        .gap(px(7.))
+        .child(list)
+        .child(label(hint, MUTED, 12.).whitespace_normal())
+}
+
 impl Board {
     pub(super) fn diff(&self, f: &V, cx: &mut Context<Self>) -> Div {
         let patch = self.tabs.review().patch.get(text(f, "patch"));
@@ -397,6 +476,9 @@ impl Board {
             })
             .gap(px(GROUP_GAP))
             .child(label("Comments", FG, 13.).font_weight(FontWeight::SEMIBOLD));
+        if state.submitted && !state.unsaved() && state.selected.is_none() {
+            panel = panel.child(success_notice("Review submitted to GitHub"));
+        }
         if let Some((a, b)) = state.selected
             && self.tabs.rendering.is_none()
         {
@@ -409,39 +491,40 @@ impl Board {
                     a.number.max(b.number)
                 )
             };
-            panel = panel
-                .child(label(range, MUTED, 12.))
-                .child(div().text_size(px(13.)).child(self.input(Field::Note)))
-                .child(
-                    row()
-                        .gap(px(CONTROL_GAP))
-                        .justify_end()
-                        .child(ghost().child("Cancel").id("discard").on_click(cx.listener(
-                            |b, _, _, cx| {
-                                b.tabs.review_mut().note.clear();
-                                b.tabs.review_mut().selected = None;
-                                cx.notify()
-                            },
-                        )))
-                        .child(primary(self.accent, button("Add")).id("add").on_click(
-                            cx.listener(move |board, _, _, cx| {
-                                let state = board.tabs.review_mut();
-                                if let Some(f) = state.files.get(state.file)
-                                    && !state.note.trim().is_empty()
-                                {
-                                    state.drafts.push(comment(
-                                        text(f, "filename"),
-                                        state.note.trim(),
-                                        a,
-                                        b,
-                                    ));
-                                    state.selected = None;
-                                    state.note.clear();
+            panel =
+                panel
+                    .child(label(range, MUTED, 12.))
+                    .child(div().text_size(px(13.)).child(self.input(Field::Note)))
+                    .child(
+                        row()
+                            .gap(px(CONTROL_GAP))
+                            .justify_end()
+                            .child(ghost().child("Cancel").id("discard").on_click(cx.listener(
+                                |b, _, _, cx| {
+                                    b.tabs.review_mut().note.clear();
+                                    b.tabs.review_mut().selected = None;
                                     cx.notify()
-                                }
-                            }),
-                        )),
-                );
+                                },
+                            )))
+                            .child(submit("Add", self.accent, false).id("add").on_click(
+                                cx.listener(move |board, _, _, cx| {
+                                    let state = board.tabs.review_mut();
+                                    if let Some(f) = state.files.get(state.file)
+                                        && !state.note.trim().is_empty()
+                                    {
+                                        state.drafts.push(comment(
+                                            text(f, "filename"),
+                                            state.note.trim(),
+                                            a,
+                                            b,
+                                        ));
+                                        state.selected = None;
+                                        state.note.clear();
+                                        cx.notify()
+                                    }
+                                }),
+                            )),
+                    );
         }
         let mut count = 0;
         for (idx, c) in state.drafts.iter().enumerate() {
@@ -481,7 +564,7 @@ impl Board {
                                 c["line"]
                                     .as_u64()
                                     .map(|n| format!("L{n}"))
-                                    .unwrap_or_else(|| "veraltet".into())
+                                    .unwrap_or_else(|| "outdated".into())
                             ),
                             MUTED,
                             12.,
@@ -506,82 +589,81 @@ impl Board {
                     .child("Click the plus or drag across several lines to comment."),
             )
         }
-        if state.submitted {
-            panel = panel.child(label("Review sent", GREEN, 13.))
-        }
         panel
     }
 
     pub(super) fn finish_panel(
         &self,
-        viewport: gpui::Size<gpui::Pixels>,
+        _viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = self.tabs.review();
         let own = self.tabs.review_item().is_some_and(|pr| {
-            text(&pr["author"], "login") == text(&self.data.viewer, "login")
-                && !text(&self.data.viewer, "login").is_empty()
+            let login = text(&self.data.viewer, "login");
+            !login.is_empty() && login.eq_ignore_ascii_case(text(&pr["author"], "login"))
         });
-        let mut panel = dialog_card()
-            .w(px(440.))
-            .child(heading("Finish review"))
-            .child(div().text_size(px(13.)).child(self.input(Field::Summary)));
-        let mut methods = col()
-            .flex_none()
-            .border_1()
-            .border_color(rgb(CONTROL_LINE))
-            .rounded(px(CARD_RADIUS))
-            .overflow_hidden();
-        for (i, name) in ["Comment", "Approve", "Request changes"]
-            .into_iter()
-            .enumerate()
-        {
-            let blocked = own && i != 0;
-            let hint = if blocked {
-                "Not possible on your own pull request."
-            } else {
-                [
-                    "Feedback without explicit approval.",
-                    "The changes can be merged.",
-                    "Something must change before merging.",
-                ][i]
-            };
-            methods = methods.child(
-                row()
-                    .id(("decision", i))
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .py(px(9.))
-                    .when(i != 0, |el| el.border_t_1().border_color(rgb(LINE)))
-                    .child(radio(self.accent, i == state.decision))
-                    .child(
-                        col()
-                            .child(label(name, FG, 13.).font_weight(FontWeight::SEMIBOLD))
-                            .child(label(hint, MUTED, 12.).line_height(px(18.))),
-                    )
-                    .when(blocked, |el| el.opacity(0.5))
-                    .when(!blocked && !state.sending, |el| {
-                        el.cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)))
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                b.tabs.review_mut().decision = i;
-                                cx.notify()
-                            }))
-                    }),
+        let mut body = col()
+            .id("review-content")
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(12.))
+            .child(
+                col()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(label("Review summary", FG, 13.).font_weight(FontWeight::SEMIBOLD))
+                    .child(div().text_size(px(13.)).child(self.input(Field::Summary))),
             );
+        if !state.drafts.is_empty() {
+            let mut previews = card();
+            for (i, draft) in state.drafts.iter().enumerate() {
+                previews = previews.child(
+                    col()
+                        .flex_none()
+                        .p(px(10.))
+                        .gap(px(3.))
+                        .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
+                        .child(label(draft_location(draft), MUTED, 12.).whitespace_normal())
+                        .child(label(text(draft, "body").to_owned(), FG, 13.).whitespace_normal()),
+                );
+            }
+            body = body.child(previews);
         }
-        panel = panel.child(methods);
+        body = body.child(decisions(
+            state.decision,
+            own,
+            state.sending,
+            |b, i, cx| {
+                b.tabs.review_mut().decision = i;
+                cx.notify()
+            },
+            cx,
+        ));
+        let header = row()
+            .flex_none()
+            .gap(px(10.))
+            .child(heading("Finish review"))
+            .when_some(self.tabs.review_item(), |el, item| {
+                el.child(
+                    label(format!("{} #{}", repo(item), number(item)), MUTED, 12.)
+                        .min_w_0()
+                        .truncate(),
+                )
+            });
+        let mut panel = dialog_card()
+            .w(px(520.))
+            .max_h_full()
+            .child(header)
+            .child(body);
         let disabled = state.sending
             || (own && state.decision != 0)
             || (state.summary.trim().is_empty()
                 && (state.decision == 2 || (state.decision == 0 && state.drafts.is_empty())));
-        if let Some(e) = self.error {
-            panel = panel.child(div().text_color(rgb(RED)).child(e))
+        if let Some(e) = self.error.or(state.warning) {
+            panel = panel.child(error_notice(e))
         }
         panel = panel.child(
-            row()
-                .justify_end()
-                .gap(px(GROUP_GAP))
+            dialog_footer()
                 .child(
                     label(
                         match state.drafts.len() {
@@ -605,7 +687,7 @@ impl Board {
                         if state.sending {
                             "Sending …"
                         } else {
-                            "Submit"
+                            "Submit to GitHub"
                         },
                         self.accent,
                         disabled,
@@ -617,27 +699,23 @@ impl Board {
                     }),
                 ),
         );
-        let top = (211. + self.tabs.height())
-            .min(f32::from(viewport.height) - 390.)
-            .max(12.);
-        let right = ((f32::from(viewport.width) - 1810.).max(0.) / 2.) + 34.;
-        let popup = col()
+        let popup = panel
             .id("finish-popup")
-            .max_h_full()
-            .overflow_y_scroll()
-            .child(panel)
             .on_mouse_down_out(cx.listener(|b, _, _, cx| b.action("close", cx)));
         div()
             .absolute()
             .inset_0()
             .flex()
             .occlude()
-            .items_start()
-            .justify_end()
-            .pt(px(top))
-            .pb(px(12.))
-            .pr(px(right))
-            .child(motion::dialog(popup, true))
+            .p(px(12.))
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x00000073))
+            .child(if cx.reduce_motion() {
+                popup.into_any_element()
+            } else {
+                motion::dialog(popup, false).into_any_element()
+            })
     }
     fn send_comments(&mut self, cx: &mut Context<Self>) {
         let (Some(api), Some(item)) = (self.api.clone(), self.tabs.review_item().cloned()) else {
@@ -650,9 +728,11 @@ impl Board {
             return;
         };
         let owner = api.clone();
-        let event = ["COMMENT", "APPROVE", "REQUEST_CHANGES"][self.tabs.review().decision];
+        let event = EVENTS[self.tabs.review().decision];
         let payload = json!({"event":event,"body":self.tabs.review().summary.trim(),"commit_id":item["headRefOid"],"comments":self.tabs.review().drafts});
         self.tabs.review_mut().sending = true;
+        self.tabs.review_mut().warning = None;
+        self.tabs.review_mut().submitted = false;
         self.error = None;
         cx.notify();
         let task = cx.background_spawn(async move {
@@ -671,7 +751,7 @@ impl Board {
                 state.sending = false;
                 match result {
                     Ok(comments) => {
-                        if active {
+                        if active && b.panel == "finish" {
                             b.panel.clear();
                         }
                         state.summary.clear();
@@ -708,6 +788,9 @@ mod tests {
         assert_eq!(c["start_line"], 6);
         assert_eq!(c["line"], 8);
         assert_eq!(c["start_side"], "RIGHT");
+        assert_eq!(draft_location(&c), "test · L6–8");
+        let removed = comment("old.rs", "check", lines[0], lines[0]);
+        assert_eq!(draft_location(&removed), "old.rs · L4 · deleted");
     }
 }
 pub(super) fn code_line(line: &str) -> gpui::StyledText {

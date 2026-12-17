@@ -603,21 +603,26 @@ impl Board {
             self.filter = 0;
         }
         let mut filters = row().flex_wrap().gap(px(3.));
-        for (idx, count) in counts.into_iter().enumerate().filter(|(_, n)| *n > 0) {
+        for (idx, count) in counts.into_iter().enumerate() {
             let name = ["Issues", "Pull requests", "Reviews"][idx];
             let active = self.filter == idx + 1;
             filters = filters.child(
                 page_filter(name, active, self.accent)
                     .id(("filter", idx))
+                    .when(count == 0, |el| {
+                        el.opacity(0.55).cursor_default().tab_stop(false)
+                    })
                     .child(motion::count(
                         count,
                         if active { self.accent.light } else { FG },
                         if active { BG } else { ACTIVE },
                     ))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        b.filter = if active { 0 } else { idx + 1 };
-                        cx.notify()
-                    })),
+                    .when(count > 0, |el| {
+                        el.on_click(cx.listener(move |b, _, _, cx| {
+                            b.filter = if active { 0 } else { idx + 1 };
+                            cx.notify()
+                        }))
+                    }),
             );
         }
         // Page actions sit on the todo page itself, right of the filters.

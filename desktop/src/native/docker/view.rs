@@ -1,4 +1,32 @@
 use super::*;
+use gpui::{Animation, AnimationExt};
+
+fn status_dot(color: u32, sample: usize, animate: bool) -> Div {
+    let mut slot = row().size(px(14.)).relative().justify_center().flex_none();
+    if animate {
+        slot = slot.child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .bg(rgb(color))
+                .with_animation(
+                    ("docker-sample", sample),
+                    Animation::new(Duration::from_millis(950)),
+                    |el, t| el.opacity(0.30 * (1. - t).powi(2)),
+                ),
+        );
+    }
+    slot.child(dot(color))
+}
+
+fn power_icon(verb: &str) -> gpui::Svg {
+    match verb {
+        "start"=>icon("resume-agent",GREEN),
+        "restart"=>icon("refresh",FG),
+        _=>svg().size(px(16.)).text_color(rgb(RED)).data(br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>"#),
+    }
+}
 
 fn project_title(project: &str) -> String {
     if project.is_empty() {
@@ -97,10 +125,16 @@ fn summary(label_text: &str, value: impl ToString, color: u32) -> Div {
 
 impl Board {
     pub(crate) fn docker_confirm(&self, cx: &mut Context<Self>) -> Div {
-        let Some((action, target, engine)) = &self.docker.pending else {
+        let Some(Operation {
+            action,
+            target,
+            engine,
+            ..
+        }) = &self.docker.pending
+        else {
             return div();
         };
-        let mut confirm = button(action.title()).id("confirm-docker");
+        let mut confirm = button_base().child(action.title()).id("confirm-docker");
         confirm = if action.destructive() {
             confirm
                 .bg(rgb(0x962d30))
@@ -189,6 +223,11 @@ impl Board {
         color: u32,
         cx: &mut Context<Self>,
     ) -> Div {
+        let progress = self
+            .docker
+            .busy
+            .as_ref()
+            .and_then(|op| op.container_status(&key));
         let open = self.docker.expanded == key;
         let line_id = gpui::SharedString::from(format!("docker-line-{key}"));
         let mut header = row()
@@ -200,7 +239,11 @@ impl Board {
             .when(self.docker.tab != Tab::Containers, |el| {
                 el.child(motion::chevron(open, MUTED))
             })
-            .child(dot(color))
+            .child(status_dot(
+                color,
+                self.docker.sample,
+                self.docker.tab == Tab::Containers && color == GREEN && !cx.reduce_motion(),
+            ))
             .child(
                 col()
                     .flex_1()
@@ -214,9 +257,17 @@ impl Board {
                     .child(label(subtitle.to_owned(), MUTED, 12.).truncate()),
             )
             .child(
-                label(metric, MUTED, 12.)
-                    .max_w(gpui::relative(0.45))
-                    .truncate(),
+                label(
+                    progress.map(str::to_owned).unwrap_or(metric),
+                    if progress.is_some() {
+                        self.accent.light
+                    } else {
+                        MUTED
+                    },
+                    12.,
+                )
+                .max_w(gpui::relative(0.45))
+                .truncate(),
             );
         if self.docker.busy.is_none() {
             header = header.on_click(cx.listener(move |b, _, _, cx| {
@@ -250,7 +301,29 @@ impl Board {
             && let Some(data) = &self.docker.current().snapshot
             && let Some(item) = data.items.iter().find(|item| text(item, "Names") == title)
         {
-            line = line.pl(px(15.)).child(self.power_buttons(
+            if running(item) {
+                let target = title.to_owned();
+                let action = Action::Containers("restart", vec![text(item, "ID").to_string()]);
+                line = line.child(
+                    ghost()
+                        .size(px(BUTTON_HEIGHT))
+                        .px_0()
+                        .id("restart-container")
+                        .child(power_icon("restart"))
+                        .side_tip(format!("restart-{}", text(item, "ID")), self, cx, || {
+                            tooltip_label("Restart", FG)
+                        })
+                        .when(self.docker.busy.is_some(), |el| {
+                            el.opacity(0.5).cursor_default()
+                        })
+                        .when(self.docker.busy.is_none(), |el| {
+                            el.on_click(cx.listener(move |b, _, _, cx| {
+                                b.ask_docker(action.clone(), target.clone(), cx)
+                            }))
+                        }),
+                );
+            }
+            line = line.pl(px(5.)).child(self.power_buttons(
                 &[item],
                 title,
                 &format!("item-{}", text(item, "ID")),
@@ -290,21 +363,51 @@ impl Board {
             } else {
                 format!("{title} · {} containers", ids.len())
             };
+            let progress = self
+                .docker
+                .busy
+                .as_ref()
+                .and_then(|op| op.group_status(key, verb));
+            let group = (!single).then(|| key.to_owned());
             let action = Action::Containers(verb, ids);
+            let control = if single {
+                ghost()
+                    .size(px(BUTTON_HEIGHT))
+                    .px_0()
+                    .child(power_icon(verb))
+            } else {
+                button_base()
+                    .w(px(108.))
+                    .when_some(progress, |el, status| {
+                        el.child(Refresh::loading(14.)).child(status)
+                    })
+                    .when(progress.is_none(), |el| {
+                        el.child(power_icon(verb))
+                            .child(label)
+                            .hover(|s| s.bg(rgb(HOVER)))
+                    })
+            };
             buttons = buttons.child(
-                button(label)
+                control
                     .id(gpui::SharedString::from(format!("{key}-{verb}")))
+                    .when(single, |el| {
+                        el.side_tip(format!("power-{key}-{verb}"), self, cx, || {
+                            tooltip_label(label, FG)
+                        })
+                    })
                     .text_color(rgb(if verb == "start" { GREEN } else { RED }))
                     .when(self.docker.busy.is_some(), |el| {
-                        el.opacity(0.5).cursor_default()
+                        el.tab_stop(false)
+                            .cursor_default()
+                            .when(progress.is_none(), |el| el.opacity(0.5))
                     })
                     .when(self.docker.busy.is_none(), |el| {
                         el.on_click(cx.listener(move |b, _, _, cx| {
+                            b.ask_docker(action.clone(), target.clone(), cx);
                             if single {
-                                b.ask_docker(action.clone(), target.clone(), cx);
                                 b.execute_docker(cx);
-                            } else {
-                                b.ask_docker(action.clone(), target.clone(), cx);
+                            } else if let Some(op) = b.docker.pending.as_mut() {
+                                op.group = group.clone();
                             }
                         }))
                     }),
@@ -590,15 +693,47 @@ impl Board {
         }
         page = page.child(tabs);
         if let Some(e) = &d.current().error {
-            page=page.child(card().p(px(16.)).gap(px(8.)).child(heading("Docker unavailable"))
-                .child(label(e.clone(),RED,13.).whitespace_normal())
-                .child(label("Check the selected engine and Docker CLI, then refresh. The Docker Desktop dashboard can stay closed.",MUTED,13.).whitespace_normal()));
+            let retry = pending_button("Retry", d.current().loading)
+                .id("docker-retry")
+                .when(!d.current().loading, |el| {
+                    el.on_click(cx.listener(|b, _, _, cx| b.refresh_docker(cx)))
+                });
+            return page.child(
+                card()
+                    .p(px(18.))
+                    .gap(px(12.))
+                    .child(
+                        row()
+                            .gap(px(10.))
+                            .child(sidebar_icon("docker", MUTED))
+                            .child(heading("Docker unavailable"))
+                            .child(div().flex_1())
+                            .child(retry),
+                    )
+                    .child(error_notice(e.clone()))
+                    .child(
+                        label(
+                            format!(
+                                "Check that the Docker engine is running and reachable via {}.",
+                                d.engine.name()
+                            ),
+                            MUTED,
+                            13.,
+                        )
+                        .whitespace_normal(),
+                    ),
+            );
         }
-        if let Some(title) = d.busy {
-            page = page.child(motion::activity(title));
+        if let Some(op) = &d.busy
+            && op.power().is_none()
+        {
+            page = page.child(motion::activity(op.action.title()));
         }
         if let Some(s) = &d.notice {
-            page = page.child(label(s.clone(), FG, 13.).whitespace_normal());
+            page = page.child(match s {
+                Ok(msg) => success_notice(msg.clone()),
+                Err(msg) => error_notice(msg.clone()),
+            });
         }
         let Some(data) = &d.current().snapshot else {
             return page.when(d.current().loading, |el| {
@@ -610,34 +745,26 @@ impl Board {
         }
         if d.tab == Tab::Containers {
             let active = data.items.iter().filter(|v| running(v)).count();
-            let cpu: f64 = data
-                .stats
-                .values()
-                .filter_map(|s| text(s, "CPUPerc").trim_end_matches('%').parse::<f64>().ok())
-                .sum();
-            page = page.child(motion::section(
-                card()
-                    .p(px(16.))
-                    .child(
-                        row()
-                            .gap(px(16.))
-                            .child(summary("Containers", data.items.len(), FG))
-                            .child(summary("Running", active, GREEN))
-                            .child(summary("Stopped", data.items.len() - active, MUTED))
-                            .child(summary(
-                                "CPU",
-                                if data.stats.is_empty() {
-                                    "—".into()
-                                } else {
-                                    format!("{cpu:.1}%")
-                                },
-                                FG,
-                            )),
-                    )
-                    .gap(px(14.))
-                    .child(motion::running_bar(active, data.items.len())),
-                0,
-            ));
+            let summary_card = card()
+                .p(px(14.))
+                .gap(px(12.))
+                .child(
+                    row()
+                        .gap(px(12.))
+                        .child(summary("Containers", data.items.len(), FG))
+                        .child(summary("Running", active, GREEN))
+                        .child(summary("Inactive", data.items.len() - active, MUTED))
+                        .child(
+                            label(data.engine.name().to_owned(), MUTED, 12.)
+                                .max_w(gpui::relative(0.3))
+                                .truncate(),
+                        ),
+                )
+                .when(!data.items.is_empty(), |el| {
+                    el.child(motion::running_bar(active, data.items.len()))
+                })
+                .children(d.history.charts(None, self.accent.light));
+            page = page.child(summary_card);
         }
         page = page.child(self.input(Field::DockerFilter));
         if d.tab == Tab::Images {
@@ -651,15 +778,16 @@ impl Board {
                             .child(self.input(Field::DockerImage)),
                     )
                     .child(
-                        primary(self.accent, button("Pull"))
+                        submit("Pull", self.accent, false)
                             .id("docker-pull")
                             .on_click(cx.listener(|b, _, _, cx| {
                                 let name = b.docker.image.trim().to_owned();
                                 if valid_image(&name) {
                                     b.ask_docker(Action::Pull(name.clone()), name, cx)
                                 } else {
-                                    b.docker.notice =
-                                        Some("Enter an image name and optional tag first.".into());
+                                    b.docker.notice = Some(Err(
+                                        "Enter an image name and optional tag first.".into(),
+                                    ));
                                     cx.notify();
                                 }
                             })),
@@ -739,7 +867,7 @@ fn container_panel_fits_and_leaves_space_for_the_list() {
 fn docker_skeleton(tab: Tab) -> Div {
     let mut page = col().gap(px(16.));
     if tab == Tab::Containers {
-        page = page.child(card().p(px(16.)).child(row().children((0..4).map(|_| {
+        page = page.child(card().p(px(16.)).child(row().children((0..3).map(|_| {
             col()
                 .flex_1()
                 .gap(px(10.))
@@ -810,8 +938,26 @@ impl Board {
             .h(px(52.))
             .flex_none()
             .gap(px(10.))
-            .child(dot(if active { GREEN } else { DIM }))
-            .child(heading(name.to_owned()).flex_1().min_w_0().truncate())
+            .child(status_dot(
+                if active { GREEN } else { DIM },
+                d.sample,
+                active && !cx.reduce_motion(),
+            ))
+            .child(
+                row()
+                    .id("toggle-docker-details")
+                    .h_full()
+                    .gap(px(8.))
+                    .flex_1()
+                    .min_w_0()
+                    .cursor_pointer()
+                    .child(heading(name.to_owned()).flex_1().min_w_0().truncate())
+                    .child(motion::chevron(!d.details_collapsed, MUTED))
+                    .on_click(cx.listener(|b, _, _, cx| {
+                        b.docker.details_collapsed = !b.docker.details_collapsed;
+                        cx.notify();
+                    })),
+            )
             .child(
                 ghost()
                     .id("close-container")
@@ -824,14 +970,21 @@ impl Board {
             );
         let details = col()
             .id(gpui::SharedString::from(format!("container-details-{id}")))
-            .max_h(gpui::relative(0.42))
+            .max_h(gpui::relative(0.52))
             .overflow_y_scroll()
             .px(px(16.))
             .pb(px(16.))
             .gap(px(9.))
+            .children(d.history.charts(Some(id), self.accent.light))
             .child(information("Container ID", id))
             .child(information("Image", text(item, "Image")))
-            .child(information("Status", text(item, "Status")))
+            .child(information(
+                "Status",
+                d.busy
+                    .as_ref()
+                    .and_then(|op| op.container_status(id))
+                    .unwrap_or_else(|| text(item, "Status")),
+            ))
             .child(information(
                 "Ports",
                 match text(item, "Ports") {
@@ -898,7 +1051,7 @@ impl Board {
                     },
                 ))
                 .child(header)
-                .child(details)
+                .when(!d.details_collapsed, |el| el.child(details))
                 .child(
                     row()
                         .flex_none()

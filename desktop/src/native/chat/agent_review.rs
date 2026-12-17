@@ -1,8 +1,7 @@
 use super::*;
 
 pub(super) const MARKER: &str = "GITBOARD_REVIEW";
-const EVENTS: [&str; 3] = ["COMMENT", "APPROVE", "REQUEST_CHANGES"];
-const LABELS: [&str; 3] = ["Comment", "Approve", "Request changes"];
+use review::{EVENTS, LABELS};
 
 pub(super) struct Source {
     pub item: V,
@@ -194,13 +193,12 @@ impl Board {
                         .on_click(cx.listener(move |b, _, _, cx| b.open_review(item.clone(), cx))),
                 ),
         );
-        if d.incomplete {
-            panel = panel.child(div().text_size(px(13.)).text_color(rgb(RED))
-                .child("The agent returned an incomplete draft. Check the response and summary before submitting."));
+        if d.incomplete && !d.submitted {
+            panel = panel.child(error_notice("The agent returned an incomplete draft. Check the response and summary before submitting."));
         }
         for (i, c) in d.comments.iter().enumerate() {
             let location = format!(
-                "{}:{}{}",
+                "{} · L{}{}",
                 c.path,
                 c.line,
                 if c.side == "LEFT" { " · deleted" } else { "" }
@@ -208,70 +206,131 @@ impl Board {
             let status = if !c.selected {
                 "Excluded"
             } else if c.inline {
-                "Included"
+                "Inline"
             } else {
                 "In summary"
             };
-            panel = panel.child(col().id(("review-finding",i)).flex_none().gap(px(6.)).p(px(12.))
-                .rounded(px(CARD_RADIUS)).border_1().border_color(rgb(if c.selected {self.accent.base} else {CONTROL_LINE}))
-                .child(row().gap(px(8.))
-                    .child(label(location, FG, 13.).truncate().flex_1().font_weight(FontWeight::SEMIBOLD))
-                    .child(label(status, if c.selected {GREEN} else {MUTED}, 12.)))
-                .child(div().text_size(px(14.)).line_height(px(21.)).child(c.body.clone()))
-                .when(!c.inline, |el| el.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child("Line unavailable in diff · included as text below the summary if selected.")))
-                .when(!locked, |el| el.cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
-                    .on_click(cx.listener(move |b,_,_,cx| b.edit_review(id, |draft| {
-                        if let Some(c) = draft.comments.get_mut(i) { c.selected = !c.selected; }
-                    }, cx)))));
+            let mut finding = col()
+                .id(("review-finding", i))
+                .flex_none()
+                .gap(px(6.))
+                .p(px(12.))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .bg(rgb(if c.selected {
+                    self.accent.dark
+                } else {
+                    SURFACE
+                }))
+                .border_color(rgb(if c.selected {
+                    self.accent.base
+                } else {
+                    CONTROL_LINE
+                }))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            label(location, FG, 13.)
+                                .truncate()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(label(
+                            status,
+                            if c.selected { self.accent.light } else { MUTED },
+                            12.,
+                        ))
+                        .when(!locked, |el| {
+                            el.child(
+                                row()
+                                    .size(px(18.))
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(rgb(if c.selected {
+                                        self.accent.light
+                                    } else {
+                                        DIM
+                                    }))
+                                    .when(c.selected, |el| {
+                                        el.child(if cx.reduce_motion() {
+                                            icon("check", self.accent.light).into_any_element()
+                                        } else {
+                                            motion::tick(self.accent.light).into_any_element()
+                                        })
+                                    }),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(21.))
+                        .child(c.body.clone()),
+                );
+            if !c.inline && !d.submitted {
+                let explanation = "This line is unavailable in the diff. Selecting it adds the comment to the summary.";
+                finding = finding.child(label(explanation, MUTED, 12.).whitespace_normal());
+            }
+            panel = panel.child(finding.when(!locked, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.border_color(rgb(self.accent.light)))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        b.edit_review(
+                            id,
+                            |draft| {
+                                if let Some(c) = draft.comments.get_mut(i) {
+                                    c.selected = !c.selected;
+                                }
+                            },
+                            cx,
+                        )
+                    }))
+            }));
         }
         if d.submitted {
             return panel
                 .child(div().text_size(px(14.)).child(t.review_summary.clone()))
-                .child(label(
-                    format!(
-                        "Submitted to GitHub · {} · {count} selected",
-                        LABELS[d.decision]
-                    ),
-                    GREEN,
-                    13.,
-                ));
+                .child(success_notice(format!(
+                    "Submitted to GitHub · {} · {count} selected",
+                    LABELS.get(d.decision).unwrap_or(&"Review")
+                )));
         }
         panel = panel
-            .child(label(
-                format!("Review summary · {count} of {} selected", d.comments.len()),
-                MUTED,
-                13.,
-            ))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(label("Review summary", FG, 13.).font_weight(FontWeight::SEMIBOLD))
+                    .child(div().flex_1())
+                    .when(!d.comments.is_empty(), |el| {
+                        el.child(label(
+                            format!("{count} of {} selected", d.comments.len()),
+                            MUTED,
+                            12.,
+                        ))
+                    }),
+            )
             .child(
                 div()
                     .text_size(px(14.))
                     .child(self.input(Field::AgentSummary)),
             );
-        let mut actions = row().gap(px(6.)).flex_wrap();
-        for (i, name) in LABELS.iter().enumerate() {
-            let blocked = locked || (i != 0 && d.own(&self.data.viewer));
-            actions = actions.child(
-                button_base()
-                    .border_1()
-                    .border_color(rgb(CONTROL_LINE))
-                    .id(("agent-decision", i))
-                    .child(radio(self.accent, d.decision == i))
-                    .child(*name)
-                    .when(blocked, |el| el.opacity(0.5).cursor_default())
-                    .when(!blocked, |el| {
-                        el.hover(|s| s.bg(rgb(HOVER)))
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                b.edit_review(id, |draft| draft.decision = i, cx)
-                            }))
-                    }),
-            );
-        }
+        let actions = review::decisions(
+            d.decision,
+            d.own(&self.data.viewer),
+            locked,
+            move |b, i, cx| b.edit_review(id, |draft| draft.decision = i, cx),
+            cx,
+        );
         let disabled = d.payload(&t.review_summary, &self.data.viewer).is_none();
         if let Some(e) = d.error {
-            panel = panel.child(div().text_color(rgb(RED)).child(e));
+            panel = panel.child(error_notice(e));
         }
         panel.child(actions).child(
-            row().justify_end().child(
+            dialog_footer().child(
                 submit(
                     if d.sending {
                         "Sending …"

@@ -83,6 +83,10 @@ pub(super) struct Compose {
     pub field: usize,
     pub busy: bool,
     pub draft: bool,
+    pub draft_changed: Option<std::time::Instant>,
+    pub created_issue: Option<u64>,
+    pub labels: Vec<String>,
+    pub milestone: Option<u64>,
     /// New issue: what the chosen repository offers, and what was picked.
     pub meta: Meta,
     pub assignee: String,
@@ -97,16 +101,81 @@ pub(super) struct Compose {
     pub blocked_query: String,
     pub blocked_results: Option<Result<Vec<V>>>,
     pub blocked_generation: usize,
-    /// Which picker is open: 1 assignee, 2 project, 3 status, 4 sprint, 5 blocked by.
+    /// Which picker is open: 1 assignee, 2 project, 3 status, 4 sprint, 5 blockers, 6 reviewers, 7 labels, 8 milestone.
     pub menu: u8,
 }
 
 #[derive(Default)]
 pub(super) struct Meta {
+    planning: Option<Result<V>>,
     people: Option<Result<Vec<V>>>,
     projects: Option<Result<Vec<editors::Project>>>,
     issues: Option<Result<Vec<V>>>,
 }
+fn load_planning(api: &api::Backend, repo: &str) -> Result<V> {
+    let (owner, name) = repo.split_once('/').ok_or("Invalid repository.")?;
+    let data = editors::gql(
+        api,
+        r#"
+        query($owner: String!, $name: String!) {
+            repository(owner: $owner, name: $name) {
+                labels(first: 100) { nodes { name color } }
+                milestones(first: 100, states: [OPEN]) { nodes { number title } }
+            }
+        }
+    "#,
+        json!({"owner":owner, "name":name}),
+    )?;
+    data.get("repository")
+        .filter(|item| item.is_object())
+        .cloned()
+        .ok_or("Repository unavailable.")
+}
+
+fn issue_payload(form: &Compose, assignee: String) -> V {
+    let mut body = json!({"title": form.title.trim(), "body": form.body, "assignees": [assignee]});
+    if !form.labels.is_empty() {
+        body["labels"] = json!(form.labels);
+    }
+    if let Some(number) = form.milestone {
+        body["milestone"] = json!(number);
+    }
+    body
+}
+
+// Creating an issue can succeed even if GitHub ignores optional fields.
+fn issue_metadata_applied(created: &V, labels: &[String], milestone: Option<u64>) -> bool {
+    milestone.is_none_or(|number| created["milestone"]["number"].as_u64() == Some(number))
+        && labels.iter().all(|requested| {
+            nodes(&created["labels"])
+                .iter()
+                .any(|label| text(label, "name").eq_ignore_ascii_case(requested))
+        })
+}
+
+#[test]
+fn detects_missing_optional_fields_on_creation() {
+    let labels = vec!["UI".into()];
+    let created = json!({"labels":[{"name":"ui"}],"milestone":{"number":4}});
+    assert!(issue_metadata_applied(&created, &labels, Some(4)));
+    assert!(!issue_metadata_applied(&created, &labels, Some(5)));
+    assert!(!issue_metadata_applied(&V::Null, &labels, None));
+    assert!(issue_metadata_applied(&V::Null, &[], None));
+}
+
+#[test]
+fn issue_metadata_is_opt_in() {
+    let mut form = Compose::default();
+    let plain = issue_payload(&form, "me".into());
+    assert!(plain.get("labels").is_none());
+    assert!(plain.get("milestone").is_none());
+    form.labels = vec!["bug".into(), "ui".into()];
+    form.milestone = Some(42);
+    let rich = issue_payload(&form, "me".into());
+    assert_eq!(rich["labels"], json!(["bug", "ui"]));
+    assert_eq!(rich["milestone"], 42);
+}
+
 fn loaded_options<T>(value: &Option<Result<Vec<T>>>) -> &[T] {
     value
         .as_ref()
@@ -341,14 +410,13 @@ impl Board {
             } else {
                 f.assignee.clone()
             };
-            (
-                "issues",
-                json!({"title":f.title.trim(),"body":f.body,"assignees":[assignee]}),
-            )
+            ("issues", issue_payload(f, assignee))
         };
         // Project, status, sprint and blockers are set once the issue exists.
         let is_pr = f.issue.is_some();
         let reviewers = f.reviewers.clone();
+        let labels = f.labels.clone();
+        let milestone = f.milestone;
         let me = text(&self.data.viewer, "login").to_owned();
         let repo_name = f.repo.clone();
         let head = f.head.clone();
@@ -379,6 +447,9 @@ impl Board {
             )
         });
         self.form.busy = true;
+        self.form.created_issue = None;
+        self.form.menu = 0;
+        self.options_open = false;
         self.panel_error = None;
         let body = text(&payload, "body").to_owned();
         let create_api = api.clone();
@@ -402,6 +473,7 @@ impl Board {
                     return;
                 }
             };
+            let created_number = created["number"].as_u64();
             if !is_pr {
                 let _ = this.update(cx, |b, cx| {
                     if b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &api)) {
@@ -446,8 +518,21 @@ impl Board {
             let warning = cx
                 .background_spawn(async move {
                     let node = text(&created, "node_id").to_owned();
-                    let mut warning = None;
+                    let mut warning = (!is_pr && !issue_metadata_applied(&created, &labels, milestone))
+                        .then_some("Issue created, but GitHub did not apply all selected labels or the milestone.");
                     if is_pr && let Some(n) = created["number"].as_u64() {
+                        // PR creation does not accept issue metadata. Add labels without
+                        // replacing labels that repository automation might already have set.
+                        if !labels.is_empty() && api.json(
+                            &format!("/repos/{repo_name}/issues/{n}/labels"),
+                            Some(json!({"labels":labels})),
+                        ).is_err() {
+                            warning = Some("Pull request created, but labels are missing.");
+                        }
+                        if let Some(milestone) = milestone
+                            && api.set_pull_milestone(&repo_name, n, milestone).is_err() {
+                            warning = Some("Pull request created, but the milestone is missing.");
+                        }
                         if !assign_created_pr(&repo_name, &created, &me, |path, body| {
                             api.json(path, Some(body))
                         }) {
@@ -489,6 +574,10 @@ impl Board {
                     if b.create_more && b.panel == "issue" {
                         // Next issue: same repo, board and assignee, empty text.
                         b.form.busy = false;
+                        b.form.created_issue = created_number;
+                        b.panel_error = warning;
+                        b.form.labels.clear();
+                        b.form.milestone = None;
                         b.form.title.clear();
                         b.form.body.clear();
                         b.form.blocked.clear();
@@ -500,8 +589,11 @@ impl Board {
                         b.form = Default::default();
                     }
                 }
+                if warning.is_none() && (is_pr || b.panel != "issue") {
+                    b.pulse.confirm(if is_pr { "Pull request created" } else { "Issue created" });
+                }
                 b.refresh(cx);
-                if warning.is_some() {
+                if warning.is_some() && (is_pr || b.panel != "issue") {
                     b.error = warning;
                 }
                 cx.notify()
@@ -574,6 +666,24 @@ impl Board {
     pub(super) fn load_issue_meta(&mut self, cx: &mut Context<Self>) {
         self.meta_generation += 1;
         self.form.meta = Default::default();
+        self.form.labels.clear();
+        self.form.milestone = None;
+        self.form.created_issue = None;
+        if let Some(api) = self.api.clone() {
+            let repo = self.form.repo.clone();
+            let generation = self.meta_generation;
+            let task = cx.background_spawn(async move { load_planning(&api, &repo) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |b, cx| {
+                    if generation == b.meta_generation && !b.form.repo.is_empty() {
+                        b.form.meta.planning = Some(result);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         self.form.project = None;
         self.form.status = None;
         self.form.sprint = None;
@@ -686,6 +796,7 @@ impl Board {
         options: Vec<(String, bool, Option<u32>, Pick)>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let disabled = disabled || self.form.busy;
         let open = self.form.menu == menu && !disabled;
         let avatar = |title: &str| {
             if !matches!(menu, 1 | 6) {
@@ -704,6 +815,10 @@ impl Board {
             .when_some(value.as_deref().and_then(avatar), |el, a| el.child(a))
             .child(match &value {
                 Some(v) => label(v.clone(), FG, 13.).truncate().flex_1().min_w_0(),
+                None if placeholder == "Loading …" => div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(motion::loading(bone(70., 9.).max_w_full())),
                 None => label(placeholder, DIM, 13.).truncate().min_w_0(),
             })
             .child(motion::dropdown(open))
@@ -945,15 +1060,106 @@ impl Board {
         let reviewer_value = match f.reviewers.len() {
             0 => None,
             1 => Some(format!("@{}", f.reviewers[0])),
-            n => Some(format!("{n} Reviewer")),
+            n => Some(format!("{n} reviewers")),
         };
         let blocked_value = match f.blocked.len() {
             0 => None,
             1 => Some(editors::issue_label(&f.blocked[0], &f.repo)),
             n => Some(format!("{n} Issues")),
         };
+        let planning = meta
+            .planning
+            .as_ref()
+            .and_then(|result| result.as_ref().ok());
+        let mut labels: Vec<(String, bool, Option<u32>, Pick)> = vec![];
+        let mut milestones: Vec<(String, bool, Option<u32>, Pick)> = vec![(
+            "No milestone".into(),
+            f.milestone.is_none(),
+            None,
+            std::rc::Rc::new(|b| {
+                b.form.milestone = None;
+                b.form.menu = 0;
+            }),
+        )];
+        let mut milestone = None;
+        if let Some(values) = planning {
+            for l in nodes(&values["labels"]["nodes"]) {
+                let name = text(l, "name").to_owned();
+                let color = u32::from_str_radix(text(l, "color"), 16).ok();
+                labels.push((
+                    name.clone(),
+                    f.labels.contains(&name),
+                    color,
+                    std::rc::Rc::new(move |b| {
+                        if let Some(at) = b.form.labels.iter().position(|v| v == &name) {
+                            b.form.labels.remove(at);
+                        } else {
+                            b.form.labels.push(name.clone());
+                        }
+                    }),
+                ));
+            }
+            labels.sort_by_cached_key(|(name, ..)| name.to_lowercase());
+            for m in nodes(&values["milestones"]["nodes"]) {
+                let Some(number) = m["number"].as_u64() else {
+                    continue;
+                };
+                let title = text(m, "title").to_owned();
+                let chosen = Some(number) == f.milestone;
+                if chosen {
+                    milestone = Some(title.clone());
+                }
+                milestones.push((
+                    title,
+                    chosen,
+                    None,
+                    std::rc::Rc::new(move |b| {
+                        b.form.milestone = Some(number);
+                        b.form.menu = 0;
+                    }),
+                ));
+            }
+        }
+        let state = |empty| match &meta.planning {
+            None => "Loading …",
+            Some(Err(_)) => "Unavailable",
+            Some(Ok(_)) => empty,
+        };
+        let label_names = (!f.labels.is_empty()).then(|| f.labels.join(", "));
         col()
-            .gap(px(14.))
+            .flex_none()
+            .gap(px(10.))
+            .child(
+                row()
+                    .gap(px(GROUP_GAP))
+                    .items_start()
+                    .child(self.picker(
+                        "Labels",
+                        7,
+                        label_names,
+                        state(if labels.is_empty() {
+                            "No labels"
+                        } else {
+                            "None"
+                        }),
+                        labels.is_empty(),
+                        labels,
+                        cx,
+                    ))
+                    .child(self.picker(
+                        "Milestone",
+                        8,
+                        milestone,
+                        state(if milestones.len() == 1 {
+                            "No open milestones"
+                        } else {
+                            "None"
+                        }),
+                        milestones.len() == 1,
+                        milestones,
+                        cx,
+                    )),
+            )
             .child(
                 row()
                     .gap(px(GROUP_GAP))
@@ -1027,39 +1233,61 @@ impl Board {
                 )
             })
     }
-    pub(super) fn compose(&self, cx: &mut Context<Self>) -> Div {
+    fn compose_target(&self, cx: &mut Context<Self>) -> Div {
         let f = &self.form;
         let pr = f.issue.is_some();
-        let title = if pr && f.head.is_empty() {
-            "Choose branch"
-        } else if pr {
-            "Create pull request"
-        } else {
-            "Create issue"
-        };
-        let mut panel = dialog_card()
-            .id("compose")
-            .overflow_y_scroll()
-            .w(px(620.))
-            .max_w_full()
-            .max_h_full()
-            .child(
-                row().justify_between().child(heading(title)).child(
-                    dismiss()
-                        .id("dismiss")
-                        .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
+        let choosing = pr && f.head.is_empty();
+        let mut target = col().flex_none().gap(px(8.));
+        if pr {
+            target = target.child(
+                row().gap(px(7.)).child(icon("repo", MUTED)).child(
+                    label(f.repo.clone(), FG, 13.)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .min_w_0()
+                        .truncate(),
                 ),
             );
-        let choosing = pr && f.head.is_empty();
+        }
+        let branch = |name: &str, source: bool| {
+            row()
+                .min_w_0()
+                .flex_1()
+                .gap(px(7.))
+                .h(px(INPUT_HEIGHT))
+                .px(px(10.))
+                .rounded(px(CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(if source {
+                    self.accent.base
+                } else {
+                    CONTROL_LINE
+                }))
+                .bg(rgb(if source { self.accent.dark } else { BG }))
+                .child(icon(
+                    "branch",
+                    if source { self.accent.light } else { MUTED },
+                ))
+                .child(
+                    label(name.to_owned(), FG, 13.)
+                        .font_family("Geist Mono")
+                        .min_w_0()
+                        .truncate(),
+                )
+        };
+        let mut route = row().gap(px(8.));
+        if pr {
+            route = route
+                .child(branch(&f.base, false))
+                .child(icon("arrow-left", self.accent.light));
+        }
         if choosing || !pr {
             let value = if pr { &f.head } else { &f.repo };
-            let caption = if pr {
-                format!("{}  ·  {}  ←  Branch", f.repo, f.base)
-            } else {
-                "Repository".into()
-            };
-            let selector = select_box("selector", self.options_open, false)
-                .child(if value.is_empty() {
+            let loading = self.panel_data.is_null() && self.panel_error.is_none();
+            let selector = select_box("selector", self.options_open, f.busy)
+                .child(icon(if pr { "branch" } else { "repo" }, MUTED))
+                .child(if loading && !cx.reduce_motion() {
+                    div().child(motion::loading(bone(130., 10.)))
+                } else if value.is_empty() {
                     label(
                         if pr {
                             "Choose branch …"
@@ -1070,8 +1298,9 @@ impl Board {
                         13.,
                     )
                 } else {
-                    label(value.clone(), FG, 13.)
+                    label(value.clone(), FG, 13.).min_w_0().truncate()
                 })
+                .child(div().flex_1())
                 .child(motion::dropdown(self.options_open))
                 .on_click(cx.listener(|b, _, _, cx| {
                     if b.options_open {
@@ -1082,15 +1311,17 @@ impl Board {
                     }
                     cx.notify()
                 }));
-            let mut field = col().child(selector);
+            let mut field = col().flex_1().min_w_0().child(selector);
             if self.options_open {
                 // A select: its list floats right under the field instead of pushing the fields down.
                 let mut options = col().id("repositories").max_h(px(260.)).overflow_y_scroll();
+                let mut count = 0;
                 for (idx, item) in nodes(&self.panel_data).iter().enumerate() {
                     let name = text(item, if pr { "name" } else { "full_name" }).to_owned();
                     if name == f.base || item["archived"] == true {
                         continue;
                     }
+                    count += 1;
                     let chosen = &name == value;
                     let label_text = name.clone();
                     let act: Act = std::rc::Rc::new(move |b: &mut Board, cx| {
@@ -1113,8 +1344,28 @@ impl Board {
                             .on_click(cx.listener(move |b, _, _, cx| act(b, cx))),
                     );
                 }
+                if count == 0 {
+                    options = options.child(if loading {
+                        col()
+                            .p(px(12.))
+                            .gap(px(12.))
+                            .child(bone(136., 10.))
+                            .child(bone(98., 10.))
+                    } else {
+                        label(
+                            if pr {
+                                "No other branches available."
+                            } else {
+                                "No repositories available."
+                            },
+                            MUTED,
+                            13.,
+                        )
+                        .p(px(10.))
+                    });
+                }
                 field = field.child(floating(
-                    select_list("repo-list", 576.)
+                    select_list("repo-list", if pr { 300. } else { 460. })
                         .child(options)
                         .on_mouse_down_out(cx.listener(|b, _, _, cx| {
                             if b.options_open {
@@ -1125,138 +1376,252 @@ impl Board {
                         })),
                 ))
             }
-            panel = panel.child(label(caption, MUTED, 13.)).child(field);
+            route = route.child(field);
         } else {
-            panel = panel.child(
+            route = route.child(branch(&f.head, true));
+        }
+        target = target.child(route);
+        if let Some(n) = f.issue.filter(|n| *n != 0) {
+            target = target.child(
                 row()
-                    .gap(px(CONTROL_GAP))
-                    .child(icon("branch", MUTED))
+                    .gap(px(6.))
+                    .child(icon("issue", MUTED))
+                    .child(label(
+                        format!("Closes #{n} on merge"),
+                        self.accent.light,
+                        12.,
+                    ))
                     .child(
-                        label(format!("{}  ·  {}  ←  {}", f.repo, f.base, f.head), FG, 13.)
+                        label(f.issue_title.clone(), MUTED, 12.)
                             .min_w_0()
                             .truncate(),
                     ),
             );
         }
-        if let Some(n) = f.issue.filter(|n| *n != 0) {
-            panel = panel.child(
-                row()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(label("Linked issue · closes on merge", MUTED, 13.))
-                    .child(
-                        label(format!("#{n} {}", f.issue_title), FG, 13.)
-                            .min_w_0()
-                            .whitespace_normal(),
-                    ),
-            );
-        }
-        if !choosing {
-            for (idx, (caption, input)) in [("Title", Field::Title), ("Description", Field::Body)]
-                .into_iter()
-                .enumerate()
-            {
-                let mut head = row().justify_between().child(label(caption, MUTED, 13.));
-                if idx == 1 && f.generating {
-                    head = head.child(
-                        row()
-                            .gap(px(ICON_GAP))
-                            .child(Refresh::loading(13.))
-                            .child(label("Generating description …", MUTED, 12.)),
-                    );
-                } else if idx == 1 {
-                    head = head.child(
-                        label(
-                            "✧  Generate description",
-                            if f.busy { DIM } else { FG },
-                            12.,
-                        )
-                        .id("generate")
-                        .when(!f.busy, |el| el.cursor_pointer())
-                        .on_click(cx.listener(|b, _, _, cx| b.generate(cx))),
-                    )
-                }
-                panel = panel.child(
-                    col()
-                        .gap(px(ICON_GAP))
-                        .child(head)
-                        .child(div().text_size(px(TITLE)).child(self.input(input))),
-                );
-            }
-            panel = panel.child(self.issue_fields(pr, cx));
-            if pr {
-                panel = panel.child(
-                    label(
-                        if f.draft {
-                            "☑  As draft"
-                        } else {
-                            "☐  As draft"
-                        },
-                        MUTED,
-                        13.,
-                    )
-                    .id("draft")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|b, _, _, cx| {
-                        b.form.draft = !b.form.draft;
-                        cx.notify()
-                    })),
+        target
+    }
+
+    fn compose_editor(&self, cx: &mut Context<Self>) -> Div {
+        use gpui::{Animation, AnimationExt, linear_color_stop, linear_gradient};
+        let f = &self.form;
+        let accent = self.accent;
+        let animate = f.generating && !cx.reduce_motion();
+        let sparkle = icon("spark", accent.light);
+        let sparkle = if animate {
+            sparkle
+                .with_animation(
+                    "generate-spark",
+                    Animation::new(std::time::Duration::from_millis(1200))
+                        .repeat_synced()
+                        .with_max_fps(30.),
+                    |el, t| {
+                        el.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            t * std::f32::consts::TAU,
+                        )))
+                    },
                 )
-            }
-            let disabled = f.busy
-                || f.repo.is_empty()
-                || (pr && f.base.is_empty())
-                || f.title.trim().is_empty();
-            let more = self.create_more;
-            panel = panel.child(
-                row()
-                    .justify_end()
-                    .gap(px(14.))
-                    .when(!pr, |el| {
-                        el.child(
-                            row()
-                                .id("create-more")
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .child(motion::toggle(more, self.create_more_changed, self.accent))
-                                .child(label("Create more", MUTED, 13.))
-                                .on_click(cx.listener(|b, _, _, cx| {
-                                    b.create_more = !b.create_more;
-                                    b.create_more_changed = Some(std::time::Instant::now());
-                                    cx.notify()
-                                })),
-                        )
-                    })
-                    .child(
-                        submit(
-                            if f.busy && !f.generating {
-                                "Please wait …"
-                            } else {
-                                title
-                            },
-                            self.accent,
-                            disabled,
-                        )
-                        .id("submit")
-                        .when(!disabled, |el| {
-                            el.on_click(cx.listener(|b, _, _, cx| b.submit(cx)))
-                        }),
+                .into_any_element()
+        } else {
+            sparkle.into_any_element()
+        };
+        let generate = row()
+            .id("generate")
+            .relative()
+            .gap(px(6.))
+            .h(px(BUTTON_HEIGHT))
+            .rounded(px(BUTTON_RADIUS))
+            .px(px(9.))
+            .overflow_hidden()
+            .bg(rgb(accent.dark))
+            .when(animate, |el| {
+                el.child(
+                    div().absolute().h_full().w(px(90.)).with_animation(
+                        "generate-glint",
+                        Animation::new(std::time::Duration::from_millis(1450))
+                            .repeat_synced()
+                            .with_max_fps(30.),
+                        move |el, t| {
+                            el.left(px(-90. + t * 270.)).bg(linear_gradient(
+                                100.,
+                                linear_color_stop(tinted(accent.light, 0), 0.),
+                                linear_color_stop(tinted(accent.light, 40), 1.),
+                            ))
+                        },
                     ),
+                )
+            })
+            .child(sparkle)
+            .child(
+                label(
+                    if f.generating {
+                        "Generating…"
+                    } else {
+                        "Generate description"
+                    },
+                    accent.light,
+                    12.,
+                )
+                .font_weight(FontWeight::MEDIUM),
+            )
+            .when(!f.busy, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(motion::blend(accent.dark, accent.light, 0.12)))
+                    .on_click(cx.listener(|b, _, _, cx| b.generate(cx)))
+            })
+            .when(f.busy && !f.generating, |el| el.opacity(0.5));
+        col()
+            .flex_none()
+            .gap(px(8.))
+            .child(div().text_size(px(16.)).child(self.input(Field::Title)))
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("Description", FG, 13.).font_weight(FontWeight::SEMIBOLD))
+                    .child(generate),
+            )
+            .child(div().text_size(px(TITLE)).child(self.input(Field::Body)))
+    }
+
+    fn compose_footer(&self, title: &'static str, cx: &mut Context<Self>) -> Div {
+        let f = &self.form;
+        let pr = f.issue.is_some();
+        let disabled =
+            f.busy || f.repo.is_empty() || (pr && f.base.is_empty()) || f.title.trim().is_empty();
+        let (active, changed) = if pr {
+            (f.draft, f.draft_changed)
+        } else {
+            (self.create_more, self.create_more_changed)
+        };
+        let toggle = row()
+            .id(if pr { "draft" } else { "create-more" })
+            .gap(px(8.))
+            .child(motion::toggle(
+                active,
+                if cx.reduce_motion() { None } else { changed },
+                self.accent,
+            ))
+            .child(label(if pr { "As draft" } else { "Create more" }, FG, 13.))
+            .when(!f.busy, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        let now = Some(std::time::Instant::now());
+                        if pr {
+                            b.form.draft = !b.form.draft;
+                            b.form.draft_changed = now;
+                        } else {
+                            b.create_more = !b.create_more;
+                            b.create_more_changed = now;
+                        }
+                        cx.notify()
+                    }))
+            });
+        let submit_label = if f.busy && !f.generating {
+            "Creating…"
+        } else if pr && f.draft {
+            "Create draft pull request"
+        } else {
+            title
+        };
+        let action = submit(submit_label, self.accent, disabled)
+            .id("submit")
+            .when(!disabled, |el| {
+                el.on_click(cx.listener(|b, _, _, cx| b.submit(cx)))
+            });
+        dialog_footer()
+            .px(px(20.))
+            .py(px(14.))
+            .justify_between()
+            .child(toggle)
+            .child(action)
+    }
+
+    pub(super) fn compose(&self, cx: &mut Context<Self>) -> Div {
+        let f = &self.form;
+        let pr = f.issue.is_some();
+        let choosing = pr && f.head.is_empty();
+        let title = if choosing {
+            "Choose branch"
+        } else if pr {
+            "Create pull request"
+        } else {
+            "Create issue"
+        };
+        let header = row()
+            .flex_none()
+            .px(px(20.))
+            .h(px(54.))
+            .gap(px(9.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(icon(if pr { "pr" } else { "issue" }, self.accent.light))
+            .child(heading(title))
+            .child(div().flex_1())
+            .child(
+                dismiss()
+                    .id("dismiss")
+                    .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
             );
+        let mut body = col()
+            .flex_none()
+            .p(px(20.))
+            .gap(px(16.))
+            .child(self.compose_target(cx));
+        if !choosing {
+            body = body.child(self.compose_editor(cx));
+            if !f.repo.is_empty() {
+                let meta = col()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .pt(px(12.))
+                    .gap(px(8.))
+                    .child(label("Details", FG, 13.).font_weight(FontWeight::SEMIBOLD))
+                    .child(self.issue_fields(pr, cx));
+                body = body.child(if cx.reduce_motion() {
+                    meta.into_any_element()
+                } else {
+                    motion::reveal(meta).into_any_element()
+                });
+            }
         }
-        if let Some(e) = self.panel_error {
-            panel = panel.child(div().text_color(rgb(RED)).child(e))
-        }
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .bg(gpui::rgba(0x00000080))
-            .child(dialog_backdrop(cx))
-            .child(motion::dialog(panel.occlude(), false))
+        let panel = dialog_card()
+            .p_0()
+            .gap_0()
+            .w(px(640.))
+            .max_h_full()
+            .child(header)
+            .child(
+                col()
+                    .min_h_0()
+                    .id("compose-fields")
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .when_some(self.panel_error, |el, e| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .px(px(20.))
+                        .pb(px(10.))
+                        .child(error_notice(e)),
+                )
+            })
+            .when_some(
+                f.created_issue.filter(|_| {
+                    self.panel_error.is_none() && f.title.is_empty() && f.body.is_empty()
+                }),
+                |el, n| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .px(px(20.))
+                            .pb(px(10.))
+                            .child(success_notice(format!("Created issue #{n}"))),
+                    )
+                },
+            )
+            .when(!choosing, |el| el.child(self.compose_footer(title, cx)));
+        centered_dialog(panel, cx)
     }
 }
 #[cfg(test)]

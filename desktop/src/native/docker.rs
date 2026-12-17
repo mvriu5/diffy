@@ -1,5 +1,6 @@
 use super::*;
 use std::time::{Duration, Instant};
+mod charts;
 mod engine;
 mod view;
 use engine::Engine;
@@ -83,6 +84,36 @@ impl Action {
     }
 }
 
+struct Operation {
+    action: Action,
+    target: String,
+    engine: Engine,
+    group: Option<String>,
+}
+
+impl Operation {
+    fn power(&self) -> Option<(&'static str, &'static str, &[String])> {
+        let Action::Containers(verb, ids) = &self.action else {
+            return None;
+        };
+        let status = match *verb {
+            "start" => "Starting…",
+            "stop" => "Stopping…",
+            "restart" => "Restarting…",
+            _ => return None,
+        };
+        Some((verb, status, ids))
+    }
+    fn container_status(&self, id: &str) -> Option<&'static str> {
+        let (_, status, ids) = self.power()?;
+        ids.iter().any(|target| target == id).then_some(status)
+    }
+    fn group_status(&self, key: &str, verb: &str) -> Option<&'static str> {
+        let (command, status, _) = self.power()?;
+        (self.group.as_deref() == Some(key) && verb == command).then_some(status)
+    }
+}
+
 #[derive(Default)]
 struct Cache {
     snapshot: Option<Snapshot>,
@@ -96,15 +127,18 @@ pub(super) struct State {
     tab: Tab,
     engine: Engine,
     cache: [Cache; 3],
+    history: charts::History,
+    sample: usize,
+    details_collapsed: bool,
     folded: HashSet<String>,
     generation: u64,
-    busy: Option<&'static str>,
-    notice: Option<String>,
+    busy: Option<Operation>,
+    notice: Option<std::result::Result<String, String>>,
     expanded: String,
     sidebar_width: Option<f32>,
     log_loading: bool,
     output: Option<String>,
-    pending: Option<(Action, String, Engine)>,
+    pending: Option<Operation>,
     pub image: String,
     pub filter: String,
 }
@@ -257,7 +291,12 @@ impl Board {
         if cache.loading || d.busy.is_some() {
             return;
         }
-        cache.loading = true;
+        self.request_snapshot(tab, cx);
+    }
+
+    fn request_snapshot(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let d = &mut self.docker;
+        d.cache[tab as usize].loading = true;
         let generation = d.generation;
         let engine = d.engine.clone();
         let task = cx.background_spawn(async move { engine.snapshot(tab) });
@@ -267,6 +306,10 @@ impl Board {
                 let d = &mut b.docker;
                 if d.generation != generation {
                     return;
+                }
+                // Keep the affected rows busy until the updated snapshot replaces their old state.
+                if tab == Tab::Containers && d.busy.as_ref().and_then(Operation::power).is_some() {
+                    d.busy = None;
                 }
                 let cache = &mut d.cache[tab as usize];
                 cache.loading = false;
@@ -287,10 +330,28 @@ impl Board {
                             d.expanded.clear();
                             d.output = None;
                         }
+                        if tab == Tab::Containers {
+                            if cache
+                                .snapshot
+                                .as_ref()
+                                .is_some_and(|s| s.engine != snapshot.engine)
+                            {
+                                d.history = charts::History::default();
+                            }
+                            d.history.sample(&snapshot);
+                            d.sample = d.sample.wrapping_add(1);
+                        }
                         cache.error = None;
                         cache.snapshot = Some(snapshot);
                     }
                     Err(e) => {
+                        if tab == Tab::Containers {
+                            d.history = charts::History::default();
+                            if d.tab == tab {
+                                d.expanded.clear();
+                                d.output = None;
+                            }
+                        }
                         cache.error = Some(e);
                     }
                 }
@@ -343,8 +404,14 @@ impl Board {
         if self.docker.busy.is_some() {
             return;
         }
-        self.docker.pending = Some((action, target, snapshot.engine.clone()));
-        if matches!(self.docker.pending, Some((Action::Inspect(..), _, _))) {
+        let inspect = matches!(action, Action::Inspect(..));
+        self.docker.pending = Some(Operation {
+            action,
+            target,
+            engine: snapshot.engine.clone(),
+            group: None,
+        });
+        if inspect {
             self.execute_docker(cx);
             return;
         }
@@ -354,9 +421,11 @@ impl Board {
 
     fn execute_docker(&mut self, cx: &mut Context<Self>) {
         let d = &mut self.docker;
-        let Some((action, target, engine)) = d.pending.take() else {
+        let Some(operation) = d.pending.take() else {
             return;
         };
+        let action = operation.action.clone();
+        let engine = operation.engine.clone();
         self.panel.clear();
         if d.current().error.is_some()
             || !d
@@ -365,7 +434,9 @@ impl Board {
                 .as_ref()
                 .is_some_and(|s| s.engine == engine)
         {
-            d.notice = Some("Docker context changed. Select the resource again.".into());
+            d.notice = Some(Err(
+                "Docker context changed. Select the resource again.".into()
+            ));
             cx.notify();
             return;
         }
@@ -380,7 +451,7 @@ impl Board {
             }
         }
         d.log_loading = false;
-        d.busy = Some(action.title());
+        d.busy = Some(operation);
         d.notice = None;
         if d.tab != Tab::Containers {
             d.output = None;
@@ -393,11 +464,19 @@ impl Board {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
                 let d = &mut b.docker;
-                d.busy = None;
+                if result.is_ok() && d.busy.as_ref().and_then(Operation::power).is_some() {
+                    b.request_snapshot(Tab::Containers, cx);
+                    b.refresh_logs(cx);
+                    cx.notify();
+                    return;
+                }
+                let Some(Operation { target, .. }) = d.busy.take() else {
+                    return;
+                };
                 match result {
                     Ok(s) if browse => d.output = Some(s),
-                    Ok(_) => d.notice = Some(format!("{title} · {target} · Done")),
-                    Err(e) => d.notice = Some(e),
+                    Ok(_) => d.notice = Some(Ok(format!("{title} · {target} · Done"))),
+                    Err(e) => d.notice = Some(Err(e)),
                 }
                 b.refresh_logs(cx);
                 if !browse && !terminal {
@@ -413,7 +492,7 @@ impl Board {
     fn choose_build(&mut self, cx: &mut Context<Self>) {
         let name = self.docker.image.trim().to_owned();
         if !valid_image(&name) {
-            self.docker.notice = Some("Enter an image name and optional tag first.".into());
+            self.docker.notice = Some(Err("Enter an image name and optional tag first.".into()));
             cx.notify();
             return;
         }
@@ -444,4 +523,24 @@ impl Board {
         })
         .detach();
     }
+}
+
+#[test]
+fn power_progress_is_local_to_selected_containers_and_trigger() {
+    let mut op = Operation {
+        action: Action::Containers("stop", vec!["a".into(), "b".into()]),
+        target: "App".into(),
+        engine: Engine::default(),
+        group: Some("group-app".into()),
+    };
+    assert_eq!(op.container_status("a"), Some("Stopping…"));
+    assert_eq!(op.container_status("b"), Some("Stopping…"));
+    assert_eq!(op.container_status("c"), None);
+    assert_eq!(op.group_status("global", "stop"), None);
+    assert_eq!(op.group_status("group-app", "start"), None);
+    assert_eq!(op.group_status("group-app", "stop"), Some("Stopping…"));
+    op.action = Action::Containers("start", vec!["b".into()]);
+    assert_eq!(op.container_status("b"), Some("Starting…"));
+    op.action = Action::Containers("rm", vec!["b".into()]);
+    assert!(op.power().is_none());
 }

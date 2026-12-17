@@ -1,4 +1,21 @@
 use super::*;
+// Stored transcripts and incoming CLI events use the same activity keys.
+pub(super) fn activity_label(step: &str) -> &str {
+    match step {
+        "Bereite Anfrage vor" => "Preparing request",
+        "Denke nach" => "Thinking",
+        "Komprimiere Kontext" => "Compacting context",
+        "Suche im Web" => "Searching the web",
+        "Erstelle Plan" => "Planning",
+        "Lese Datei" => "Reading file",
+        "Durchsuche Dateien" => "Searching files",
+        "Bearbeite Dateien" => "Editing files",
+        ai::chat_cli::COMMAND => "Running command",
+        "Verwende Werkzeug" => "Using tool",
+        other => other,
+    }
+}
+
 fn muted(s: impl Into<gpui::SharedString>) -> Div {
     label(s, MUTED, 13.).whitespace_normal()
 }
@@ -184,7 +201,7 @@ impl Board {
                     gpui::SharedString::from(key.clone()),
                     cx,
                 )
-                .side_tip(key, self, cx, || tooltip_label("Nachricht kopieren", FG)),
+                .side_tip(key, self, cx, || tooltip_label("Copy message", FG)),
             )
             .child(
                 if !queued
@@ -348,16 +365,17 @@ impl Board {
                     } else {
                         actions.first().copied().unwrap_or(last)
                     };
+                    let action_name = activity_label(&steps[name].1);
                     let caption = if actions.len() > 1 {
                         if actions.iter().all(|i| steps[*i].1 == steps[name].1) {
-                            format!("{} ({})", steps[name].1, actions.len())
+                            format!("{action_name} ({})", actions.len())
                         } else if running {
-                            format!("{} ({} Aktionen)", steps[name].1, actions.len())
+                            format!("{action_name} ({} actions)", actions.len())
                         } else {
-                            format!("{} Aktionen", actions.len())
+                            format!("{} actions", actions.len())
                         }
                     } else {
-                        steps[name].1.clone()
+                        action_name.to_owned()
                     };
                     let caption =
                         if !live && index + 1 == thread.turns.len() && thread.live.file_count() > 0
@@ -413,27 +431,32 @@ impl Board {
                             .rounded(px(6.));
                         if actions.is_empty() {
                             body = body.child(muted(if running {
-                                "Agent arbeitet an der Antwort…"
+                                "Preparing a response…"
                             } else {
-                                "Keine weiteren Details verfügbar."
+                                "No further details available."
                             }));
                         }
                         for i in actions {
                             if let Some(detail) = details.get(&i) {
-                                body = body.child(muted(steps[i].1.clone())).child(
-                                    label(detail.replace('\t', "    "), FG, 12.)
-                                        .font_family("Geist Mono")
-                                        .whitespace_normal()
-                                        .line_height(px(18.))
-                                        .min_w_0(),
-                                );
+                                body = body
+                                    .child(muted(activity_label(&steps[i].1).to_owned()))
+                                    .child(
+                                        label(detail.replace('\t', "    "), FG, 12.)
+                                            .font_family("Geist Mono")
+                                            .whitespace_normal()
+                                            .line_height(px(18.))
+                                            .min_w_0(),
+                                    );
                             } else {
                                 let status = if index < thread.turns.len() {
-                                    "Keine weiteren Details verfügbar."
+                                    "No further details available."
                                 } else {
-                                    "Keine Details empfangen."
+                                    "No details received."
                                 };
-                                body = body.child(muted(format!("{} · {status}", steps[i].1)));
+                                body = body.child(muted(format!(
+                                    "{} · {status}",
+                                    activity_label(&steps[i].1)
+                                )));
                             }
                         }
                         reply = reply.child(body);
@@ -676,6 +699,12 @@ impl Board {
                 .size(px(14.)),
             );
         }
+        if name == "model" {
+            let (provider, _) = self.chat_model(self.conversation());
+            if !provider.is_empty() {
+                face = face.child(settings::provider_mark(provider));
+            }
+        }
         let face = face
             .child(
                 label(caption, if open { FG } else { MUTED }, 13.)
@@ -692,7 +721,14 @@ impl Board {
                     t.menu = "";
                 } else {
                     t.menu = name;
+                    if name == "model" {
+                        t.model_tab = "";
+                        t.choosing_peer = false;
+                    }
                     t.search.clear();
+                    if name == "model" {
+                        b.load_chat_models(cx);
+                    }
                     if matches!(name, "chat-pr" | "chat-issue" | "project") {
                         b.autofocus = Some(Field::ChatSearch);
                     }
@@ -763,7 +799,7 @@ impl Board {
         let width = match name {
             "chat-mode" => 242.,
             "effort" => 186.,
-            "model" => 280.,
+            "model" => 382.,
             _ => 348.,
         };
         let content = match name {
@@ -995,6 +1031,7 @@ impl Board {
                                 let t = b.chat_mut();
                                 t.project = None;
                                 t.mode = Mode::Ask;
+                                t.compare_model = None;
                                 t.base.clear();
                                 t.menu = "";
                                 b.save_chat();
@@ -1014,6 +1051,9 @@ impl Board {
                     .on_click(cx.listener(move |b, _, _, cx| {
                         let t = b.chat_mut();
                         t.mode = mode;
+                        if mode != Mode::Agent {
+                            t.compare_model = None;
+                        }
                         t.menu = "";
                         b.save_chat();
                         b.autofocus = Some(Field::Prompt);
@@ -1023,7 +1063,7 @@ impl Board {
         }
         self.permission_menu(list, cx)
     }
-    fn effort_levels(&self, provider: &str, model: &str) -> &[V] {
+    pub(super) fn effort_levels(&self, provider: &str, model: &str) -> &[V] {
         nodes(&self.settings["options"][provider])
             .iter()
             .find(|m| {
@@ -1065,14 +1105,14 @@ impl Board {
         }
     }
 
-    fn effort_menu(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn effort_menu(&self, cx: &mut Context<Self>) -> Div {
         let (provider, model) = self.chat_model(self.conversation());
         let current = self.chat_effort(provider, model);
         let mut list = col()
             .id("effort-options")
-            .max_h(px(156.))
-            .overflow_y_scroll()
-            .child(label("Reasoning effort", MUTED, 12.).px(px(8.)).py(px(6.)));
+            .flex_row()
+            .flex_wrap()
+            .gap(px(4.));
         let choices = self
             .effort_levels(provider, model)
             .iter()
@@ -1083,8 +1123,13 @@ impl Board {
             let value = level.to_owned();
             list = list.child(
                 select_option(("effort-level", i), chosen)
-                    .child(label(Self::effort_label(level), FG, 13.).flex_1())
-                    .when(chosen, |el| el.child(icon("check", self.accent.light)))
+                    .h(px(26.))
+                    .when(chosen, |el| el.bg(rgb(self.accent.dark)))
+                    .child(label(
+                        Self::effort_label(level),
+                        if chosen { self.accent.light } else { MUTED },
+                        12.,
+                    ))
                     .on_click(cx.listener(move |b, _, _, cx| {
                         if value.is_empty() {
                             b.chat.store.efforts.remove(&key);
@@ -1097,100 +1142,25 @@ impl Board {
                     })),
             );
         }
-        col().child(list)
+        col()
+            .flex_none()
+            .gap(px(5.))
+            .p(px(6.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(label("Reasoning effort", MUTED, 12.))
+            .child(list)
     }
 
-    fn model_menu(&self, cx: &mut Context<Self>) -> Div {
-        let t = self.conversation();
-        let (current, selected) = self.chat_model(t);
-        let mut list = col()
-            .id("model-choices")
-            .max_h(px(212.))
-            .overflow_y_scroll();
-        for (provider, caption) in [("codex", "Codex"), ("claude", "Claude")] {
-            if !self.connected(provider) {
-                continue;
-            }
-            list = list.child(
-                row()
-                    .flex_none()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .justify_between()
-                    .child(label(caption, FG, 12.).font_weight(FontWeight::SEMIBOLD))
-                    .child(self.usage_summary(provider)),
-            );
-            let options = nodes(&self.settings["options"][provider]);
-            let mut ids = vec![""];
-            for option in options {
-                let id = text(option, "id");
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-            let saved = text(&self.settings["models"], provider);
-            if !ids.contains(&saved) {
-                ids.push(saved);
-            }
-            if provider == current && !ids.contains(&selected) {
-                ids.push(selected);
-            }
-            for (idx, id) in ids.into_iter().enumerate() {
-                let model = id.to_owned();
-                let chosen = current == provider && id == selected;
-                let other = model.clone();
-                let title = if id.is_empty() { "Default" } else { id };
-                list = list.child(
-                    select_option(
-                        gpui::SharedString::from(format!("choose-{provider}-{idx}")),
-                        chosen,
-                    )
-                    .child(
-                        label(title.to_owned(), FG, 13.)
-                            .min_w_0()
-                            .flex_1()
-                            .truncate(),
-                    )
-                    .when(chosen, |el| el.child(icon("check", self.accent.light)))
-                    .when(!chosen && t.id == 0 && t.mode == Mode::Agent, |el| {
-                        el.child(
-                            ghost()
-                                .id(gpui::SharedString::from(format!(
-                                    "compare-{provider}-{idx}"
-                                )))
-                                .child("Compare")
-                                .on_click(cx.listener(move |b, _, _, cx| {
-                                    cx.stop_propagation();
-                                    b.chat.draft.compare_model =
-                                        Some((provider.into(), other.clone()));
-                                    b.chat.draft.menu = "";
-                                    cx.notify()
-                                })),
-                        )
-                    })
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        b.select_chat_model(provider, &model);
-                        b.save_chat();
-                        cx.notify()
-                    })),
-                );
-            }
-        }
-        if self.settings["active"].is_null() {
-            return col()
-                .p(px(8.))
-                .child(muted("Connect a provider in Settings → AI."));
-        }
-        col()
-            .child(list)
-            .when(!self.effort_levels(current, selected).is_empty(), |el| {
-                el.child(div().h(px(1.)).bg(rgb(LINE)))
-                    .child(self.effort_menu(cx))
-            })
-    }
     pub(super) fn select_chat_model(&mut self, provider: &str, model: &str) {
         self.chat.store.last_model = Some((provider.into(), model.into()));
         let t = self.chat_mut();
+        if t.compare_model
+            .as_ref()
+            .is_some_and(|(p, m)| p == provider && m == model)
+        {
+            t.compare_model = None;
+        }
         t.provider = provider.into();
         t.model = model.into();
         t.menu = "";
@@ -1217,9 +1187,7 @@ impl Board {
             .child(heading("Full access for this chat"))
             .child(muted(warning))
             .child(
-                row()
-                    .justify_end()
-                    .gap(px(CONTROL_GAP))
+                dialog_footer()
                     .child(
                         ghost()
                             .child("Cancel")
@@ -1227,7 +1195,8 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
                     )
                     .child(
-                        button("Allow")
+                        button_base()
+                            .child("Allow")
                             .id("allow-full")
                             .text_color(rgb(0xffffff))
                             .bg(rgb(0x902d2a))
@@ -1319,28 +1288,7 @@ impl Board {
             );
         }
         if let Some((p, m)) = &t.compare_model {
-            area =
-                area.child(
-                    row()
-                        .gap(px(5.))
-                        .child(
-                            label(
-                                format!(
-                                    "Two isolated runs · compare with {p} / {} · uses both models",
-                                    if m.is_empty() { "Default" } else { m }
-                                ),
-                                self.accent.light,
-                                12.,
-                            )
-                            .truncate(),
-                        )
-                        .child(dismiss().id("cancel-compare").on_click(cx.listener(
-                            |b, _, _, cx| {
-                                b.chat_mut().compare_model = None;
-                                cx.notify()
-                            },
-                        ))),
-                );
+            area = area.child(self.compare_preview(t, p, m, cx));
         }
         let mut chips = row().flex_wrap().gap(px(6.));
         if t.pending_files > 0 {
@@ -1422,15 +1370,7 @@ impl Board {
             ));
         }
         let (provider, model) = self.chat_model(t);
-        let title = if model.is_empty() {
-            match provider {
-                "codex" => "Codex",
-                "claude" => "Claude",
-                _ => "Model",
-            }
-        } else {
-            model
-        };
+        let title = self.model_label(provider, model);
         let mut controls = row().flex_1().min_w_0().flex_wrap().gap(px(2.));
         if !t.busy {
             let menu = matches!(t.menu, "add" | "chat-pr" | "chat-issue" | "attached");
@@ -1474,10 +1414,9 @@ impl Board {
         } else if t.cancel.is_none() {
             controls = controls.child(motion::activity("Running Git…"))
         }
-        controls =
-            controls
-                .child(div().flex_1())
-                .child(self.dropdown("model", title.to_owned(), "", cx));
+        controls = controls
+            .child(div().flex_1())
+            .child(self.dropdown("model", title, "", cx));
         let accent = self.accent;
         let mut compose = col()
             .relative()
@@ -1594,11 +1533,7 @@ impl Board {
             area = area.child(self.permission_card(request, cx));
         }
         if let Some(next) = t.queued.front() {
-            let model = if next.model.is_empty() {
-                &next.provider
-            } else {
-                &next.model
-            };
+            let model = self.model_label(&next.provider, &next.model);
             area = area.child(muted(format!(
                 "Queued ({}) · {model} · Effort · {}",
                 t.queued.len(),
@@ -1648,31 +1583,34 @@ impl Board {
         {
             let prompt = request.clone();
             actions = actions.child(
-                button(title)
-                    .when(i == 0, |el| primary(self.accent, el))
-                    .when(decision == Decision::FullAccess, |el| {
-                        el.text_color(rgb(RED))
-                    })
-                    .id(("bash-permission", i))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        let thread = b.conversation();
-                        if thread
-                            .partial
-                            .permission
+                (if i == 0 {
+                    submit(title, self.accent, false)
+                } else {
+                    button(title)
+                })
+                .when(decision == Decision::FullAccess, |el| {
+                    el.text_color(rgb(RED))
+                })
+                .id(("bash-permission", i))
+                .on_click(cx.listener(move |b, _, _, cx| {
+                    let thread = b.conversation();
+                    if thread
+                        .partial
+                        .permission
+                        .as_ref()
+                        .is_some_and(|p| Arc::ptr_eq(p, &prompt))
+                        && thread
+                            .cancel
                             .as_ref()
-                            .is_some_and(|p| Arc::ptr_eq(p, &prompt))
-                            && thread
-                                .cancel
-                                .as_ref()
-                                .is_some_and(|c| !c.load(Ordering::Relaxed))
-                        {
-                            if prompt.answer(decision) && decision == Decision::FullAccess {
-                                b.chat_mut().full_access = true;
-                                b.save_chat();
-                            }
-                            cx.notify();
+                            .is_some_and(|c| !c.load(Ordering::Relaxed))
+                    {
+                        if prompt.answer(decision) && decision == Decision::FullAccess {
+                            b.chat_mut().full_access = true;
+                            b.save_chat();
                         }
-                    })),
+                        cx.notify();
+                    }
+                })),
             );
         }
         let mut options = request.input.clone();
@@ -1753,7 +1691,9 @@ impl Board {
                 );
             }
             if let Some(step) = chat.agent_activity() {
-                info = info.child(label(step.to_owned(), self.accent.light, 12.).truncate());
+                info = info.child(
+                    label(activity_label(step).to_owned(), self.accent.light, 12.).truncate(),
+                );
             }
         }
         row()
@@ -1884,9 +1824,7 @@ impl Board {
             .child(heading("Rename chat"))
             .child(self.input(Field::ChatTitle))
             .child(
-                row()
-                    .justify_end()
-                    .gap(px(CONTROL_GAP))
+                dialog_footer()
                     .child(
                         ghost()
                             .child("Cancel")
@@ -1894,7 +1832,7 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
                     )
                     .child(
-                        primary(self.accent, button("Save"))
+                        submit("Save", self.accent, false)
                             .id("save-name")
                             .when(self.chat.rename.trim().is_empty(), |el| {
                                 el.opacity(0.45).cursor_default()
@@ -1923,9 +1861,7 @@ impl Board {
                 )))
             })
             .child(
-                row()
-                    .justify_end()
-                    .gap(px(CONTROL_GAP))
+                dialog_footer()
                     .child(
                         ghost()
                             .child("Cancel")
@@ -1933,7 +1869,7 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
                     )
                     .child(
-                        button("Delete chat")
+                        button_base().child("Delete chat")
                             .id("confirm-delete-chat")
                             .text_color(rgb(0xffffff))
                             .bg(rgb(0x902d2a))
@@ -2026,6 +1962,9 @@ impl Board {
                             .child(caption)
                             .on_click(cx.listener(move |b, _, _, cx| {
                                 b.chat_mut().mode = if i == 1 { Mode::Agent } else { Mode::Ask };
+                                if i != 1 {
+                                    b.chat_mut().compare_model = None;
+                                }
                                 b.chat_mut().prompt = prompt.into();
                                 b.autofocus = Some(Field::Prompt);
                                 cx.notify();

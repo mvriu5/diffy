@@ -194,7 +194,7 @@ pub(crate) fn limit_color(used: f64, base: u32) -> u32 {
 pub(crate) fn percent(used: f64) -> String {
     format!("{:.0}%", used.clamp(0., 100.).floor())
 }
-fn provider_mark(id: &str) -> gpui::Svg {
+pub(super) fn provider_mark(id: &str) -> gpui::Svg {
     let claude = id == "claude";
     let paths = if claude {
         (0..12)
@@ -864,6 +864,9 @@ impl Board {
             .child(motion::dropdown(self.options_open))
             .when(!pending, |el| {
                 el.on_click(cx.listener(|b, _, _, cx| {
+                    if b.just_closed("model") {
+                        return;
+                    }
                     b.options_open = !b.options_open;
                     b.models_scroll.set_offset(Default::default());
                     cx.notify()
@@ -871,39 +874,30 @@ impl Board {
             });
         let mut model_field = col().flex_none().child(model);
         if self.options_open {
-            let mut list = col()
-                .id("choices")
+            let mut list = select_list("choices", 364.)
                 .track_scroll(&self.models_scroll)
                 .max_h(px(280.))
                 .overflow_y_scroll()
-                .p(px(4.))
                 .pr(px(16.))
-                .border_1()
-                .border_color(rgb(CONTROL_LINE))
-                .rounded(px(BUTTON_RADIUS))
-                .bg(rgb(BG))
-                .shadow_lg()
-                .occlude();
+                .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                    if b.options_open {
+                        b.options_open = false;
+                        b.note_closed("model".into());
+                        cx.notify();
+                    }
+                }));
             for (idx, v) in std::iter::once(&V::Null).chain(options).enumerate() {
                 let key = text(v, "id").to_owned();
                 let active = key == self.model;
                 list = list.child(
-                    row()
-                        .id(("option", idx))
-                        .flex_none()
-                        .h(px(32.))
-                        .px(px(8.))
-                        .rounded(px(SMALL_RADIUS))
+                    select_option(("option", idx), active)
                         .justify_between()
-                        .cursor_pointer()
-                        .when(active, |el| el.bg(rgb(HOVER)))
-                        .hover(|s| s.bg(rgb(LINE)))
                         .child(label(
                             v["label"].as_str().unwrap_or(&fallback).to_owned(),
                             FG,
                             13.,
                         ))
-                        .when(active, |el| el.child(label("✓", self.accent.light, 13.)))
+                        .when(active, |el| el.child(motion::tick(self.accent.light)))
                         .on_click(cx.listener(move |b, _, _, cx| {
                             b.saved = false;
                             b.model = key.clone();
@@ -1072,7 +1066,10 @@ impl Board {
             controls = controls
                 .child(provider_mark(&self.provider))
                 .child(label(title, FG, 13.))
-                .when(self.saved, |el| el.child(label("Saved ✓", GREEN, 12.)))
+                .when(self.saved, |el| {
+                    el.child(motion::tick(GREEN))
+                        .child(label("Saved", GREEN, 12.))
+                })
                 .when(changed, |el| el.child(hint("Unsaved model")));
         } else {
             let login = button(format!("Sign in with {title}"))
@@ -1094,7 +1091,7 @@ impl Board {
             .border_color(rgb(LINE))
             .px(px(22.))
             .py(px(14.))
-            .when_some(self.error, |el, e| el.child(hint(e).text_color(rgb(RED))))
+            .when_some(self.error, |el, e| el.child(error_notice(e)))
             .child(
                 controls
                     .child(div().flex_1())

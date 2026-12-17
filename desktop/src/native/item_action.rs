@@ -163,6 +163,7 @@ impl Board {
                     .on_click(cx.listener(move |b, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
                         b.item_menu = None;
+                        b.pulse.confirm("Link copied");
                         cx.notify()
                     })),
             );
@@ -238,8 +239,9 @@ impl Board {
                 .or_else(|| (0..METHODS.len()).find(|&i| allowed(item, i)));
             if let Some(choice) = preferred {
                 actions = actions.child(
-                    primary(self.accent, button("Merge").id("merge-item")).on_click(cx.listener(
-                        move |b, _, _, cx| {
+                    submit("Merge", self.accent, false)
+                        .id("merge-item")
+                        .on_click(cx.listener(move |b, _, _, cx| {
                             b.item_action = Action {
                                 item: target.clone(),
                                 merge: true,
@@ -248,8 +250,7 @@ impl Board {
                             };
                             b.panel = "item-action".into();
                             cx.notify()
-                        },
-                    )),
+                        })),
                 );
             }
         }
@@ -259,7 +260,7 @@ impl Board {
         let a = &self.item_action;
         let item = &a.item;
         let title = if a.merge {
-            "Do you really want to merge this pull request?"
+            "Merge pull request?"
         } else if pr(item) {
             "Close pull request"
         } else {
@@ -304,13 +305,9 @@ impl Board {
             title
         };
         panel = panel
-            .when_some(a.error, |el, e| {
-                el.child(div().text_size(px(13.)).text_color(rgb(RED)).child(e))
-            })
+            .when_some(a.error, |el, e| el.child(error_notice(e)))
             .child(
-                row()
-                    .justify_end()
-                    .gap(px(CONTROL_GAP))
+                dialog_footer()
                     .child(
                         ghost()
                             .child("Cancel")
@@ -318,7 +315,8 @@ impl Board {
                             .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
                     )
                     .child(
-                        button(confirm)
+                        button_base()
+                            .child(confirm)
                             .id("confirm")
                             .bg(rgb(if a.merge { self.accent.base } else { 0x902d2a }))
                             .when(a.merge, |el| primary(self.accent, el))

@@ -25,6 +25,7 @@ mod github;
 mod inspector;
 mod interface;
 mod manager;
+mod models;
 mod picker;
 #[cfg(windows)]
 pub(super) mod preview_server;
@@ -176,6 +177,10 @@ pub(super) struct Thread {
     grants: ai::chat_cli::permissions::Grants,
     #[serde(skip)]
     compare_model: Option<(String, String)>,
+    #[serde(skip)]
+    model_tab: &'static str,
+    #[serde(skip)]
+    choosing_peer: bool,
     #[serde(skip)]
     started: Option<std::time::Instant>,
     #[serde(skip)]
@@ -329,6 +334,7 @@ pub(super) struct State {
     other_watch: Option<worktree::Watch>,
     editors: Vec<editor::Editor>,
     catalogs: HashMap<String, picker::Catalog>,
+    loading_models: bool,
     pub completed: HashSet<u64>,
     target_id: u64,
     menu_position: gpui::Point<gpui::Pixels>,

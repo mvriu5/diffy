@@ -345,6 +345,13 @@ impl Board {
             move |el, t| {
                 let glow = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
                 el.border_color(tinted(accent, (32. + 56. * glow) as u8))
+                    .shadow(vec![gpui::BoxShadow {
+                        inset: false,
+                        color: tinted(accent, (14. + 20. * glow) as u8).into(),
+                        offset: Default::default(),
+                        blur_radius: px(12. + 6. * glow),
+                        spread_radius: px(1.),
+                    }])
             },
         )))
     }
@@ -371,7 +378,7 @@ impl Board {
             let step = if name == ai::chat_cli::COMMAND && ai::chat_cli::tests_command(detail) {
                 "Running tests"
             } else {
-                name.as_str()
+                interface::activity_label(name)
             };
             let mut mark = row().relative().justify_center().size(px(16.)).flex_none();
             if running {
@@ -825,8 +832,7 @@ impl Board {
         let y = -f32::from(scroll.offset().y);
         let active = anchors
             .iter()
-            .filter(|(_, v)| **v <= y + 45.)
-            .next_back()
+            .rfind(|(_, v)| **v <= y + 45.)
             .map(|(&i, _)| i);
         let stride = anchors.len().div_ceil(22).max(1);
         for (&i, &pos) in anchors.iter().step_by(stride) {

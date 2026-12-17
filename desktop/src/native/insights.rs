@@ -566,18 +566,15 @@ impl Board {
         let busy = self.insights.pending.contains(&id);
         let summary = matches!(request, Request::Summary(_));
         if busy {
-            return row()
-                .gap(px(10.))
-                .child(Refresh::loading(16.))
-                .child(label(
-                    if summary {
-                        "Generating summary …"
-                    } else {
-                        "Analyzing failure …"
-                    },
-                    MUTED,
-                    13.,
-                ));
+            return row().gap(px(10.)).child(Refresh::loading(16.)).child(label(
+                if summary {
+                    "Generating summary …"
+                } else {
+                    "Analyzing failure …"
+                },
+                MUTED,
+                13.,
+            ));
         }
         let run = id.clone();
         let action = std::rc::Rc::new(request);
@@ -600,7 +597,7 @@ impl Board {
             .child(row().justify_end().child(refresh));
         match report {
             None => panel,
-            Some(Err(e)) => panel.child(label(*e, RED, 12.).whitespace_normal()),
+            Some(Err(e)) => panel.child(error_notice(*e)),
             Some(Ok(report)) => {
                 let mut content = col().flex_none().gap(px(6.)).child(self.markdown_box(
                     &id,

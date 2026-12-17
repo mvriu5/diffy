@@ -3,6 +3,7 @@ use super::*;
 mod commands;
 mod files;
 pub(super) mod live;
+mod overview;
 mod pdf;
 use rusqlite::{Connection, params};
 use textfield::TextField;
@@ -12,11 +13,14 @@ pub(super) struct State {
     db: Option<Connection>,
     path: Option<std::path::PathBuf>,
     documents: Vec<Document>,
-    ghost: Option<(std::time::Instant, usize, bool, String)>,
+    pub(super) query: String,
+    cards: bool,
+    alphabetical: bool,
+    layout_revision: usize,
     create_failed: bool,
     focus_title: bool,
     actions: Option<Actions>,
-    notice: Option<(Option<i64>, &'static str)>,
+    notice: Option<(Option<i64>, Result<&'static str>)>,
 }
 
 struct Actions {
@@ -35,6 +39,7 @@ struct Document {
     writes: Arc<std::sync::Mutex<()>>,
     revision: Arc<()>,
     inline: std::cell::OnceCell<Vec<live::Reference>>,
+    summary: std::cell::OnceCell<String>,
     failed: bool,
     pinned: bool,
     editor: Option<Editor>,
@@ -156,9 +161,6 @@ impl State {
                 if let Some(doc) = b.notes.documents.iter_mut().find(|d| d.id == id)
                     && revision.ptr_eq(&Arc::downgrade(&doc.revision))
                 {
-                    if saved {
-                        b.pulse.saved = Some(std::time::Instant::now());
-                    }
                     doc.failed = !saved;
                     doc.pending = None;
                     cx.notify();
@@ -221,6 +223,7 @@ impl State {
                     writes: Default::default(),
                     revision: Default::default(),
                     inline: Default::default(),
+                    summary: Default::default(),
                     failed: false,
                     editor: None,
                 })
@@ -258,6 +261,7 @@ impl State {
                 writes: Default::default(),
                 revision: Default::default(),
                 inline: Default::default(),
+                summary: Default::default(),
                 failed: false,
                 editor: None,
             },
@@ -279,6 +283,7 @@ impl State {
             return false;
         }
         doc.pinned = !doc.pinned;
+        self.layout_revision += 1;
         true
     }
 
@@ -364,6 +369,7 @@ impl Board {
             value.clone_into(slot);
             if body {
                 doc.inline.take();
+                doc.summary.take();
             }
             if !body {
                 b.tabs.rename_note(id, doc.name());
@@ -519,179 +525,6 @@ impl Board {
         }
         cx.notify()
     }
-    pub(super) fn notes_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        if self.notes.db.is_none() {
-            return retry_row(
-                "retry-notes",
-                "Could not open local notes for this account.",
-                cx,
-                |b, _| {
-                    if let Some(path) = b.notes.path.clone() {
-                        b.notes = State::load(path);
-                    }
-                },
-            );
-        }
-        const GAP: f32 = 18.;
-        let actions = || {
-            row()
-                .gap(px(8.))
-                .child(
-                    button("Import .md")
-                        .id("import-note")
-                        .on_click(cx.listener(|b, _, _, cx| b.import_note(cx))),
-                )
-                .child(
-                    submit("+ New note", self.accent, false)
-                        .id("new-note")
-                        .on_click(cx.listener(|b, _, _, cx| {
-                            b.create_note(cx);
-                        })),
-                )
-        };
-        let mut page = col().gap(px(GAP)).child(
-            row()
-                .h(px(BUTTON_HEIGHT))
-                .child(heading("Notes"))
-                .child(div().flex_1())
-                .when(!self.notes.documents.is_empty(), |el| el.child(actions())),
-        );
-        if let Some((_, msg)) = self.notes.notice {
-            page = page.child(label(msg, MUTED, 13.));
-        }
-        if self.notes.create_failed {
-            page = page.child(label("Could not create a local note.", RED, 13.));
-        }
-        let ghost = self
-            .notes
-            .ghost
-            .as_ref()
-            .filter(|(at, _, _, _)| !cx.reduce_motion() && at.elapsed().as_millis() < 180);
-        if self.notes.documents.is_empty() && ghost.is_none() {
-            return page.child(
-                self.empty_state(window, GAP)
-                    .gap(px(8.))
-                    .child(motion::emblem("note", self.accent))
-                    .child(heading("Your first note"))
-                    .child(label(
-                        "Write in Markdown. Notes stay on this device.",
-                        MUTED,
-                        CONTROL,
-                    ))
-                    .child(motion::section(actions().mt(px(10.)), 2)),
-            );
-        }
-        for (pinned, heading) in [(true, "Pinned"), (false, "Recent notes")] {
-            let mut list = card();
-            let mut count = 0;
-            let shrinking = ghost.filter(|(_, _, pin, _)| *pin == pinned);
-            let placeholder = |at: &std::time::Instant, name: &str| {
-                motion::fold(
-                    row()
-                        .h(px(64.))
-                        .px(px(16.))
-                        .child(label(name.to_owned(), MUTED, 13.)),
-                    64.,
-                    (at.elapsed().as_secs_f32() / 0.18).min(1.),
-                )
-            };
-            for (index, doc) in self
-                .notes
-                .documents
-                .iter()
-                .filter(|d| d.pinned == pinned)
-                .enumerate()
-            {
-                if let Some((at, pos, _, name)) = shrinking
-                    && *pos == index
-                {
-                    list = list.child(placeholder(at, name))
-                }
-                count += 1;
-                let id = doc.id;
-                let name = doc.name();
-                let excerpt: String = doc
-                    .body
-                    .trim_start()
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(140)
-                    .collect();
-                list = list.child(
-                    row()
-                        .id(("note", id as usize))
-                        .on_drag(chat::flow::Source::Note(id), chat::flow::drag)
-                        .gap(px(14.))
-                        .px(px(16.))
-                        .py(px(12.))
-                        .when(index > 0, |el| el.border_t_1().border_color(rgb(LINE)))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .child(icon("note", self.accent.light))
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(3.))
-                                .child(
-                                    label(name.clone(), FG, 14.)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate(),
-                                )
-                                .child(
-                                    label(
-                                        if excerpt.is_empty() {
-                                            "Empty note".into()
-                                        } else {
-                                            excerpt
-                                        },
-                                        MUTED,
-                                        13.,
-                                    )
-                                    .truncate(),
-                                ),
-                        )
-                        .when(doc.failed, |el| el.child(label("Unsaved", RED, 12.)))
-                        .on_mouse_down(
-                            gpui::MouseButton::Right,
-                            cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
-                                b.notes.actions = Some(Actions {
-                                    id,
-                                    position: e.position,
-                                    confirming: false,
-                                    in_editor: false,
-                                });
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(icon("right", DIM))
-                        .on_click(cx.listener(move |b, _, _, cx| {
-                            b.tabs.open_note(id, name.clone());
-                            cx.notify();
-                        })),
-                );
-            }
-            if let Some((at, pos, _, name)) = shrinking
-                && *pos >= count
-            {
-                list = list.child(placeholder(at, name))
-            }
-            if count > 0 || shrinking.is_some() {
-                page = page.child(motion::section(
-                    col()
-                        .gap(px(8.))
-                        .child(section_title(heading, count))
-                        .child(list),
-                    usize::from(!pinned),
-                ));
-            }
-        }
-        page
-    }
-
     pub(super) fn note_actions(&self, cx: &mut Context<Self>) -> Option<Div> {
         let actions = self.notes.actions.as_ref()?;
         let id = actions.id;
@@ -745,19 +578,8 @@ impl Board {
                             b.notes.actions = None;
                             match key {
                                 "confirm" => {
-                                    let ghost =
-                                        b.notes.documents.iter().find(|d| d.id == id).map(|doc| {
-                                            let pos = b
-                                                .notes
-                                                .documents
-                                                .iter()
-                                                .take_while(|d| d.id != id)
-                                                .filter(|d| d.pinned == doc.pinned)
-                                                .count();
-                                            (std::time::Instant::now(), pos, doc.pinned, doc.name())
-                                        });
                                     if b.notes.delete(id) {
-                                        b.notes.ghost = ghost;
+                                        b.notes.layout_revision += 1;
                                         b.pulse.removed = Some((
                                             std::time::Instant::now(),
                                             "Note deleted".into(),
@@ -827,19 +649,12 @@ impl Board {
             .line_height(px(46.))
             .pr(px(42.))
             .child(editor.title.clone());
-        let mut page = col().w_full().max_w(px(840.)).mx_auto().gap(px(20.)).child(
-            row().child(title.flex_1().min_w_0()).when(
-                !doc.failed && doc.pending.is_some(),
-                |el| {
-                    el.child(
-                        label("Saving...", DIM, 12.)
-                            .w(px(62.))
-                            .flex_none()
-                            .mr(px(36.)),
-                    )
-                },
-            ),
-        );
+        let mut page = col()
+            .w_full()
+            .max_w(px(840.))
+            .mx_auto()
+            .gap(px(20.))
+            .child(title);
         if doc.failed {
             page = page.child(retry_row("retry-note", "Not saved", cx, move |b, cx| {
                 b.notes.schedule(id, cx)
@@ -848,7 +663,7 @@ impl Board {
         if let Some((Some(owner), msg)) = self.notes.notice
             && owner == id
         {
-            page = page.child(label(msg, MUTED, 13.));
+            page = page.child(overview::notice(msg));
         }
         let mut links = doc.links.clone();
         for link in doc.inline.get_or_init(|| live::portable(&doc.body).1) {

@@ -47,8 +47,31 @@ fn approval_request(repo: &str, id: u64, environment: Option<u64>) -> (String, V
         None => (format!("{path}/approve"), json!({})),
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum RunStatus {
+    Running,
+    Failed,
+    Successful,
+    Waiting,
+}
+
+fn run_status(run: &V) -> Option<RunStatus> {
+    if needs_approval(run) {
+        return Some(RunStatus::Waiting);
+    }
+    match text(run, "status") {
+        "in_progress" => Some(RunStatus::Running),
+        "completed" if color(run) == RED => Some(RunStatus::Failed),
+        "completed" if run["conclusion"] == "success" => Some(RunStatus::Successful),
+        "queued" | "requested" | "waiting" | "pending" => Some(RunStatus::Waiting),
+        // Cancelled, skipped and neutral runs belong only under All.
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Jobs {
+    pub(super) filter: Option<RunStatus>,
     pub(super) run: Option<u64>,
     generation: usize,
     version: String,
@@ -220,7 +243,12 @@ fn remaining(elapsed: i64, estimate: i64) -> (String, bool) {
 }
 /// Yellow bar along the bottom edge that fills up over the estimated duration.
 /// Past the estimate it stays full and pulses; without an estimate a segment slides.
-fn estimate_bar(id: u64, start: Option<Timestamp>, estimate: Option<i64>) -> impl IntoElement {
+fn estimate_bar(
+    id: u64,
+    start: Option<Timestamp>,
+    estimate: Option<i64>,
+    reduce: bool,
+) -> impl IntoElement {
     use gpui::{Animation, AnimationExt, relative};
     let fill = div()
         .absolute()
@@ -230,20 +258,33 @@ fn estimate_bar(id: u64, start: Option<Timestamp>, estimate: Option<i64>) -> imp
         .rounded_full()
         .bg(rgb(GOLD));
     let fill = match (start, estimate) {
+        (Some(start), Some(total)) if reduce && total > 0 => {
+            let ratio = (Timestamp::now().as_second() - start.as_second()) as f32 / total as f32;
+            fill.w(relative(ratio.clamp(0., 1.))).into_any_element()
+        }
+        _ if reduce => fill.w_full().opacity(0.35).into_any_element(),
         (Some(start), Some(total)) if total > 0 => fill
             .with_animation(
                 ("estimate", id as usize),
                 Animation::new(std::time::Duration::from_millis(1600))
                     .repeat()
-                    .with_max_fps(10.),
+                    .with_max_fps(24.),
                 move |el, t| {
-                    let ratio =
-                        (Timestamp::now().as_second() - start.as_second()) as f32 / total as f32;
+                    let ratio = (Timestamp::now().as_millisecond() - start.as_millisecond()) as f32
+                        / (total as f32 * 1000.);
                     if ratio >= 1. {
                         el.w_full()
                             .opacity(0.65 + 0.35 * (t * std::f32::consts::TAU).cos())
                     } else {
-                        el.w(relative(ratio.max(0.)))
+                        el.w(relative(ratio.max(0.))).overflow_hidden().child(
+                            div()
+                                .absolute()
+                                .h_full()
+                                .w(relative(0.35))
+                                .left(relative(1.35 * t - 0.35))
+                                .rounded_full()
+                                .bg(gpui::rgba(0xffffff55)),
+                        )
                     }
                 },
             )
@@ -449,6 +490,58 @@ impl Board {
             Some(Ok(v)) => v,
         };
         let mut list = card();
+        let failures: Vec<_> = jobs.iter().filter(|j| color(j) == RED).collect();
+        if !failures.is_empty() {
+            let failed = failures.len();
+            let title = if failed == 1 {
+                "1 failed job".to_string()
+            } else {
+                format!("{failed} failed jobs")
+            };
+            let mut summary = col()
+                .gap(px(5.))
+                .p(px(12.))
+                .bg(tinted(RED, 0x0d))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(label(title, RED, 13.).font_weight(FontWeight::SEMIBOLD));
+            for (idx, job) in failures.into_iter().take(3).enumerate() {
+                let name = text(job, "name");
+                let source = nodes(&job["steps"]).iter().find(|step| color(step) == RED);
+                let desc = match source {
+                    Some(step) => format!("{name}  ·  {}", text(step, "name")),
+                    None => name.to_owned(),
+                };
+                let url = text(job, "html_url").to_owned();
+                summary = summary.child(
+                    row()
+                        .gap(px(8.))
+                        .child(label(desc, FG, 12.).min_w_0().flex_1().truncate())
+                        .when(!url.is_empty(), |el| {
+                            el.child(
+                                row()
+                                    .id(("failure-link", idx))
+                                    .gap(px(4.))
+                                    .cursor_pointer()
+                                    .rounded(px(SMALL_RADIUS))
+                                    .px(px(6.))
+                                    .hover(|style| style.bg(rgb(HOVER)))
+                                    .child(label("View log", self.accent.light, 12.))
+                                    .child(icon("open-external", self.accent.light).size(px(12.)))
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        }),
+                );
+            }
+            if failed > 3 {
+                summary = summary.child(label(
+                    format!("{} more in the job list", failed - 3),
+                    MUTED,
+                    12.,
+                ));
+            }
+            list = list.child(summary);
+        }
         for (i, job) in jobs.iter().enumerate() {
             let Some(id) = job["id"].as_u64() else {
                 continue;
@@ -459,14 +552,21 @@ impl Board {
             let job_repo = repo.clone();
             let url = text(job, "html_url").to_string();
             let head = row()
-                .h(px(34.))
+                .h(px(38.))
                 .gap(px(CONTROL_GAP))
                 .px(px(10.))
                 .id(("job", i))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(SURFACE)))
                 .child(motion::chevron(open, DIM))
-                .child(dot(tint))
+                .child(
+                    row()
+                        .size(px(14.))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(tinted(tint, 0x24))
+                        .child(dot(tint)),
+                )
                 .child(
                     label(text(job, "name").to_owned(), FG, 13.)
                         .font_weight(FontWeight::MEDIUM)
@@ -500,12 +600,32 @@ impl Board {
             );
             if open {
                 let mut steps = col().pl(px(30.)).pr(px(10.)).pb(px(10.));
-                for s in nodes(&job["steps"]) {
+                let timeline = nodes(&job["steps"]);
+                for (idx, s) in timeline.iter().enumerate() {
                     steps = steps.child(
                         row()
                             .gap(px(CONTROL_GAP))
                             .h(px(24.))
-                            .child(dot(color(s)).size(px(6.)))
+                            .child(
+                                row()
+                                    .w(px(14.))
+                                    .h_full()
+                                    .relative()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .w(px(1.))
+                                            .h(px(if idx + 1 == timeline.len() {
+                                                12.
+                                            } else {
+                                                24.
+                                            }))
+                                            .bg(rgb(CONTROL_LINE)),
+                                    )
+                                    .child(dot(color(s)).size(px(7.))),
+                            )
                             .child(
                                 label(
                                     text(s, "name").to_owned(),
@@ -542,10 +662,21 @@ impl Board {
                             list = list.child(div().id(("steps", i)).child(steps));
                             continue;
                         }
-                        None => "Loading log …",
+                        None => {
+                            steps = steps.child(motion::loading(
+                                col()
+                                    .gap(px(8.))
+                                    .py(px(12.))
+                                    .child(bone(180., 10.))
+                                    .child(bone(130., 10.))
+                                    .child(bone(160., 10.)),
+                            ));
+                            list = list.child(div().id(("steps", i)).child(steps));
+                            continue;
+                        }
                     };
-                    let loaded = matches!(self.jobs.logs.get(&id), Some(Ok(_)));
-                    if loaded && !log.trim().is_empty() {
+                    let has_log = !log.trim().is_empty();
+                    if has_log {
                         let logs = log.to_owned();
                         let name = format!("{} · {}", job_repo, text(job, "name"));
                         let link = text(job, "html_url").to_owned();
@@ -580,9 +711,17 @@ impl Board {
                                     .p(px(10.))
                                     .pr(px(40.))
                                     .font_family("Geist Mono")
-                                    .child(label(log.to_string(), FG, 12.)),
+                                    .child(label(
+                                        if has_log {
+                                            log.to_string()
+                                        } else {
+                                            "No log output.".into()
+                                        },
+                                        FG,
+                                        12.,
+                                    )),
                             )
-                            .when(loaded, |el| {
+                            .when(has_log, |el| {
                                 el.child(
                                     self.copy_button(
                                         format!("log-{id}"),
@@ -698,22 +837,68 @@ impl Board {
         panel
     }
 
+    fn run_filters(&self, total: usize, counts: [usize; 4], cx: &mut Context<Self>) -> Div {
+        use RunStatus::*;
+        let mut filters = row().flex_wrap().gap(px(5.));
+        for (index, (status, name, tint)) in [
+            (None, "All", FG),
+            (Some(Running), "Running", self.accent.light),
+            (Some(Failed), "Failed", RED),
+            (Some(Successful), "Successful", GREEN),
+            (Some(Waiting), "Waiting", GOLD),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = self.jobs.filter == status;
+            let count = status.map_or(total, |s| counts[s as usize]);
+            filters = filters.child(
+                page_filter(name, active, self.accent)
+                    .id(("run-filter", index))
+                    .child(motion::count(
+                        count,
+                        if count > 0 { tint } else { MUTED },
+                        if active { BG } else { ACTIVE },
+                    ))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        b.jobs.filter = status;
+                        cx.notify();
+                    })),
+            );
+        }
+        filters
+    }
+
     pub(super) fn actions(&self, cx: &mut Context<Self>) -> Div {
         let now = Zoned::now();
         let mut groups = BTreeMap::new();
+        let mut counts = [0usize; 4];
+        let mut total = 0;
         for run in &self.runs {
+            if run["id"].as_u64().is_none() {
+                continue;
+            }
             let Ok(t) = text(run, "run_started_at")
                 .parse::<Timestamp>()
                 .or_else(|_| text(run, "updated_at").parse::<Timestamp>())
+                .or_else(|_| text(run, "created_at").parse::<Timestamp>())
             else {
                 continue;
             };
+            let status = run_status(run);
+            total += 1;
+            if let Some(value) = status {
+                counts[value as usize] += 1;
+            }
+            if self.jobs.filter.is_some() && self.jobs.filter != status {
+                continue;
+            }
             let date = t.to_zoned(now.time_zone().clone()).date();
             groups
                 .entry((
                     !needs_approval(run),
                     run["status"] == "completed" && !needs_approval(run),
-                    std::cmp::Reverse(if needs_approval(run) {
+                    std::cmp::Reverse(if needs_approval(run) || run["status"] != "completed" {
                         now.date()
                     } else {
                         date
@@ -722,7 +907,11 @@ impl Board {
                 .or_insert_with(Vec::new)
                 .push(run);
         }
-        let mut area = col().gap(px(20.)).child(self.feed_header(cx));
+        let no_matches = groups.is_empty() && self.jobs.filter.is_some();
+        let mut area = col().gap(px(16.)).child(
+            self.feed_header(cx)
+                .child(self.run_filters(total, counts, cx)),
+        );
         for (index, ((ordinary, done, std::cmp::Reverse(date)), runs)) in
             groups.into_iter().enumerate()
         {
@@ -730,12 +919,19 @@ impl Board {
                 "Approval required".into()
             } else if done {
                 day(date, now.date())
-            } else {
+            } else if runs.iter().all(|r| r["status"] == "in_progress") {
                 "Running".into()
+            } else if runs.iter().any(|r| r["status"] == "in_progress") {
+                "Running & waiting".into()
+            } else {
+                "Waiting".into()
             };
             let head = section_title(title, runs.len())
                 .when(!ordinary, |el| el.child(warning()))
-                .when(ordinary && !done, |el| el.child(Refresh::loading(13.)));
+                .when(
+                    ordinary && runs.iter().any(|r| r["status"] == "in_progress"),
+                    |el| el.child(Refresh::loading(13.)),
+                );
             let mut list = card();
             for (i, r) in runs.iter().enumerate() {
                 let Some(id) = r["id"].as_u64() else { continue };
@@ -782,7 +978,7 @@ impl Board {
                     "Approval required".to_string()
                 } else if done {
                     duration
-                } else if matches!(text(r, "status"), "queued" | "waiting") {
+                } else if run_status(r) == Some(RunStatus::Waiting) {
                     "waiting".to_string()
                 } else {
                     format!("running for {duration}")
@@ -799,6 +995,9 @@ impl Board {
                     controls = controls.child(
                         pending_button(if done { "Restart" } else { "Cancel" }, busy)
                             .id("run-command")
+                            .text_color(rgb(if done { self.accent.light } else { RED }))
+                            .border_color(rgb(if done { self.accent.dark } else { CONTROL_LINE }))
+                            .when(done, |el| el.bg(rgb(self.accent.dark)))
                             .on_click(cx.listener(move |b, _, _, cx| {
                                 cx.stop_propagation();
                                 if !busy {
@@ -886,7 +1085,9 @@ impl Board {
                                 el.child(label(hint, if over { GOLD } else { DIM }, 12.))
                             }),
                     )
-                    .when(running, |el| el.child(estimate_bar(id, started, guess)))
+                    .when(running, |el| {
+                        el.child(estimate_bar(id, started, guess, cx.reduce_motion()))
+                    })
                     .child(controls)
                     .child(
                         row()
@@ -911,6 +1112,23 @@ impl Board {
                 index,
             ))
         }
+        if no_matches && !self.runs.is_empty() && !self.feed.loading {
+            area = area.child(
+                card()
+                    .p(px(20.))
+                    .items_center()
+                    .gap(px(10.))
+                    .child(label("No runs match this filter.", MUTED, 13.))
+                    .child(
+                        button("Show all runs")
+                            .id("reset-runs")
+                            .on_click(cx.listener(|b, _, _, cx| {
+                                b.jobs.filter = None;
+                                cx.notify()
+                            })),
+                    ),
+            );
+        }
         if self.runs.is_empty() && self.feed.complete() {
             area = area.child(
                 col()
@@ -924,6 +1142,27 @@ impl Board {
         area
     }
 }
+#[test]
+fn status_filters_separate_approvals_failures_and_cancelled_runs() {
+    use RunStatus::*;
+    for (status, conclusion, expected) in [
+        ("completed", "success", Some(Successful)),
+        ("completed", "failure", Some(Failed)),
+        ("completed", "timed_out", Some(Failed)),
+        ("completed", "action_required", Some(Waiting)),
+        ("completed", "cancelled", None),
+        ("completed", "skipped", None),
+        ("queued", "", Some(Waiting)),
+        ("waiting", "", Some(Waiting)),
+        ("in_progress", "", Some(Running)),
+    ] {
+        assert_eq!(
+            run_status(&json!({"status":status,"conclusion":conclusion})),
+            expected
+        );
+    }
+}
+
 #[test]
 fn approval_matches_only_current_pull_revision_in_same_repo() {
     let mut pull =

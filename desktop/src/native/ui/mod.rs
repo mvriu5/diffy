@@ -7,18 +7,14 @@ pub(crate) fn retry_row(
     cx: &mut Context<Board>,
     retry: impl Fn(&mut Board, &mut Context<Board>) + 'static,
 ) -> Div {
-    row()
-        .gap(px(8.))
-        .flex_wrap()
-        .child(label(message, RED, 13.).whitespace_normal())
-        .child(
-            button("Retry")
-                .id(id)
-                .on_click(cx.listener(move |b, _, _, cx| {
-                    retry(b, cx);
-                    cx.notify();
-                })),
-        )
+    error_notice(message).child(
+        button("Retry")
+            .id(id)
+            .on_click(cx.listener(move |b, _, _, cx| {
+                retry(b, cx);
+                cx.notify();
+            })),
+    )
 }
 mod buttons;
 mod refresh;

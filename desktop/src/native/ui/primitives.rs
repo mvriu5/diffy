@@ -33,6 +33,14 @@ pub(crate) fn bone(width: f32, height: f32) -> Div {
         .rounded(px(SMALL_RADIUS))
         .bg(rgb(ACTIVE))
 }
+/// Compact placeholder for an inline menu, preview or panel.
+pub(crate) fn loading_lines(lines: usize) -> Div {
+    let mut list = col().gap(px(12.)).p(px(10.));
+    for n in 0..lines {
+        list = list.child(bone(0., 10.).w(gpui::relative([0.72, 0.9, 0.54, 0.8][n % 4])));
+    }
+    col().flex_none().w_full().child(motion::loading(list))
+}
 pub(crate) fn dashboard_placeholder() -> Div {
     skeleton_rows(false, col().gap(px(GROUP_GAP)))
 }

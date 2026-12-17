@@ -146,7 +146,7 @@ fn refresh(link: &Path, exe: &HSTRING, icon: &HSTRING) -> windows::core::Result<
         let store: IPropertyStore = shortcut.cast()?;
         let id = app_id(exe);
         let existing = store.GetValue(&PKEY_AppUserModel_ID)?;
-        let same_id = BSTR::try_from(&existing).is_ok_and(|s| s.to_string() == id);
+        let same_id = BSTR::try_from(&existing).is_ok_and(|s| s == id.as_str());
         if same_id && index == 0 && matches_path(&buf, icon) {
             return Ok(false);
         }

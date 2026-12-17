@@ -110,9 +110,7 @@ impl Board {
                         .whitespace_normal(),
                 )
             })
-            .when_some(self.profile.logout_error, |el, e| {
-                el.child(label(e, RED, 13.))
-            });
+            .when_some(self.profile.logout_error, |el, e| el.child(error_notice(e)));
         let room = (width - PAGE_LEFT - PAGE_RIGHT).min(912.);
         page = page.child(self.statistics(room, cx));
         let mut list = card();

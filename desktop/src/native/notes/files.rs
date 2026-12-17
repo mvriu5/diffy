@@ -88,7 +88,7 @@ impl Board {
                     b.tabs.open_note(id, title);
                     Ok(())
                 });
-                b.notes.notice = result.err().map(|s| (None, s));
+                b.notes.notice = result.err().map(|s| (None, Err(s)));
                 cx.notify();
             });
         })
@@ -133,10 +133,12 @@ impl Board {
                 }
                 b.notes.notice = Some((
                     Some(id),
-                    result.err().unwrap_or(if pdf {
-                        "PDF exported."
-                    } else {
-                        "Markdown exported."
+                    result.map(|_| {
+                        if pdf {
+                            "PDF exported."
+                        } else {
+                            "Markdown exported."
+                        }
                     }),
                 ));
                 cx.notify();

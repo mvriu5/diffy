@@ -6,6 +6,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub(super) struct Detail {
     tab: usize,
     visits: usize,
+    full_description: bool,
+    long_description: std::rc::Rc<std::cell::Cell<bool>>,
     files_started: Option<std::time::Instant>,
     refresh_error: Option<&'static str>,
     extra: Option<V>,
@@ -41,7 +43,7 @@ query Comments($id:ID!,$cursor:String){
  node(id:$id) {
  ... on Issue {body comments(last:100){nodes{...C}}}
  ... on PullRequest {
- body
+ body headRefName baseRefName additions deletions
  ...Pipeline
  reviewThreads(first:50){pageInfo{hasNextPage endCursor} nodes{...Thread}}
  timelineItems(last:100,itemTypes:[ISSUE_COMMENT,PULL_REQUEST_REVIEW,PULL_REQUEST_COMMIT]){nodes{
@@ -578,6 +580,7 @@ impl Board {
         detail.visits += 1;
         if self.tabs.current().is_none() {
             detail.tab = initial_tab(item);
+            detail.full_description = false;
         }
         self.refresh_detail(item, cx)
     }
@@ -787,6 +790,126 @@ impl Board {
         })
         .detach();
     }
+    fn home_context(&self, item: &V, detail: &Detail) -> Div {
+        let author = text(&item["author"], "login");
+        let updated = notifications::ago(text(item, "updatedAt"));
+        let mut identity = row().min_w_0().gap(px(7.));
+        if !author.is_empty() {
+            let url = format!("https://github.com/{author}");
+            identity = identity.child(
+                row()
+                    .id("author")
+                    .min_w_0()
+                    .gap(px(7.))
+                    .cursor_pointer()
+                    .child(self.avatar(&item["author"]))
+                    .child(
+                        label(author.to_owned(), FG, 13.)
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate(),
+                    )
+                    .hover(|style| style.underline())
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        if !updated.is_empty() {
+            identity = identity.child(label(format!("Updated {updated}"), MUTED, 12.).truncate());
+        }
+        let mut context = col().min_w_0().gap(px(5.)).child(identity);
+        if pr(item) {
+            let extra = detail.extra.as_ref().unwrap_or(item);
+            let mut branch = row().min_w_0().gap(px(6.));
+            if let (Some(head), Some(base)) =
+                (extra["headRefName"].as_str(), extra["baseRefName"].as_str())
+            {
+                let reference = |name: &str| {
+                    label(name.to_owned(), MUTED, 12.)
+                        .font_family("Geist Mono")
+                        .min_w_0()
+                        .truncate()
+                };
+                branch = branch
+                    .child(icon("branch", DIM).size(px(14.)))
+                    .child(reference(head))
+                    .child(icon("arrow-right", DIM).size(px(12.)))
+                    .child(reference(base));
+            }
+            if let (Some(add), Some(del)) =
+                (extra["additions"].as_u64(), extra["deletions"].as_u64())
+            {
+                branch = branch
+                    .child(label(format!("+{add}"), GREEN, 12.).flex_none())
+                    .child(label(format!("−{del}"), RED, 12.).flex_none());
+            }
+            context = context.child(branch);
+        }
+        context
+    }
+
+    fn home_description(
+        &self,
+        id: &str,
+        detail: &Detail,
+        content: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // Measure the rendered Markdown so wrapping, images and code blocks count.
+        const LIMIT: f32 = 214.;
+        let overflow = detail.long_description.clone();
+        let long = overflow.get();
+        let full = detail.full_description;
+        let key = id.to_owned();
+        let preview = col()
+            .relative()
+            .flex_none()
+            .when(!full, |el| el.max_h(px(LIMIT)).overflow_hidden())
+            .on_children_prepainted(move |children, window, _| {
+                let too_tall = children.first().is_some_and(|b| b.size.height > px(LIMIT));
+                if overflow.replace(too_tall) != too_tall {
+                    window.refresh();
+                }
+            })
+            .child(content.flex_none())
+            .when(long && !full, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(42.))
+                        .bg(gpui::linear_gradient(
+                            180.,
+                            gpui::linear_color_stop(tinted(BG, 0), 0.),
+                            gpui::linear_color_stop(rgb(SURFACE), 1.),
+                        )),
+                )
+            });
+        col()
+            .flex_none()
+            .gap(px(4.))
+            .child(preview)
+            .when(long, |el| {
+                el.child(
+                    ghost()
+                        .id("toggle-description")
+                        .self_center()
+                        .child(if full {
+                            "Show less"
+                        } else {
+                            "Show full description"
+                        })
+                        .child(motion::dropdown(full))
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            if let Some(detail) = b.details.get_mut(&key) {
+                                detail.full_description = !full;
+                            }
+                            cx.notify()
+                        })),
+                )
+            })
+    }
+
     pub(super) fn item_detail(
         &self,
         item: &V,
@@ -821,8 +944,9 @@ impl Board {
                 description
             },
         );
-        let mut head = row().flex_wrap().gap(px(2.)).min_h(px(32.));
-        if !item["author"].is_null() {
+        let home = page.is_none();
+        let mut head = row().flex_wrap().gap(px(3.)).min_h(px(32.));
+        if !home && !item["author"].is_null() {
             let url = format!("https://github.com/{}", text(&item["author"], "login"));
             head = head.child(
                 self.avatar(&item["author"])
@@ -853,31 +977,19 @@ impl Board {
                 _ => None,
             };
             let key = id.to_owned();
-            let mut tab = row()
+            let selected = active == idx;
+            let mut tab = page_filter(title, selected, self.accent)
                 .id(("detail-tab", idx))
-                .h(px(28.))
-                .px(px(9.))
-                .gap(px(ICON_GAP))
-                .rounded(px(BUTTON_RADIUS))
-                .cursor_pointer()
-                .text_size(px(13.))
-                .text_color(rgb(if active == idx { FG } else { MUTED }))
-                .when(active == idx, |el| el.bg(rgb(HOVER)))
-                .hover(|s| s.text_color(rgb(FG)))
-                .child(title);
+                .flex_none();
             if idx == 1 && count.is_none() {
                 tab = tab.child(div().w(px(18.)).flex_none());
             }
             if let Some(n) = count {
-                tab = tab.child(
-                    label(n.to_string(), MUTED, 11.)
-                        .line_height(px(16.))
-                        .text_center()
-                        .min_w(px(18.))
-                        .px(px(5.))
-                        .bg(rgb(HOVER))
-                        .rounded_full(),
-                )
+                tab = tab.child(count_badge(
+                    n,
+                    if selected { self.accent.light } else { MUTED },
+                    if selected { BG } else { ACTIVE },
+                ));
             }
             if idx == 1 && d.unresolved() > 0 {
                 tab = tab.child(label(format!("{} unresolved", d.unresolved()), GOLD, 11.));
@@ -891,11 +1003,18 @@ impl Board {
         }
         let v = item.clone();
         let mut actions = row().flex_wrap().gap(px(ICON_GAP)).ml_auto();
+        let mut context = row().gap(px(10.)).flex_wrap().when(home, |el| {
+            el.child(
+                self.home_context(item, d)
+                    .max_w(gpui::relative(if self.compact { 1. } else { 0.48 })),
+            )
+        });
+
         if pr(item) {
             let failed = initial_tab(item) == 3;
             let feedback = changes_requested(item);
             let requested = review_requested(item, review, &self.data);
-            if failed {
+            if failed && (!home || active != 3) {
                 let key = id.to_owned();
                 actions = actions.child(
                     ghost()
@@ -934,9 +1053,13 @@ impl Board {
             let url = text(item, "url").to_owned();
             let issue_title = text(item, "title").to_owned();
             if !self.data.has_pull(item) {
-                actions = actions.child(button("Build").id("build-issue").on_click(
-                    cx.listener(move |b, _, _, cx| b.build_issue(&url, &issue_title, cx)),
-                ));
+                actions = actions.child(
+                    submit("Build", self.accent, false)
+                        .id("build-issue")
+                        .on_click(
+                            cx.listener(move |b, _, _, cx| b.build_issue(&url, &issue_title, cx)),
+                        ),
+                );
             }
             actions = actions.child(button("Create pull request").id("create-pr").on_click(
                 cx.listener(move |b, _, _, cx| {
@@ -949,7 +1072,33 @@ impl Board {
             if pr(item) {
                 actions = self.item_buttons(actions, item, cx);
             }
-            head = head.child(actions.child(self.more_menu(item, review, cx)));
+            actions = actions.child(self.more_menu(item, review, cx));
+            if home {
+                context = context.child(actions);
+            } else {
+                head = head.child(actions);
+            }
+        }
+        let show_summary =
+            pr(item) && (active == 0 || (active == 1 && description.trim().is_empty()));
+        if home {
+            head = head.child(div().flex_1());
+            if show_summary {
+                head = head.child(self.summary_panel(item, false, cx));
+            }
+            if active != 1 && d.outgoing.is_none() {
+                let subject = id.to_owned();
+                head = head.child(
+                    ghost()
+                        .id("quick-comment")
+                        .child(icon("discussion", MUTED))
+                        .child("Comment")
+                        .on_click(
+                            cx.listener(move |b, _, _, cx| b.start_comment(&subject, "", cx)),
+                        ),
+                );
+            }
+            head = head.pt(px(9.)).border_t_1().border_color(rgb(LINE));
         }
         let retry = |e: &'static str, cx: &mut Context<Self>| {
             if d.loading && active != 2 || d.loading_files && active == 2 {
@@ -984,32 +1133,54 @@ impl Board {
                 _ => waiting(),
             },
             3 => self.pipeline(item, d, cx),
-            _ => self.markdown_box(id, description, Some(item), 0, cx),
+            _ => {
+                let body = self.markdown_box(id, description, Some(item), 0, cx);
+                if home {
+                    self.home_description(id, d, body, cx)
+                } else {
+                    body
+                }
+            }
         };
         col()
             .flex_none()
-            .when(page.is_none(), |el| {
-                el.pl(px(if sub { 66. } else { 40. })).pr(px(14.))
+            .when(home, |el| {
+                el.relative()
+                    .bg(rgb(SURFACE))
+                    .pl(px(if sub { 62. } else { 40. }))
+                    .pr(px(16.))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(px(2.))
+                            .bg(rgb(self.accent.base)),
+                    )
+                    .child(context)
             })
-            .pt(px(4.))
+            .pt(px(if home { 12. } else { 4. }))
             .pb(px(16.))
             .gap(px(GROUP_GAP))
             .child(head)
             .when_some(d.refresh_error.filter(|_| active != 2), |el, e| {
                 el.child(retry(e, cx))
             })
-            .when(!pr(item), |el| {
+            .when(!home && !pr(item), |el| {
                 el.children(self.related_work(text(item, "url"), cx))
             })
-            .when(
-                pr(item) && (active == 0 || (active == 1 && description.trim().is_empty())),
-                |el| el.child(self.summary_panel(item, false, cx)),
-            )
+            .when(!home && show_summary, |el| {
+                el.child(self.summary_panel(item, false, cx))
+            })
             .child(
                 div()
                     .id(("detail-content", active))
                     .child(motion::reveal(content)),
             )
+            .when(home && !pr(item), |el| {
+                el.children(self.related_work(text(item, "url"), cx))
+            })
     }
     fn conversation_view(&self, item: &V, rows: &[V], cx: &mut Context<Self>) -> Div {
         let mut list = col()
@@ -1678,11 +1849,9 @@ impl Board {
                 )
             })
             .child(self.input(Field::Comment))
-            .when_some(self.comment.error, |el, e| el.child(label(e, RED, 13.)))
+            .when_some(self.comment.error, |el, e| el.child(error_notice(e)))
             .child(
-                row()
-                    .gap(px(CONTROL_GAP))
-                    .justify_end()
+                dialog_footer()
                     .child(
                         ghost()
                             .child("Cancel")

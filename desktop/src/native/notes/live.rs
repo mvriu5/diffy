@@ -75,6 +75,7 @@ fn references(text: &str) -> impl Iterator<Item = (Range<usize>, Reference)> + '
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Style {
     pub heading: usize,
+    table_header: bool,
     bold: bool,
     italic: bool,
     code: bool,
@@ -88,7 +89,7 @@ impl Style {
             run.font = gpui::font("Geist Mono");
             run.background_color = Some(rgb(LINE).into());
         }
-        if self.bold || self.heading > 0 {
+        if self.bold || self.heading > 0 || self.table_header {
             run.font.weight = FontWeight::BOLD;
         }
         if self.italic {
@@ -113,15 +114,27 @@ impl Style {
 }
 
 pub(crate) fn spans(source: &str) -> Vec<(Range<usize>, Style)> {
+    styled_spans(source, |_, _| {})
+}
+
+// Layout and painting both project the entire document. Compute the delimiter
+// edits and text styles from the same parser pass so their ranges agree.
+fn styled_spans(
+    source: &str,
+    mut visit: impl FnMut(&Event<'_>, Range<usize>),
+) -> Vec<(Range<usize>, Style)> {
     let mut s = Style::default();
     let mut spans = Vec::new();
     for (event, range) in Parser::new_ext(
         source,
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES,
     )
     .into_offset_iter()
     {
+        visit(&event, range.clone());
         match event {
+            Event::Start(Tag::TableHead) => s.table_header = true,
+            Event::End(TagEnd::TableHead) => s.table_header = false,
             Event::Start(Tag::Heading { level, .. }) => s.heading = level as usize,
             Event::End(TagEnd::Heading(_)) => s.heading = 0,
             Event::Start(Tag::Strong) => s.bold = true,
@@ -276,12 +289,7 @@ pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
         }
         edits.push((range, value));
     };
-    for (event, r) in Parser::new_ext(
-        source,
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
-    )
-    .into_offset_iter()
-    {
+    let runs = styled_spans(source, |event, r| {
         let raw = &source[r.clone()];
         let start = r.start;
         match event {
@@ -289,10 +297,13 @@ pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
                 let first = raw.lines().next().unwrap_or("");
                 let fence = first.chars().next().unwrap_or_default();
                 if matches!(fence, '`' | '~') {
-                    replace(start..start + first.len(), "");
+                    // Keep the language visible until Enter commits the fence.
+                    if caret != Some(start + first.len()) {
+                        replace(start..start + first.len(), "");
+                    }
                     let trimmed = raw.trim_end();
                     if let Some((before, last)) = trimmed.rsplit_once('\n')
-                        && last.len() >= 3
+                        && last.len() >= first.chars().take_while(|c| *c == fence).count()
                         && last.chars().all(|c| c == fence)
                     {
                         replace(start + before.len() + 1..start + trimmed.len(), "");
@@ -308,6 +319,7 @@ pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
             Event::Start(Tag::Strong | Tag::Emphasis | Tag::Strikethrough) | Event::Code(_) => {
                 let n = match event {
                     Event::Start(Tag::Emphasis) => 1,
+                    Event::Start(Tag::Strikethrough) if !raw.starts_with("~~") => 1,
                     Event::Code(_) => raw.bytes().take_while(|c| *c == 96).count(),
                     _ => 2,
                 };
@@ -320,6 +332,10 @@ pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
                     replace(start..start + n, "");
                     replace(r.end - n..r.end, "");
                 }
+            }
+            Event::Start(Tag::Link { .. }) if raw.starts_with('<') && raw.ends_with('>') => {
+                replace(start..start + 1, "");
+                replace(r.end - 1..r.end, "");
             }
             Event::Start(Tag::Link { .. }) if raw.starts_with('[') => {
                 if let Some(close) = raw.rfind("](") {
@@ -337,14 +353,20 @@ pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
                     || raw[2..].starts_with("[X] ");
                 replace(start..start + 2, if task { "" } else { "•  " });
             }
-            Event::TaskListMarker(done) => replace(r, if done { "☑" } else { "☐" }),
+            Event::TaskListMarker(done) => replace(r, if *done { "☑" } else { "☐" }),
             Event::Start(Tag::BlockQuote(_)) if raw.starts_with('>') => {
-                replace(start..start + 1, "┃")
+                let mut pos = start;
+                for line in raw.split_inclusive('\n') {
+                    if line.starts_with('>') {
+                        replace(pos..pos + 1, "┃");
+                    }
+                    pos += line.len();
+                }
             }
             Event::Rule => replace(start..start + raw.trim_end().len(), "────────────────────"),
             _ => {}
         }
-    }
+    });
     edits.sort_by_key(|(r, _)| r.start);
     let mut text = String::with_capacity(source.len());
     let mut offsets = Offsets::default();
@@ -360,7 +382,7 @@ pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
         offsets.0.push((range, at..text.len()));
     }
     text.push_str(&source[pos..]);
-    let runs = spans(source)
+    let runs = runs
         .into_iter()
         .filter_map(|(r, style)| {
             let visible = offsets.display(r.start)..offsets.display(r.end);
@@ -463,6 +485,39 @@ fn editor_projects_markdown_with_reversible_utf8_positions() {
             raw + word.len()
         );
     }
+}
+
+#[test]
+fn live_projection_tracks_quoted_lines_links_and_table_headers() {
+    let source = "> **Änderung**\n> <https://example.com>\n\n| Status | Task |\n| --- | --- |\n| ~~alt~~ | 📝 |";
+    let view = project(source, Some(source.len()));
+    assert!(view.text.starts_with("┃ Änderung\n┃ https://example.com\n"));
+    let styled = |word: &str| {
+        view.runs
+            .iter()
+            .find(|(range, _)| &view.text[range.clone()] == word)
+            .unwrap()
+            .1
+    };
+    assert!(styled("Änderung").bold);
+    assert!(styled("https://example.com").link);
+    assert!(styled("Status").table_header);
+    assert!(!styled("alt").table_header);
+    assert!(styled("alt").strike);
+    for word in ["Änderung", "https://example.com", "Status", "alt", "📝"] {
+        let visible = view.text.find(word).unwrap();
+        let original = source.find(word).unwrap();
+        assert_eq!(view.offsets.source(visible, false), original);
+        assert_eq!(view.offsets.display(original), visible);
+    }
+}
+
+#[test]
+fn live_code_fences_keep_typed_language_and_shorter_literal_fences_visible() {
+    let opening = "````rust";
+    assert_eq!(project(opening, Some(opening.len())).text, opening);
+    let body = format!("{opening}\n**literal**\n```");
+    assert_eq!(project(&body, Some(body.len())).text, "\n**literal**\n```");
 }
 
 #[test]

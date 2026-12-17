@@ -723,8 +723,7 @@ fn shape(
     width: Option<Pixels>,
     window: &mut Window,
     marked: Option<Range<usize>>,
-    markdown: bool,
-    caret: Option<usize>,
+    markdown_caret: Option<usize>,
     dictated: &[(Range<usize>, Instant)],
 ) -> (Vec<(usize, WrappedLine, Pixels)>, Pixels, Offsets) {
     let style = window.text_style();
@@ -746,8 +745,9 @@ fn shape(
     let mut out = vec![];
     let mut top = px(0.);
     let mut start = 0;
+    let markdown = markdown_caret.is_some();
     let projection =
-        (markdown && !placeholder && marked.is_none()).then(|| live::project(text, caret));
+        (markdown && !placeholder && marked.is_none()).then(|| live::project(text, markdown_caret));
     let (text, runs) = if let Some(view) = &projection {
         (view.text.as_str(), view.runs.as_slice())
     } else {
@@ -868,8 +868,7 @@ impl Element for FieldText {
             input.content.clone()
         };
         let placeholder = input.content.is_empty();
-        let markdown = input.markdown;
-        let caret = Some(input.cursor());
+        let markdown_caret = input.markdown.then(|| input.cursor());
         let marked = input.marked.clone();
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
@@ -882,8 +881,7 @@ impl Element for FieldText {
                 width,
                 window,
                 marked.clone(),
-                markdown,
-                caret,
+                markdown_caret,
                 &[],
             );
             size(width.unwrap_or(px(0.)), height)
@@ -913,8 +911,7 @@ impl Element for FieldText {
             multiline.then_some(bounds.size.width),
             window,
             input.marked.clone(),
-            input.markdown,
-            Some(input.cursor()),
+            input.markdown.then(|| input.cursor()),
             &input.dictated,
         );
         let line_height = window.line_height();

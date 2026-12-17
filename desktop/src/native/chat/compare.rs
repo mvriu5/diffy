@@ -65,6 +65,90 @@ impl Board {
         self.open_chat(a, cx);
     }
 
+    fn comparison_title(&self, index: usize, provider: &str, model: &str) -> Div {
+        row()
+            .gap(px(7.))
+            .child(
+                label(if index == 0 { "A" } else { "B" }, self.accent.light, 11.)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .bg(rgb(self.accent.dark)),
+            )
+            .child(settings::provider_mark(provider))
+            .child(
+                label(self.model_label(provider, model), FG, 13.)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .min_w_0()
+                    .flex_1()
+                    .truncate(),
+            )
+    }
+
+    pub(super) fn compare_preview(
+        &self,
+        t: &Thread,
+        p: &str,
+        m: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut cards = row().gap(px(8.));
+        for (i, (provider, model)) in [self.chat_model(t), (p, m)].into_iter().enumerate() {
+            let tab = if provider == "claude" {
+                "claude"
+            } else {
+                "codex"
+            };
+            cards = cards.child(
+                self.comparison_title(i, provider, model)
+                    .id(("edit-model", i))
+                    .min_w_0()
+                    .flex_1()
+                    .p(px(9.))
+                    .rounded(px(CARD_RADIUS))
+                    .border_1()
+                    .border_color(rgb(CONTROL_LINE))
+                    .bg(rgb(SURFACE))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(self.accent.light)))
+                    .child(icon("down", MUTED))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        let t = b.chat_mut();
+                        t.menu = "model";
+                        t.model_tab = tab;
+                        t.choosing_peer = i == 1;
+                        b.load_chat_models(cx);
+                        cx.notify()
+                    })),
+            );
+        }
+        let preview =
+            col()
+                .gap(px(4.))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(heading("Compare"))
+                        .child(
+                            label("Two isolated runs · uses both models", MUTED, 12.)
+                                .truncate()
+                                .flex_1(),
+                        )
+                        .child(dismiss().id("cancel-compare").on_click(cx.listener(
+                            |b, _, _, cx| {
+                                b.chat_mut().compare_model = None;
+                                cx.notify()
+                            },
+                        ))),
+                )
+                .child(cards);
+        if cx.reduce_motion() {
+            preview
+        } else {
+            col().child(motion::reveal(preview))
+        }
+    }
+
     pub(super) fn comparison_card(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Div> {
         let pair = t.comparison.as_ref()?;
         let other = self.chat.get(pair.other)?;
@@ -87,6 +171,7 @@ impl Board {
         }
         let mut both = [t, other];
         both.sort_by_key(|s| s.id);
+        let mut cards = if self.compact { col() } else { div().flex() }.gap(px(8.));
         for (i, s) in both.into_iter().enumerate() {
             let info = s.comparison.as_ref()?;
             let id = s.id;
@@ -101,21 +186,6 @@ impl Board {
                 info.seconds
             };
             let [ok, fail] = info.tests;
-            let tests = if ok + fail == 0 {
-                "Tests unknown".into()
-            } else {
-                format!("{ok}/{} test commands passed", ok + fail)
-            };
-            let name = format!(
-                "{} · {} / {}",
-                if i == 0 { "A" } else { "B" },
-                s.provider,
-                if s.model.is_empty() {
-                    "Default"
-                } else {
-                    &s.model
-                }
-            );
             let status = if s.busy {
                 "Running"
             } else if s.needs_attention || s.outcome == Some(false) {
@@ -125,14 +195,84 @@ impl Board {
             } else {
                 "Awaiting diff"
             };
-            card=card.child(row().gap(px(6.)).flex_wrap()
-                .child(col().flex_1().min_w_0().child(label(name,FG,13.).truncate()).child(label(format!("{status} · {seconds}s · {files} files · +{add} −{del} · {tests}"),MUTED,12.).whitespace_normal()))
-                .child(ghost().id(("compare-chat",i)).child("Open").on_click(cx.listener(move|b,_,_,cx|b.open_chat(id,cx))))
-                .when(s.tree.is_some() && !s.busy && !t.busy && !other.busy,|el|el.child(button(if pair.preferred==Some(id){"✓ Selected"}else{"Use this"}).id(("use-worktree",i)).on_click(cx.listener(move|b,_,_,cx|{
-                    for key in [id,peer]{if let Some(pair)=b.chat.get_mut(key).and_then(|s|s.comparison.as_mut()){pair.preferred=Some(id)}}
-                    b.save_chat();b.open_chat(id,cx);b.open_changes(None,cx);
-                })))));
+            let selected = pair.preferred == Some(id);
+            let mut stats = row()
+                .gap(px(6.))
+                .flex_wrap()
+                .child(dot(if s.busy {
+                    self.accent.light
+                } else if s.needs_attention || s.outcome == Some(false) {
+                    GOLD
+                } else if s.live.loaded {
+                    GREEN
+                } else {
+                    DIM
+                }))
+                .child(label(status, FG, 12.));
+            if seconds > 0 {
+                stats = stats.child(label(format!("· {seconds}s"), MUTED, 12.));
+            }
+            let mut model = col()
+                .min_w_0()
+                .gap(px(7.))
+                .p(px(10.))
+                .rounded(px(CARD_RADIUS))
+                .when(!self.compact, |el| el.flex_1())
+                .bg(rgb(BG))
+                .border_1()
+                .border_color(rgb(if selected { self.accent.base } else { LINE }))
+                .child(self.comparison_title(i, &s.provider, &s.model))
+                .child(stats);
+            if s.live.loaded || files > 0 {
+                model = model.child(
+                    row()
+                        .gap(px(8.))
+                        .child(label(
+                            format!("{files} {}", if files == 1 { "file" } else { "files" }),
+                            MUTED,
+                            12.,
+                        ))
+                        .child(label(format!("+{add}"), GREEN, 12.))
+                        .child(label(format!("−{del}"), RED, 12.)),
+                );
+            }
+            if ok + fail > 0 {
+                model = model.child(
+                    label(
+                        format!("{ok}/{} test commands passed", ok + fail),
+                        if fail == 0 { MUTED } else { GOLD },
+                        12.,
+                    )
+                    .whitespace_normal(),
+                );
+            }
+            let mut actions = row().gap(px(6.)).flex_wrap().child(
+                ghost()
+                    .id(("compare-chat", i))
+                    .child("Open")
+                    .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, cx))),
+            );
+            if s.tree.is_some() && !t.busy && !other.busy {
+                actions = actions.child(
+                    button(if selected { "✓ Selected" } else { "Use this" })
+                        .id(("use-worktree", i))
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            for key in [id, peer] {
+                                if let Some(pair) =
+                                    b.chat.get_mut(key).and_then(|s| s.comparison.as_mut())
+                                {
+                                    pair.preferred = Some(id);
+                                }
+                            }
+                            b.save_chat();
+                            b.open_chat(id, cx);
+                            b.open_changes(None, cx);
+                        })),
+                );
+            }
+            cards = cards.child(model.child(div().flex_1()).child(actions));
         }
+        card = card.child(cards);
         Some(
             card.child(
                 label(

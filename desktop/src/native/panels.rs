@@ -64,110 +64,135 @@ impl Board {
         .detach()
     }
     pub(super) fn info(&self, cx: &mut Context<Self>) -> Div {
-        let name = self.panel.as_str();
-        let mut panel = dialog_card().max_h_full().w(px(420.)).child(
-            row()
-                .gap(px(10.))
-                .child(heading("Help"))
-                .child(div().flex_1())
-                .child(
-                    dismiss()
-                        .id("close-info")
-                        .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
-                ),
-        );
-        let data = &self.panel_data;
-        let mut content = col()
+        let header = row()
+            .flex_none()
+            .gap(px(CONTROL_GAP))
+            .child(heading("Keyboard shortcuts"))
+            .child(div().flex_1())
+            .child(
+                dismiss()
+                    .id("close-info")
+                    .on_click(cx.listener(|b, _, _, cx| b.action("close", cx))),
+            );
+        let mac = cfg!(target_os = "macos");
+        let mut shortcuts = col()
             .id("info-list")
-            .max_h(px(420.))
+            .min_h_0()
             .overflow_y_scroll()
-            .gap(px(CONTROL_GAP));
-        if name == "help" {
-            content = content.gap(px(16.)).max_h(px(540.));
-            for (title, items) in [
-                ("LISTE", vec![("N", "New issue"), ("R", "Refresh")]),
-                (
-                    "REVIEW",
-                    vec![("← →", "Switch file"), ("Esc", "Cancel input")],
-                ),
-                (
-                    "ALLGEMEIN",
-                    vec![("?", "This overview"), ("Esc", "Close dialog or menu")],
-                ),
-            ] {
-                let mut section = col().flex_none().child(
-                    label(title, DIM, 11.)
-                        .font_weight(FontWeight::MEDIUM)
-                        .mb(px(6.)),
-                );
-                for (idx, (keys, description)) in items.into_iter().enumerate() {
-                    section = section.child(
-                        row()
-                            .h(px(36.))
-                            .gap(px(4.))
-                            .when(idx > 0, |el| el.border_t_1().border_color(rgb(LINE)))
-                            .child(label(description, FG, 13.).flex_1())
-                            .children(keys.split_whitespace().map(|k| {
-                                label(k.to_owned(), MUTED, 11.)
-                                    .line_height(px(20.))
-                                    .text_center()
-                                    .min_w(px(22.))
-                                    .px(px(6.))
-                                    .bg(rgb(SURFACE))
-                                    .border_1()
-                                    .border_b_2()
-                                    .border_color(rgb(CONTROL_LINE))
-                                    .rounded(px(SMALL_RADIUS))
-                            })),
-                    );
-                }
-                content = content.child(section)
-            }
-            let mut section = col()
-                .flex_none()
-                .child(label("GITHUB-API", DIM, 11.).mb(px(6.)));
-            if let Some(rate) = data.pointer("/data/rateLimit") {
-                let format_points = |n: &V| {
-                    let v = n.as_u64().unwrap_or_default();
-                    if v >= 1000 {
-                        format!("{}.{:03}", v / 1000, v % 1000)
-                    } else {
-                        v.to_string()
-                    }
-                };
-                section = section.child(label(
-                    format!(
-                        "{} of {} API points left.",
-                        format_points(&rate["remaining"]),
-                        format_points(&rate["limit"])
+            .gap(px(GROUP_GAP));
+        for (title, items) in [
+            (
+                "General",
+                vec![
+                    (if mac { "⌘ K" } else { "Ctrl K" }, "Command palette"),
+                    (
+                        if mac { "⌘ Shift E" } else { "Ctrl Shift E" },
+                        "Explain selected text",
                     ),
-                    MUTED,
-                    13.,
-                ));
-                if let Some(clock) = text(rate, "resetAt").get(11..16) {
-                    section = section.child(label(format!("Resets at {clock} (UTC)."), MUTED, 13.));
-                }
+                    ("R", "Refresh"),
+                    ("?", "Keyboard shortcuts"),
+                    ("Esc", "Close dialog or menu"),
+                ],
+            ),
+            (
+                "Dashboard",
+                vec![
+                    ("N", "New issue"),
+                    ("↑ ↓", "Select item"),
+                    ("Enter", "Toggle details"),
+                    ("O", "Open item in a tab"),
+                ],
+            ),
+            (
+                "Tabs and reviews",
+                vec![
+                    (if mac { "⌘ Tab" } else { "Ctrl Tab" }, "Next tab"),
+                    (if mac { "⌘ W" } else { "Ctrl W" }, "Close active tab"),
+                    (if mac { "⌥ ← →" } else { "Alt ← →" }, "Back or forward"),
+                    ("← →", "Previous or next review file"),
+                    ("Esc", "Cancel input"),
+                ],
+            ),
+        ] {
+            let mut section = col().flex_none().gap(px(2.)).child(
+                label(title, self.accent.light, 12.)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mb(px(3.)),
+            );
+            for (keys, description) in items {
+                section = section.child(
+                    row()
+                        .h(px(27.))
+                        .gap(px(4.))
+                        .child(label(description, FG, 13.).flex_1())
+                        .children(keys.split_whitespace().map(|key| {
+                            label(key.to_owned(), FG, 11.)
+                                .line_height(px(19.))
+                                .text_center()
+                                .min_w(px(22.))
+                                .px(px(6.))
+                                .bg(rgb(BG))
+                                .border_1()
+                                .border_b_2()
+                                .border_color(rgb(CONTROL_LINE))
+                                .rounded(px(SMALL_RADIUS))
+                        })),
+                );
             }
-            content = content.child(section);
+            shortcuts = shortcuts.child(section);
         }
-        if let Some(err) = self.panel_error {
-            content = content.child(label(err, RED, 13.))
-        } else if data.is_null() {
-            content = content.child(label("Loading …", MUTED, 13.))
+        let mut quota = col()
+            .flex_none()
+            .pt(px(GROUP_GAP))
+            .gap(px(6.))
+            .border_t_1()
+            .border_color(rgb(LINE));
+        if let Some(error) = self.panel_error {
+            quota = quota.child(retry_row("quota-retry", error, cx, |b, cx| {
+                b.action("help", cx)
+            }));
+        } else if self.panel_data.is_null() {
+            quota = quota.child(loading_lines(2));
+        } else if let Some(rate) = self.panel_data.pointer("/data/rateLimit") {
+            let remaining = rate["remaining"].as_u64().unwrap_or_default();
+            let limit = rate["limit"].as_u64().unwrap_or_default();
+            let mut line = row()
+                .gap(px(8.))
+                .child(label("GitHub API", FG, 13.).font_weight(FontWeight::MEDIUM))
+                .child(div().flex_1())
+                .child(label(
+                    format!("{remaining} of {limit} points left"),
+                    MUTED,
+                    12.,
+                ));
+            if let Ok(reset) = text(rate, "resetAt").parse::<jiff::Timestamp>() {
+                let local = reset.to_zoned(jiff::tz::TimeZone::system());
+                line = line.child(label(
+                    format!("· Resets {}", local.strftime("%H:%M")),
+                    MUTED,
+                    12.,
+                ));
+            }
+            quota = quota.child(line).child(
+                div()
+                    .h(px(4.))
+                    .bg(rgb(CONTROL_LINE))
+                    .rounded_full()
+                    .child(motion::progress(
+                        "api-quota",
+                        remaining as f32 / limit.max(1) as f32,
+                        self.accent.base,
+                    )),
+            );
         }
-        panel = panel.child(content);
-        let popup_panel = panel
-            .id("info-panel")
-            .on_mouse_down_out(cx.listener(|b, _, _, cx| b.action("close", cx)));
-        div()
-            .absolute()
-            .inset_0()
-            .py(px(24.))
-            .flex()
-            .occlude()
-            .items_center()
-            .justify_center()
-            .bg(gpui::rgba(0x00000080))
-            .child(motion::dialog(popup_panel, false))
+        centered_dialog(
+            dialog_card()
+                .w(px(460.))
+                .max_h_full()
+                .child(header)
+                .child(shortcuts)
+                .child(quota),
+            cx,
+        )
     }
 }

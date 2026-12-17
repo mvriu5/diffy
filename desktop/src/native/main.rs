@@ -117,8 +117,13 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
 
 fn icon(name: &str, color: u32) -> gpui::Svg {
     let path = match name {
-        "appearance" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 1.75a6.25 6.25 0 0 0 0 12.5Z" fill="black"/>"#,
-        "spark" => r#"<path d="M6 3Q6.5 8 11 9Q6.5 10 6 15Q5.5 10 1 9Q5.5 8 6 3ZM12 1v5M9.5 3.5h5"/>"#,
+        "alert" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V9M8 11.5v.1"/>"#,
+        "appearance" => {
+            r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 1.75a6.25 6.25 0 0 0 0 12.5Z" fill="black"/>"#
+        }
+        "spark" => {
+            r#"<path d="M6 3Q6.5 8 11 9Q6.5 10 6 15Q5.5 10 1 9Q5.5 8 6 3ZM12 1v5M9.5 3.5h5"/>"#
+        }
         "check" => r#"<path d="M2.5 8.5 6 12 13.5 4.5"/>"#,
         "folder" => {
             r#"<path d="M1.5 4a1.5 1.5 0 0 1 1.5-1.5h3l2 2h5A1.5 1.5 0 0 1 14.5 6v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 12Z"/>"#
@@ -234,8 +239,9 @@ enum Field {
     RepoName,
     DockerImage,
     DockerFilter,
+    NotesSearch,
 }
-const FIELDS: [(Field, &str, bool); 19] = [
+const FIELDS: [(Field, &str, bool); 20] = [
     (Field::Palette, "Search work or type > for commands", false),
     (
         Field::Prompt,
@@ -258,13 +264,18 @@ const FIELDS: [(Field, &str, bool); 19] = [
         "Filter by name, image or project",
         false,
     ),
+    (Field::NotesSearch, "Search titles and notes…", false),
     (Field::Title, "Title", false),
     (Field::Body, "Description · Markdown", true),
     (Field::Comment, "Write a comment … · Markdown", true),
     (Field::AgentSummary, "Review summary · Markdown", true),
     (Field::Summary, "Summary (optional) · Markdown", true),
     (Field::Note, "Write a comment …", true),
-    (Field::Blocker, "Issue suchen, auch owner/repo#12", false),
+    (
+        Field::Blocker,
+        "Search issues or enter owner/repo#12",
+        false,
+    ),
     (Field::ReviewerSearch, "Search GitHub username…", false),
     (Field::IssueBlocker, "Search issues in all repos …", false),
 ];
@@ -435,6 +446,8 @@ impl Render for ReviewTip {
                 .whitespace_normal()
                 .line_height(px(19.)),
         );
+        let loading = self.1.strip_suffix("Loading …");
+        let body = loading.unwrap_or(&self.1).trim_end();
         panel.child(
             col()
                 .w_full()
@@ -449,8 +462,9 @@ impl Render for ReviewTip {
                         .line_height(px(19.))
                         .text_size(px(13.))
                         .text_color(rgb(FG))
-                        .child(self.1.clone()),
-                ),
+                        .child(body.to_owned()),
+                )
+                .when(loading.is_some(), |el| el.child(loading_lines(2))),
         )
     }
 }
@@ -1055,6 +1069,8 @@ impl Board {
             let text = s.text();
             if !text.is_empty() {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                self.pulse.confirm("Copied");
+                cx.notify();
                 return;
             }
         }
@@ -1125,6 +1141,7 @@ impl Board {
                     | Field::RepoName
                     | Field::DockerImage
                     | Field::DockerFilter
+                    | Field::NotesSearch
             )
         ) && self.nav_key(&e.keystroke.key, cx)
         {
@@ -1488,7 +1505,7 @@ impl Board {
             main = main.child(retry_row("sync-retry", e, cx, |b, cx| b.manual_refresh(cx)));
         }
         if let Some(e) = self.error {
-            main = main.child(label(e, RED, 13.))
+            main = main.child(error_notice(e))
         }
         if self.tabs.changes_id().is_some() {
             main = main.child(self.changes_page(content_width, cx));
@@ -1503,13 +1520,13 @@ impl Board {
             }
             if let Some(msg) = state.load_error {
                 main = main.child(if state.unsaved() || state.sending {
-                    label(msg, RED, 13.)
+                    error_notice(msg)
                 } else {
                     retry_row("retry-review", msg, cx, |b, cx| b.retry_review(cx))
                 });
             }
             if let Some(msg) = state.warning {
-                main = main.child(label(msg, RED, 13.));
+                main = main.child(error_notice(msg));
             }
             main = main.child(self.workspace(item, content_width, cx));
         } else if let Some(id) = self.tabs.note_id() {
@@ -1530,7 +1547,7 @@ impl Board {
             main = main.child(motion::reveal(match self.tab {
                 profile::PAGE => self.profile_page(content_width, cx),
                 2 => self.actions(cx),
-                5 => self.notes_page(window, cx),
+                5 => self.notes_page(window, content_width, cx),
                 docker::PAGE => self.docker_page(cx),
                 _ => self.home(cx),
             }))

@@ -252,7 +252,7 @@ impl Board {
                 ));
         }
         if let Some(err) = d.thread_errors.get(&id) {
-            view = view.child(label(*err, RED, 12.));
+            view = view.child(error_notice(*err));
         }
         let mut actions = row().gap(px(8.));
         if t["viewerCanReply"] == true {

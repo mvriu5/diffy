@@ -98,6 +98,7 @@ impl Board {
             self.load_profile(false, cx);
         }
         if index == 2 {
+            self.jobs.filter = None;
             self.load_runs(cx)
         }
         if index == docker::PAGE {

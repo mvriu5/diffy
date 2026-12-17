@@ -122,7 +122,7 @@ impl Browser {
             Some(Ok(items)) if !items.is_empty() => items,
             other => {
                 let message = match other {
-                    None => "Loading…",
+                    None => return list.child(loading_lines(2)),
                     Some(Err(_)) => "Could not load folder. Click folder to retry.",
                     _ => "Empty folder",
                 };
@@ -229,9 +229,10 @@ impl Board {
             .gap(px(10.))
             .child(label("Files", FG, 13.).font_weight(FontWeight::SEMIBOLD));
         let Some(files) = &page.files else {
-            let message = if page.loading {
-                "Loading…"
-            } else if repo["defaultBranchRef"].is_null() {
+            if page.loading {
+                return card().child(header).child(loading_lines(4));
+            }
+            let message = if repo["defaultBranchRef"].is_null() {
                 "Empty repository"
             } else {
                 "Files unavailable"
@@ -325,7 +326,7 @@ impl Board {
                 Some(Ok(Content::Notice(message))) => {
                     view.child(label(*message, MUTED, 13.).p(px(12.)))
                 }
-                _ => view.child(label("Loading…", MUTED, 13.).p(px(12.))),
+                _ => view.child(loading_lines(6)),
             });
         }
         card().child(header).child(panel)

@@ -42,6 +42,7 @@ impl Board {
             Field::RepoName => &mut self.chat.repo_name,
             Field::DockerImage => &mut self.docker.image,
             Field::DockerFilter => &mut self.docker.filter,
+            Field::NotesSearch => &mut self.notes.query,
             Field::Title => &mut self.form.title,
             Field::Body => &mut self.form.body,
             Field::Comment => &mut self.comment.body,

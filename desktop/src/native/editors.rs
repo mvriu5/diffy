@@ -950,7 +950,7 @@ impl Board {
                 );
                 &[]
             }
-            _ => return menu.child(label("Loading…", MUTED, 12.)),
+            _ => return menu.child(loading_lines(2)),
         };
         let mut list = col()
             .id("reviewer-options")
@@ -1262,15 +1262,7 @@ impl Board {
         id: (&'static str, usize),
         lead: Option<Div>,
     ) -> gpui::Stateful<Div> {
-        row()
-            .id(id)
-            .flex_none()
-            .gap(px(CONTROL_GAP))
-            .px(px(8.))
-            .h(px(28.))
-            .rounded(px(SMALL_RADIUS))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(LINE)))
+        select_option(id, false)
             .children(lead)
             .child(label(title, FG, 13.).truncate().flex_1().min_w_0())
     }
@@ -1283,9 +1275,9 @@ impl Board {
         let current = text(self.status_of(&e.item), "name").to_owned();
         match &e.loaded {
             None => {
-                list = list.child(label("Loading …", MUTED, 12.).p(px(8.)));
+                list = list.child(loading_lines(3));
             }
-            Some(Err(err)) => list = list.child(label(*err, RED, 12.).p(px(8.))),
+            Some(Err(err)) => list = list.child(error_notice(*err)),
             Some(Ok(Loaded::Board(project, item))) => {
                 list = list.child(label(project.title.clone(), DIM, 11.).px(px(8.)).py(px(5.)));
                 if project.statuses.is_empty() {
@@ -1305,7 +1297,9 @@ impl Board {
                             Some(dot(status_color(color)).size(px(7.))),
                         )
                         .when(lit, |el| el.bg(rgb(ACTIVE)))
-                        .when(*name == current, |el| el.child(icon("check", FG)))
+                        .when(*name == current, |el| {
+                            el.child(motion::tick(self.accent.light))
+                        })
                         .when(!e.busy, |el| {
                             el.on_click(cx.listener(move |b, _, _, cx| act(b, cx)))
                         }),
@@ -1365,7 +1359,7 @@ impl Board {
             list = list.child(label("Saving …", MUTED, 12.).p(px(8.)))
         }
         if let Some(err) = e.error {
-            list = list.child(label(err, RED, 12.).p(px(8.)))
+            list = list.child(error_notice(err))
         }
         col().child(
             div()
@@ -1430,8 +1424,8 @@ impl Board {
         );
         let mut results = col();
         match &e.loaded {
-            None => results = results.child(label("Loading …", MUTED, 12.).p(px(8.))),
-            Some(Err(err)) => results = results.child(label(*err, RED, 12.).p(px(8.))),
+            None => results = results.child(loading_lines(3)),
+            Some(Err(err)) => results = results.child(error_notice(*err)),
             Some(Ok(Loaded::Issues(list))) => {
                 let mut shown = 0;
                 for (i, issue) in list.iter().enumerate() {
@@ -1463,7 +1457,7 @@ impl Board {
             results = results.child(label("Saving …", MUTED, 12.).p(px(8.)))
         }
         if let Some(err) = e.error {
-            results = results.child(label(err, RED, 12.).p(px(8.)))
+            results = results.child(error_notice(err))
         }
         menu.child(
             div()

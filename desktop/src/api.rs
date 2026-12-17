@@ -73,6 +73,24 @@ impl Backend {
         }
     }
 
+    pub fn set_pull_milestone(
+        &self,
+        repo: &str,
+        number: u64,
+        milestone: u64,
+    ) -> Result<(), &'static str> {
+        let reply = self.request(Call {
+            method: "PATCH".into(),
+            path: format!("/repos/{repo}/issues/{number}"),
+            body: Some(serde_json::json!({"milestone": milestone}).to_string()),
+        })?;
+        if (200..300).contains(&reply.status) {
+            Ok(())
+        } else {
+            Err("Could not set the pull request milestone.")
+        }
+    }
+
     pub fn job_log(&self, repo: &str, job: u64) -> Result<String, &'static str> {
         let reply = self.request(Call {
             method: "GET".into(),

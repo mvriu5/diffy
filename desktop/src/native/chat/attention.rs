@@ -36,6 +36,10 @@ impl Board {
                 if !b.chat.get(id).is_some_and(Thread::waiting) {
                     return;
                 }
+                b.pulse.agent(id, true);
+                if b.preferences.sounds.contains("agent-ask") {
+                    notifications::cue("agent-ask")
+                }
                 #[cfg(any(windows, target_os = "macos"))]
                 let hidden = std::mem::take(&mut b.backgrounded);
                 #[cfg(not(any(windows, target_os = "macos")))]

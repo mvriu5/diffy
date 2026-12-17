@@ -69,6 +69,7 @@ mod tests {
 
 struct Picture {
     image: Arc<gpui::RenderImage>,
+    mist: Option<Arc<gpui::RenderImage>>,
     original: Arc<gpui::Image>,
     width: f32,
     height: f32,
@@ -131,7 +132,19 @@ fn decode(original: Arc<gpui::Image>, full: bool, animate: bool) -> Result<Pictu
     if frames.is_empty() {
         return Err(INVALID);
     }
+    let mist = if !full && frames.len() == 1 {
+        let small = image::imageops::thumbnail(
+            frames[0].buffer(),
+            (w / 8).clamp(1, 72),
+            (h / 8).clamp(1, 72),
+        );
+        cost += small.len();
+        Some(Arc::new(gpui::RenderImage::new([Frame::new(small)])))
+    } else {
+        None
+    };
     Ok(Picture {
+        mist,
         image: Arc::new(gpui::RenderImage::new(frames)),
         original,
         width: w as f32,
@@ -478,6 +491,20 @@ impl Board {
                                 .size_full()
                                 .max_w(px(p.width)),
                         )
+                        .when_some(p.mist.clone(), |el, mist| {
+                            use gpui::AnimationExt;
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(img(mist).size_full().max_w(px(p.width)))
+                                    .with_animation(
+                                        "sharpen",
+                                        gpui::Animation::new(std::time::Duration::from_millis(200)),
+                                        |el, t| el.opacity(1. - t),
+                                    ),
+                            )
+                        })
                         .side_tip(format!("image-{id}"), self, cx, || {
                             tooltip_label("Open image", FG).when(!title.is_empty(), |el| {
                                 el.child(label(title, MUTED, 12.).whitespace_normal())

@@ -94,7 +94,7 @@ impl Selection {
                             .border_1()
                             .border_color(rgb(color))
                             .justify_center()
-                            .when(checked, |s| s.child(label("✓", color, 12.))),
+                            .when(checked, |s| s.child(motion::tick(color))),
                     )
                     .child(title(s.clone()))
                     .on_click(cx.listener(move |b, _, _, cx| {
@@ -214,10 +214,23 @@ impl Choices {
                 } else {
                     LINE
                 }));
-            if item.recommended {
-                option = option.child(line().child(badge("Recommended", b.accent.light)));
-            }
-            option = option.child(title(item.label.clone()).flex_none());
+            option = option
+                .when(item.recommended, |el| el.bg(tinted(b.accent.light, 18)))
+                .child(
+                    line()
+                        .child(badge(
+                            format!("{:02}", i + 1),
+                            if item.recommended {
+                                b.accent.light
+                            } else {
+                                MUTED
+                            },
+                        ))
+                        .when(item.recommended, |el| {
+                            el.child(badge("Recommended", b.accent.light))
+                        }),
+                )
+                .child(title(item.label.clone()).flex_none());
             if let Some(desc) = &item.description {
                 option = option.child(caption(desc.clone()));
             }

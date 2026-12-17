@@ -93,6 +93,10 @@ impl Board {
         self.tabs.visit(None);
         self.tab = index;
         self.panel.clear();
+        if index == profile::PAGE {
+            self.close_notifications(cx);
+            self.load_profile(false, cx);
+        }
         if index == 2 {
             self.load_runs(cx)
         }
@@ -129,6 +133,7 @@ impl Board {
             ("Open settings", Action::Settings),
             ("Refresh", Action::Refresh),
             ("Dashboard", Action::Section(0)),
+            ("Profile", Action::Section(profile::PAGE)),
             ("Actions", Action::Section(2)),
             ("Notes", Action::Section(5)),
             ("Docker", Action::Section(docker::PAGE)),

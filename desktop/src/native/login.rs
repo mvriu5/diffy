@@ -57,7 +57,7 @@ impl Board {
                 row()
                     .h(px(40.))
                     .gap(px(CONTROL_GAP))
-                    .child(motion::spin(icon("refresh", MUTED)))
+                    .child(Refresh::loading(16.))
                     .child(label("Connecting to GitHub …", MUTED, CONTROL)),
             );
         } else {

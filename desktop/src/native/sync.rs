@@ -49,8 +49,13 @@ impl Board {
         self.polling.inactive = !window.is_window_active();
         cx.observe_window_activation(window, |b, window, cx| {
             b.polling.inactive = !window.is_window_active();
+            b.pulse.activity(!b.polling.inactive, true);
             if !b.polling.inactive {
+                if b.pulse.returning() && b.api.is_some() && !b.feed.loading {
+                    b.load_runs(cx)
+                }
                 b.poll(cx);
+                cx.notify();
             }
         })
         .detach();
@@ -58,17 +63,31 @@ impl Board {
         cx.spawn(async move |this, cx| {
             let mut ticks = 0;
             loop {
-                executor.timer(Duration::from_secs(15)).await;
+                executor.timer(Duration::from_secs(1)).await;
                 ticks += 1;
                 if this
                     .update(cx, |b, cx| {
-                        if ticks % 20 == 0
+                        if !b.polling.inactive
+                            && (b
+                                .life
+                                .last_input
+                                .is_some_and(|t| t.elapsed().as_secs() == 300)
+                                || b.chat.has_running_session())
+                        {
+                            cx.notify()
+                        }
+                        if ticks % 15 != 0 {
+                            return;
+                        }
+                        if ticks % 300 == 0
                             && b.usage_loading.is_empty()
                             && b.api.is_some()
                             && b.settings["active"].is_string()
                         {
                             b.load_usage(cx);
                         }
+
+                        b.pulse.activity(!b.polling.inactive, false);
                         b.poll(cx);
                         if !b.polling.inactive {
                             b.warm_visible(cx);
@@ -197,6 +216,7 @@ impl Board {
                 match result {
                     Ok(None) => {
                         // Missing credentials are a normal first launch, not an error.
+                        b.pulse = Default::default();
                         b.api = None;
                         b.pending_pulls = Default::default();
                         b.tabs = Default::default();
@@ -218,7 +238,8 @@ impl Board {
                         b.open_row = None;
                     }
                     Ok(Some((api, mut data, avatar))) => {
-                        if b.api.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &api)) {
+                        let switched = b.api.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &api));
+                        if switched {
                             b.tabs = Default::default();
                             b.chat = Default::default();
                             b.notes = Default::default();
@@ -249,6 +270,9 @@ impl Board {
                         if let Some((url, image)) = avatar {
                             b.avatars.entry(url).or_insert(image);
                         }
+                        b.pulse.account(text(&data.viewer, "login"));
+                        b.pulse.activity(!b.polling.inactive, false);
+                        b.pulse.changed(&b.data, &data);
                         b.observe_pulls(&data);
                         b.pending_pulls.reconcile(&mut data);
                         b.api = Some(api.clone());
@@ -269,6 +293,11 @@ impl Board {
                             }
                         }
                         b.data = data.clone();
+                        if switched && b.tab == profile::PAGE {
+                            b.load_profile(false, cx)
+                        } else if cold || switched {
+                            b.warm_statistics(false, cx)
+                        }
                         b.recheck_merge_status(data.assigned.iter().chain(&data.reviews), cx);
                         b.restore_tabs();
                         b.edits.settle(seq);
@@ -326,7 +355,9 @@ impl Board {
                             }
                         })
                         .detach();
-                        if b.tab == 2 && b.tabs.current().is_none() && b.feed.due() {
+                        if (b.pulse.returning() || b.tab == 2 && b.tabs.current().is_none())
+                            && b.feed.due()
+                        {
                             b.load_runs(cx)
                         } else if b.tab != 2 && !b.polling.inactive {
                             b.check_approvals(cx)

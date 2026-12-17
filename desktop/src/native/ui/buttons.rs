@@ -16,6 +16,7 @@ pub(crate) fn button_base() -> Div {
     row()
         .justify_center()
         .flex_none()
+        .relative()
         .tab_index(0)
         .focus_visible(|s| {
             s.shadow(vec![gpui::BoxShadow {
@@ -113,6 +114,6 @@ pub(crate) fn pending_button(title: &'static str, busy: bool) -> Div {
         el.tab_stop(false)
             .cursor_default()
             .opacity(0.55)
-            .child(motion::spin(icon("refresh", MUTED).size(px(12.))))
+            .child(Refresh::loading(12.))
     })
 }

@@ -65,27 +65,10 @@ impl Board {
     }
     pub(super) fn info(&self, cx: &mut Context<Self>) -> Div {
         let name = self.panel.as_str();
-        let popup = name == "profile";
         let mut panel = dialog_card().max_h_full().w(px(420.)).child(
             row()
                 .gap(px(10.))
-                .when(popup, |el| {
-                    let viewer = &self.data.viewer;
-                    let login = self
-                        .profile
-                        .snapshot
-                        .as_ref()
-                        .map_or_else(|| text(viewer, "login"), |s| &s.login);
-                    let url = format!("https://github.com/{login}");
-                    el.child(self.avatar(viewer).size(px(30.))).child(
-                        label(format!("@{login}"), FG, 15.)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .id("profile-user")
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
-                })
-                .when(!popup, |el| el.child(heading("Help")))
+                .child(heading("Help"))
                 .child(div().flex_1())
                 .child(
                     dismiss()
@@ -169,110 +152,10 @@ impl Board {
         }
         if let Some(err) = self.panel_error {
             content = content.child(label(err, RED, 13.))
-        } else if !popup && data.is_null() {
+        } else if data.is_null() {
             content = content.child(label("Loading …", MUTED, 13.))
-        } else if popup && let Some(user) = &self.profile.snapshot {
-            content = content.child(label(
-                format!(
-                    "{} contributions in the last year",
-                    user.days.values().sum::<u64>()
-                ),
-                MUTED,
-                13.,
-            ));
-            let mut heat = row().gap(px(2.));
-            let mut column = col().gap(px(2.));
-            let offset = user.first_weekday();
-            for _ in 0..offset {
-                column = column.child(div().size(px(5.)));
-            }
-            for (i, (date, count)) in user.days.iter().enumerate() {
-                if i > 0 && (i + offset) % 7 == 0 {
-                    heat = heat.child(column);
-                    column = col().gap(px(2.));
-                }
-                let color = match *count {
-                    0 => 0x191c20,
-                    1..=3 => 0x0e4429,
-                    4..=8 => 0x006d32,
-                    9..=14 => 0x26a641,
-                    _ => 0x39d353,
-                };
-                let date = date.clone();
-                let owner = cx.weak_entity();
-                let count = *count;
-                column = column.child(
-                    div()
-                        .size(px(5.))
-                        .rounded(px(1.))
-                        .bg(rgb(color))
-                        .id(("contribution-day", i))
-                        .tooltip(move |_, cx| profile::day_tip(&owner, date.clone(), count, cx)),
-                );
-            }
-            content = content.child(heat.child(column).items_start());
-        } else if popup && self.profile.error.is_none() {
-            content = content.child(label("Loading …", MUTED, 13.))
-        }
-        if popup && let Some(error) = self.profile.error {
-            content = content.child(label(error, RED, 13.));
         }
         panel = panel.child(content);
-        if name == "profile" {
-            let unsaved = self.tabs.reviews().any(|r| r.unsaved());
-            if unsaved {
-                panel = panel.child(label("Your review drafts will be lost.", GOLD, 12.));
-            }
-            panel = panel.child(
-                row()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .pt(px(GROUP_GAP))
-                    .gap(px(CONTROL_GAP))
-                    .child(
-                        ghost()
-                            .id("help")
-                            .child(icon("help", MUTED))
-                            .child("Help")
-                            .on_click(cx.listener(|b, _, _, cx| b.action("help", cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        button(if unsaved {
-                            "Discard drafts and sign out"
-                        } else {
-                            "Sign out"
-                        })
-                        .id("logout")
-                        .text_color(rgb(RED))
-                        .on_click(cx.listener(|b, _, window, cx| {
-                            if b.tabs.reviews().any(|r| r.sending)
-                                || b.item_action.busy
-                                || b.form.busy
-                            {
-                                return;
-                            }
-                            if !b.notes.flush() {
-                                b.panel_error =
-                                    Some("Could not save your notes. Retry before signing out.");
-                                cx.notify();
-                                return;
-                            }
-                            if let Err(e) = github::set_signed_out(true) {
-                                b.panel_error = Some(e);
-                                cx.notify();
-                                return;
-                            }
-                            if let Some(db) = b.api.as_ref().and_then(|api| api.cache.as_ref()) {
-                                db.forget_snapshot(data::SNAPSHOT);
-                                db.forget_snapshot(profile::CACHE_KEY);
-                            }
-                            // Isolate outstanding async callbacks on the old entity.
-                            window.replace_root(cx, Board::new);
-                        })),
-                    ),
-            );
-        }
         let popup_panel = panel
             .id("info-panel")
             .on_mouse_down_out(cx.listener(|b, _, _, cx| b.action("close", cx)));
@@ -282,17 +165,9 @@ impl Board {
             .py(px(24.))
             .flex()
             .occlude()
-            .when(popup, |el| {
-                el.justify_start()
-                    .items_end()
-                    .pb(px(14.))
-                    .pl(px(SIDEBAR_WIDTH + CONTENT_INSET))
-            })
-            .when(!popup, |el| {
-                el.items_center()
-                    .justify_center()
-                    .bg(gpui::rgba(0x00000080))
-            })
-            .child(motion::dialog(popup_panel, popup))
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x00000080))
+            .child(motion::dialog(popup_panel, false))
     }
 }

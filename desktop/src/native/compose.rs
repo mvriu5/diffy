@@ -745,7 +745,7 @@ impl Board {
                         .when_some(avatar(&title), |el, a| el.child(a))
                         .when_some(color, |el, c| el.child(dot(c).size(px(7.))))
                         .child(label(title, FG, 13.).truncate().flex_1().min_w_0())
-                        .when(chosen, |el| el.child(icon("check", FG)))
+                        .when(chosen, |el| el.child(motion::tick(FG)))
                         .on_click(cx.listener(move |b, _, _, cx| {
                             pick(b);
                             cx.notify()
@@ -1109,7 +1109,7 @@ impl Board {
                         select_option(("choice", idx), chosen)
                             .when(lit, |el| el.bg(rgb(ACTIVE)))
                             .child(label(label_text, FG, 13.).truncate().flex_1().min_w_0())
-                            .when(chosen, |el| el.child(icon("check", FG)))
+                            .when(chosen, |el| el.child(motion::tick(FG)))
                             .on_click(cx.listener(move |b, _, _, cx| act(b, cx))),
                     );
                 }
@@ -1161,7 +1161,7 @@ impl Board {
                     head = head.child(
                         row()
                             .gap(px(ICON_GAP))
-                            .child(motion::spin(icon("refresh", MUTED).size(px(13.))))
+                            .child(Refresh::loading(13.))
                             .child(label("Generating description …", MUTED, 12.)),
                     );
                 } else if idx == 1 {

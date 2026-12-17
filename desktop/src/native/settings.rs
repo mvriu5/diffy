@@ -227,15 +227,13 @@ fn usage_bars(windows: ai::usage::Usage, loading: bool, accent: u32) -> Div {
                     limit_color(w.used, FG),
                     12.,
                 )))
-                .child(
-                    div().h(px(5.)).rounded_full().bg(rgb(CONTROL_LINE)).child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .w(gpui::relative((w.used / 100.).clamp(0., 1.) as f32))
-                            .bg(rgb(limit_color(w.used, accent))),
+                .child(div().h(px(5.)).rounded_full().bg(rgb(CONTROL_LINE)).child(
+                    motion::progress(
+                        name,
+                        (w.used / 100.).clamp(0., 1.) as f32,
+                        limit_color(w.used, accent),
                     ),
-                );
+                ));
             if let Some(reset) = w.reset {
                 let local = reset.to_zoned(jiff::tz::TimeZone::system());
                 section = section.child(label(
@@ -336,10 +334,12 @@ impl Board {
                             .justify_center()
                             .border_2()
                             .border_color(rgb(if selected { FG } else { color.base }))
-                            .when(selected, |el| el.child(icon("check", color.foreground()))),
+                            .when(selected, |el| el.child(motion::check(color.foreground()))),
                     )
                     .child(label(color.name, if selected { FG } else { MUTED }, 12.))
                     .on_click(cx.listener(move |b, _, window, cx| {
+                        b.life.wave =
+                            Some((std::time::Instant::now(), b.accent, window.mouse_position()));
                         b.accent = color;
                         pip::set_window_icon(window, color);
                         if portable::update(|file| file.accent = color.name.into()).is_err() {
@@ -629,10 +629,9 @@ impl Board {
             .id("refresh-usage")
             .w(px(BUTTON_HEIGHT))
             .px_0()
-            .when(pending, |el| el.child(motion::spin(icon("refresh", MUTED))))
+            .child(Refresh::new(pending))
             .when(!pending, |el| {
-                el.child(icon("refresh", MUTED))
-                    .on_click(cx.listener(|b, _, _, cx| b.load_usage(cx)))
+                el.on_click(cx.listener(|b, _, _, cx| b.load_usage(cx)))
             });
         col()
             .flex_none()

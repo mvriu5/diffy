@@ -49,7 +49,7 @@ fn approval_request(repo: &str, id: u64, environment: Option<u64>) -> (String, V
 }
 #[derive(Default)]
 pub(super) struct Jobs {
-    run: Option<u64>,
+    pub(super) run: Option<u64>,
     generation: usize,
     version: String,
     list: Option<Result<Vec<V>>>,
@@ -332,7 +332,7 @@ fn excerpt(raw: &str) -> String {
         .join("\n")
 }
 impl Board {
-    fn toggle_run(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn toggle_run(&mut self, id: u64, cx: &mut Context<Self>) {
         self.jobs.run = if self.jobs.run == Some(id) {
             None
         } else {
@@ -550,12 +550,21 @@ impl Board {
                         let name = format!("{} · {}", job_repo, text(job, "name"));
                         let link = text(job, "html_url").to_owned();
                         steps = steps.child(
-                            row().child(button("Open in chat").id(("chat-log", i)).on_click(
-                                cx.listener(move |b, _, _, cx| {
-                                    b.open_log_chat(link.clone(), name.clone(), logs.clone());
-                                    cx.notify();
-                                }),
-                            )),
+                            row().child(
+                                button("Open in chat")
+                                    .id(("chat-log", i))
+                                    .on_drag(
+                                        chat::flow::Source::Logs(
+                                            name.clone(),
+                                            Arc::new(logs.clone()),
+                                        ),
+                                        chat::flow::drag,
+                                    )
+                                    .on_click(cx.listener(move |b, _, _, cx| {
+                                        b.open_log_chat(link.clone(), name.clone(), logs.clone());
+                                        cx.notify();
+                                    })),
+                            ),
                         );
                     }
                     steps = steps.child(
@@ -726,11 +735,7 @@ impl Board {
             };
             let head = section_title(title, runs.len())
                 .when(!ordinary, |el| el.child(warning()))
-                .when(ordinary && !done, |el| {
-                    el.child(motion::spin(
-                        icon("refresh", self.accent.light).size(px(13.)),
-                    ))
-                });
+                .when(ordinary && !done, |el| el.child(Refresh::loading(13.)));
             let mut list = card();
             for (i, r) in runs.iter().enumerate() {
                 let Some(id) = r["id"].as_u64() else { continue };
@@ -804,6 +809,9 @@ impl Board {
                 }
                 let header = row()
                     .id(gpui::SharedString::from(format!("run-{id}")))
+                    .when(!url.is_empty(), |el| {
+                        el.on_drag(chat::flow::Source::Link(url.clone()), chat::flow::drag)
+                    })
                     .relative()
                     .h(px(60.))
                     .px(px(INSET))

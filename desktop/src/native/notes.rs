@@ -12,6 +12,7 @@ pub(super) struct State {
     db: Option<Connection>,
     path: Option<std::path::PathBuf>,
     documents: Vec<Document>,
+    ghost: Option<(std::time::Instant, usize, bool, String)>,
     create_failed: bool,
     focus_title: bool,
     actions: Option<Actions>,
@@ -155,6 +156,9 @@ impl State {
                 if let Some(doc) = b.notes.documents.iter_mut().find(|d| d.id == id)
                     && revision.ptr_eq(&Arc::downgrade(&doc.revision))
                 {
+                    if saved {
+                        b.pulse.saved = Some(std::time::Instant::now());
+                    }
                     doc.failed = !saved;
                     doc.pending = None;
                     cx.notify();
@@ -499,6 +503,11 @@ impl Board {
         true
     }
 
+    pub(super) fn note_selection(&self, cx: &App) -> Option<String> {
+        let ed = self.notes.get(self.tabs.note_id()?)?.editor.as_ref()?;
+        let body = ed.body.read(cx);
+        Some(body.text().get(body.selection()?)?.to_owned())
+    }
     pub(super) fn create_note(&mut self, cx: &mut Context<Self>) {
         let id = self.notes.create();
         self.notes.create_failed = id.is_none();
@@ -553,7 +562,12 @@ impl Board {
         if self.notes.create_failed {
             page = page.child(label("Could not create a local note.", RED, 13.));
         }
-        if self.notes.documents.is_empty() {
+        let ghost = self
+            .notes
+            .ghost
+            .as_ref()
+            .filter(|(at, _, _, _)| !cx.reduce_motion() && at.elapsed().as_millis() < 180);
+        if self.notes.documents.is_empty() && ghost.is_none() {
             return page.child(
                 self.empty_state(window, GAP)
                     .gap(px(8.))
@@ -570,6 +584,17 @@ impl Board {
         for (pinned, heading) in [(true, "Pinned"), (false, "Recent notes")] {
             let mut list = card();
             let mut count = 0;
+            let shrinking = ghost.filter(|(_, _, pin, _)| *pin == pinned);
+            let placeholder = |at: &std::time::Instant, name: &str| {
+                motion::fold(
+                    row()
+                        .h(px(64.))
+                        .px(px(16.))
+                        .child(label(name.to_owned(), MUTED, 13.)),
+                    64.,
+                    (at.elapsed().as_secs_f32() / 0.18).min(1.),
+                )
+            };
             for (index, doc) in self
                 .notes
                 .documents
@@ -577,6 +602,11 @@ impl Board {
                 .filter(|d| d.pinned == pinned)
                 .enumerate()
             {
+                if let Some((at, pos, _, name)) = shrinking
+                    && *pos == index
+                {
+                    list = list.child(placeholder(at, name))
+                }
                 count += 1;
                 let id = doc.id;
                 let name = doc.name();
@@ -592,6 +622,7 @@ impl Board {
                 list = list.child(
                     row()
                         .id(("note", id as usize))
+                        .on_drag(chat::flow::Source::Note(id), chat::flow::drag)
                         .gap(px(14.))
                         .px(px(16.))
                         .py(px(12.))
@@ -643,7 +674,12 @@ impl Board {
                         })),
                 );
             }
-            if count > 0 {
+            if let Some((at, pos, _, name)) = shrinking
+                && *pos >= count
+            {
+                list = list.child(placeholder(at, name))
+            }
+            if count > 0 || shrinking.is_some() {
                 page = page.child(motion::section(
                     col()
                         .gap(px(8.))
@@ -709,7 +745,23 @@ impl Board {
                             b.notes.actions = None;
                             match key {
                                 "confirm" => {
+                                    let ghost =
+                                        b.notes.documents.iter().find(|d| d.id == id).map(|doc| {
+                                            let pos = b
+                                                .notes
+                                                .documents
+                                                .iter()
+                                                .take_while(|d| d.id != id)
+                                                .filter(|d| d.pinned == doc.pinned)
+                                                .count();
+                                            (std::time::Instant::now(), pos, doc.pinned, doc.name())
+                                        });
                                     if b.notes.delete(id) {
+                                        b.notes.ghost = ghost;
+                                        b.pulse.removed = Some((
+                                            std::time::Instant::now(),
+                                            "Note deleted".into(),
+                                        ));
                                         b.tabs.close_note(id);
                                         b.notes.notice = None;
                                     } else {

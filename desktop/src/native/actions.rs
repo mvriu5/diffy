@@ -261,7 +261,10 @@ impl Board {
                             Update::Runs(name, reply) => {
                                 feed.failed.retain(|r| r != &name);
                                 match reply {
-                                    Ok(items) => replace(&mut b.runs, &name, items),
+                                    Ok(items) => {
+                                        b.pulse.builds(&b.runs, &items, &b.preferences.sounds);
+                                        replace(&mut b.runs, &name, items)
+                                    }
                                     Err(_) => feed.failed.push(name),
                                 }
                             }
@@ -295,12 +298,22 @@ impl Board {
         let mut head = row()
             .flex_wrap()
             .gap(px(8.))
-            .child(heading("Workflow runs"));
-        if feed.loading && feed.show_loading() {
-            head = head.child(motion::spin(
-                icon("refresh", self.accent.light).size(px(14.)),
-            ));
-        }
+            .child(heading("Workflow runs"))
+            .child(
+                ghost()
+                    .id("refresh-workflows")
+                    .size(px(BUTTON_HEIGHT))
+                    .px_0()
+                    .child(Refresh::new(feed.loading && feed.show_loading()))
+                    .side_tip("refresh-workflows", self, cx, || {
+                        tooltip_label("Refresh workflows", FG)
+                    })
+                    .on_click(cx.listener(|b, _, _, cx| {
+                        if !b.feed.loading {
+                            b.load_runs(cx)
+                        }
+                    })),
+            );
         let trigger = ghost()
             .id("workflow-options")
             .w(px(BUTTON_HEIGHT))

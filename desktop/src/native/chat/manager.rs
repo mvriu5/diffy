@@ -99,7 +99,7 @@ impl Thread {
             .flex_none()
             .gap(px(5.))
             .when(self.busy || self.cancel.is_some(), |el| {
-                el.child(motion::spin(icon("refresh", tint).size(px(12.))))
+                el.child(Refresh::loading(12.))
             })
             .child(label(caption, tint, 12.))
     }

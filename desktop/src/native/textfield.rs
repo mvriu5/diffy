@@ -367,7 +367,9 @@ impl TextField {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
             let text = text.replace("\r\n", "\n");
-            let text = if self.multiline {
+            let text = if self.plain && self.multiline && !self.markdown {
+                crate::chat::flow::code(&text).unwrap_or(text)
+            } else if self.multiline {
                 text
             } else {
                 text.replace('\n', " ")
@@ -577,7 +579,8 @@ impl EntityInputHandler for TextField {
 }
 
 impl Render for TextField {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.focus.is_focused(window);
         let multiline = self.multiline;
         let me = cx.entity();
         div()
@@ -597,7 +600,7 @@ impl Render for TextField {
                     .border_color(rgb(CONTROL_LINE))
                     .rounded(px(CARD_RADIUS))
                     .hover(|s| s.border_color(rgb(DIM)))
-                    .focus(|s| s.border_color(rgb(FOCUS)))
+                    .when(focused,|el|{use gpui::AnimationExt;el.child(div().absolute().inset_0().rounded(px(CARD_RADIUS)).border_1().border_color(rgb(FOCUS)).with_animation("focus-in",gpui::Animation::new(std::time::Duration::from_millis(180)),|el,t|el.opacity(t)))})
             })
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))

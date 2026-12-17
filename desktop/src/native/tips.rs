@@ -151,7 +151,7 @@ impl SideTip for gpui::Stateful<Div> {
                     gpui::deferred(
                         gpui::canvas(
                             move |bounds, window, cx| {
-                                let mut tip = content.into_any_element();
+                                let mut tip = motion::tooltip(content).into_any_element();
                                 let space = gpui::AvailableSpace::MaxContent;
                                 let extent = tip.layout_as_root(size(space, space), window, cx);
                                 let origin = tip_origin(bounds, extent, window.viewport_size());
@@ -193,12 +193,28 @@ impl Board {
         if !inside && !self.tip_hover.as_ref().is_some_and(|(k, _)| k == key) {
             return;
         }
+        if inside
+            && let Some(index) = match key {
+                "home" => Some(0),
+                "chat" => Some(4),
+                "notes" => Some(5),
+                "actions" => Some(2),
+                "docker" => Some(docker::PAGE),
+                "settings" => Some(7),
+                "profile" => Some(profile::PAGE),
+                _ => None,
+            }
+        {
+            self.pulse.lift = Some((index, std::time::Instant::now()));
+        }
         self.tip_hover = None;
         self.active_tip = None;
         if inside {
             let timer = cx
                 .background_executor()
-                .timer(std::time::Duration::from_millis(500));
+                .timer(std::time::Duration::from_millis(
+                    if key.starts_with("peek-") { 400 } else { 500 },
+                ));
             let task = cx.spawn(async move |this, cx| {
                 timer.await;
                 let _ = this.update(cx, |b, cx| {

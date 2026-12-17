@@ -44,12 +44,41 @@ pub(crate) fn set_white(value: bool) {
 pub(crate) fn is_white() -> bool {
     WHITE.get()
 }
+use crate::settings;
+type Fade = (
+    Option<(settings::Accent, settings::Accent, f32)>,
+    Option<(bool, f32)>,
+);
+thread_local! { static FADE:std::cell::Cell<Fade>=const {std::cell::Cell::new((None,None))}; }
+pub(crate) fn palette_fade(
+    wave: Option<(settings::Accent, settings::Accent, f32)>,
+    theme: Option<(bool, f32)>,
+) {
+    FADE.set((wave, theme))
+}
 pub(crate) fn rgb(value: u32) -> gpui::Rgba {
-    gpui::rgb(if is_white() {
-        white_color(value)
+    let resolve = |v, light| gpui::rgb(if light { white_color(v) } else { v });
+    let (wave, fade) = FADE.get();
+    let mut dst = resolve(value, is_white());
+    let from = if let Some((old, new, t)) = wave {
+        [
+            (new.base, old.base),
+            (new.light, old.light),
+            (new.hover, old.hover),
+            (new.dark, old.dark),
+        ]
+        .into_iter()
+        .find(|p| p.0 == value)
+        .map(|p| (resolve(p.1, is_white()), t))
     } else {
-        value
-    })
+        fade.map(|(old, t)| (resolve(value, old), t))
+    };
+    if let Some((a, t)) = from {
+        dst.r = a.r + (dst.r - a.r) * t;
+        dst.g = a.g + (dst.g - a.g) * t;
+        dst.b = a.b + (dst.b - a.b) * t;
+    }
+    dst
 }
 
 pub(crate) fn tinted(value: u32, alpha: u8) -> gpui::Rgba {

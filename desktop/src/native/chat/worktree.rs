@@ -12,6 +12,28 @@ pub(super) struct Live {
     pub(super) loaded: bool,
 }
 impl Live {
+    pub(super) fn summary(&self) -> (usize, usize) {
+        self.files
+            .iter()
+            .fold((0, 0), |(a, b), f| (a + f.added, b + f.removed))
+    }
+    pub(super) fn current_file(
+        &self,
+        details: &std::collections::BTreeMap<usize, String>,
+    ) -> Option<(&str, usize, usize)> {
+        details
+            .values()
+            .rev()
+            .take(12)
+            .find_map(|detail| {
+                self.files
+                    .iter()
+                    .filter(|f| detail.contains(&f.name))
+                    .max_by_key(|f| f.name.len())
+            })
+            .or_else(|| self.files.last())
+            .map(|f| (f.name.as_str(), f.added, f.removed))
+    }
     pub(super) fn file_count(&self) -> usize {
         self.files.len()
     }
@@ -249,7 +271,10 @@ impl Preview {
             .border_color(rgb(LINE))
             .bg(rgb(SURFACE))
             .child(
-                label(format!("{title} ({})", self.count), MUTED, 12.)
+                row()
+                    .gap(px(7.))
+                    .when(running, |el| el.child(Refresh::loading(14.)))
+                    .child(label(format!("{title} ({})", self.count), FG, 12.))
                     .px(px(10.))
                     .py(px(6.)),
             );
@@ -859,7 +884,7 @@ impl Board {
                 b.open_changes(None, cx);
             }))
     }
-    fn open_changes(&mut self, file: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn open_changes(&mut self, file: Option<&str>, cx: &mut Context<Self>) {
         let t = self.chat_mut();
         let Some(tree) = t.tree.as_ref() else { return };
         t.menu = "";

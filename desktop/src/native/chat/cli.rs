@@ -90,6 +90,24 @@ impl CodexSteering {
     }
 }
 
+pub fn tests_command(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    [
+        "cargo test",
+        "npm test",
+        "npm run test",
+        "pnpm test",
+        "pytest",
+        "vitest",
+        "jest ",
+        "go test",
+        "dotnet test",
+        "unittest",
+        "yarn test",
+    ]
+    .iter()
+    .any(|v| low.contains(v))
+}
 pub const COMMAND: &str = "Führe Befehl aus";
 
 pub struct Verified(Provider);
@@ -333,6 +351,11 @@ impl RunInfo {
 
 #[derive(Clone, Default)]
 pub struct Progress {
+    pub tests: [u32; 2],
+    pub terminal: Option<(usize, String)>,
+    pub failed: std::collections::BTreeSet<usize>,
+    tool_ids: BTreeMap<String, usize>,
+    pub reaction: Option<(std::time::Instant, bool)>,
     pub permission: Option<Arc<permissions::Prompt>>,
     pub info: RunInfo,
     pub plan: Vec<(String, String)>,
@@ -346,6 +369,18 @@ pub struct Progress {
     message_start: usize,
 }
 impl Progress {
+    fn result(&mut self, step: Option<usize>, cmd: &str, passed: bool) {
+        if !passed && let Some(i) = step {
+            self.failed.insert(i);
+        }
+        let test = tests_command(cmd);
+        if test {
+            self.tests[usize::from(!passed)] += 1;
+        }
+        if !passed || test || self.reaction.is_some_and(|(_, ok)| !ok) {
+            self.reaction = Some((std::time::Instant::now(), passed))
+        }
+    }
     pub fn prepend_cards(&mut self, cards: &str) {
         self.text.insert_str(0, cards);
         self.message_start += cards.len();
@@ -452,6 +487,32 @@ impl Progress {
                     })
                     .collect();
             }
+            (Some("item/commandExecution/outputDelta"), _) => {
+                let Some(i) = p["itemId"]
+                    .as_str()
+                    .and_then(|id| self.tool_ids.get(id))
+                    .copied()
+                else {
+                    return false;
+                };
+                if self.steps[i].1 != COMMAND {
+                    return false;
+                }
+                let Some(chunk) = p["delta"].as_str() else {
+                    return false;
+                };
+                if self.terminal.as_ref().is_none_or(|(step, _)| *step != i) {
+                    self.terminal = Some((i, String::new()))
+                }
+                if let Some((_, out)) = &mut self.terminal {
+                    out.push_str(chunk);
+                    if out.len() > 4096 {
+                        let cut = out.ceil_char_boundary(out.len() - 4096);
+                        out.drain(..cut);
+                    }
+                }
+            }
+            (Some("thread/compacted"), _) => self.status("Komprimiere Kontext"),
             (Some("thread/tokenUsage/updated"), _) => {
                 let usage = &p["tokenUsage"]["total"];
                 self.info.tokens = usage["inputTokens"]
@@ -491,9 +552,13 @@ impl Progress {
             }
             (Some("item/started"), _) => match item["type"].as_str() {
                 Some("agentMessage") => self.begin(),
+                Some("contextCompaction") => self.status("Komprimiere Kontext"),
                 Some("reasoning") => self.status("Denke nach"),
                 Some("commandExecution") => {
-                    self.tool(COMMAND, item["command"].as_str().unwrap_or_default())
+                    self.tool(COMMAND, item["command"].as_str().unwrap_or_default());
+                    if let (Some(id), Some(i)) = (item["id"].as_str(), self.tool_step) {
+                        self.tool_ids.insert(id.into(), i);
+                    }
                 }
                 Some("fileChange") => {
                     let paths = item["changes"]
@@ -549,10 +614,38 @@ impl Progress {
                     self.status("Denke nach");
                 }
                 Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall") => {
+                    let passed = item["exitCode"].as_i64() == Some(0);
+                    if !item["exitCode"].is_null() || item["status"] == "failed" {
+                        let cmd = item["command"].as_str().unwrap_or_default();
+                        let step = item["id"]
+                            .as_str()
+                            .and_then(|id| self.tool_ids.remove(id))
+                            .or(self.tool_step);
+                        self.result(step, cmd, passed);
+                    }
                     self.status("Denke nach")
                 }
                 _ => return false,
             },
+            (_, Some("user")) => {
+                let mut changed = false;
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_result"
+                        && let Some(i) = block["tool_use_id"]
+                            .as_str()
+                            .and_then(|id| self.tool_ids.remove(id))
+                    {
+                        let cmd = if self.steps[i].1 == COMMAND {
+                            self.details.get(&i).cloned().unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        self.result(Some(i), &cmd, block["is_error"] != true);
+                        changed = true;
+                    }
+                }
+                return changed;
+            }
             (_, Some("stream_event")) => match event["type"].as_str() {
                 Some("content_block_start") => match event["content_block"]["type"].as_str() {
                     Some("text") => self.begin(),
@@ -569,6 +662,11 @@ impl Progress {
                             },
                             name.unwrap_or_default(),
                         );
+                        if let (Some(id), Some(i)) =
+                            (event["content_block"]["id"].as_str(), self.tool_step)
+                        {
+                            self.tool_ids.insert(id.into(), i);
+                        }
                         self.describe_input(&event["content_block"]["input"]);
                     }
                     _ => return false,
@@ -1083,10 +1181,18 @@ pub fn chat(
         let mut claude_git_calls = 0;
         let mut requests = permissions::Requests::default();
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            let stopping = cancel.load(Ordering::Relaxed);
+            let paused = followups.paused();
+            // Publish the last buffered tokens before freezing or dropping the process.
+            if dirty && (stopping || paused || last.elapsed().as_millis() >= 32) {
+                partial(progress.clone());
+                dirty = false;
+                last = Instant::now();
+            }
+            if stopping {
                 return Err("Stopped. Check the worktree for partial changes.");
             }
-            if followups.paused() {
+            if paused {
                 let since = Instant::now();
                 if freeze(true) {
                     while followups.paused() && !cancel.load(Ordering::Relaxed) {
@@ -1118,11 +1224,6 @@ pub fn chat(
                 || progress.text.len() > 1_000_000
             {
                 return Err("Time or output limit reached.");
-            }
-            if dirty && last.elapsed().as_millis() >= 32 {
-                partial(progress.clone());
-                dirty = false;
-                last = Instant::now();
             }
             if provider == Provider::Codex {
                 if let Some(request) = steering.next(&progress.root_id, followups) {
@@ -1566,4 +1667,30 @@ fn both_providers_preserve_component_fences_and_tool_offsets() {
         assert_eq!(answer.steps[0].0, 5);
         assert_eq!(answer.text, format!("Intro\n\n{card}"));
     }
+}
+
+#[test]
+fn command_outcomes_follow_their_tool_id() {
+    let mut p = Progress::default();
+    p.update(&json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"a","name":"Bash","input":{"command":"cargo test"}}}}));
+    let event = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true}]}});
+    assert!(p.update(&event));
+    assert!(!p.update(&event));
+    assert!(p.failed.contains(&0));
+    assert_eq!(p.tests, [0, 1]);
+    p.update(&json!({"method":"item/completed","params":{"item":{"type":"commandExecution","command":"npm test","exitCode":0}}}));
+    assert_eq!(p.tests, [1, 1]);
+    assert!(p.reaction.unwrap().1);
+}
+#[test]
+fn live_terminal_tracks_known_commands_and_caps_unicode_output() {
+    let mut p = Progress::default();
+    p.update(&json!({"method":"item/started","params":{"item":{"id":"a","type":"commandExecution","command":"cargo test"}}}));
+    for id in ["other", "a"] {
+        let accepted=p.update(&json!({"method":"item/commandExecution/outputDelta","params":{"itemId":id,"delta":"✓".repeat(2000)}}));
+        assert_eq!(accepted, id == "a");
+    }
+    let (step, out) = p.terminal.unwrap();
+    assert_eq!(step, 0);
+    assert!(out.len() <= 4096 && out.ends_with('✓'))
 }

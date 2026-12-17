@@ -57,6 +57,10 @@ impl Board {
         }
     }
     pub(crate) fn field_changed(&mut self, field: Field, cx: &mut Context<Self>) {
+        if field == Field::Prompt {
+            self.chat_mut().typed();
+            self.index_chat_files(cx);
+        }
         match field {
             Field::AgentSummary => self.save_chat(),
             Field::Palette => self.filter_palette(),

@@ -340,7 +340,11 @@ impl Board {
             self.preferences.external_images,
             self.preferences.animate_gifs,
         );
+        let previous = self.preferences.theme;
         change(&mut self.preferences);
+        if self.preferences.theme != previous {
+            self.life.theme = Some((std::time::Instant::now(), is_white()));
+        }
         if old
             != (
                 self.preferences.github_images,
@@ -455,6 +459,18 @@ impl Board {
                     cx,
                 )),
         );
+        for (key, name) in [
+            ("build-pass", "Build passed"),
+            ("merge-done", "Merge completed"),
+            ("agent-ask", "Agent needs a decision"),
+        ] {
+            list = list.child(pref_row(name).child(self.preference_toggle(
+                format!("sound-{key}"),
+                self.preferences.sounds.contains(key),
+                move |p| toggle(&mut p.sounds, key),
+                cx,
+            )));
+        }
         list=list.child(label("Show controls the inbox and badge. Sound plays independently for new events while Gitboard is running.",MUTED,12.).whitespace_normal().mt(px(10.)));
         scroll_settings("event-settings", list)
     }

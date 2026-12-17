@@ -567,8 +567,7 @@ impl Board {
                     .w(px(BUTTON_HEIGHT))
                     .px_0()
                     .justify_center()
-                    .when(loading, |el| el.child(motion::spin(icon("refresh", MUTED))))
-                    .when(!loading, |el| el.child(icon("refresh", MUTED)))
+                    .child(Refresh::new(loading))
                     .side_tip("docker-refresh", self, cx, || tooltip_label("Refresh", FG))
                     .on_click(cx.listener(|b, _, _, cx| b.refresh_docker(cx))),
             );
@@ -908,7 +907,18 @@ impl Board {
                         .p(px(14.))
                         .gap(px(10.))
                         .flex_wrap()
-                        .child(heading("Live logs"))
+                        .child(heading("Live logs").id("drag-logs").when_some(
+                            d.output.as_ref(),
+                            |el, logs| {
+                                el.on_drag(
+                                    chat::flow::Source::Logs(
+                                        "Docker logs".into(),
+                                        Arc::new(logs.to_string()),
+                                    ),
+                                    chat::flow::drag,
+                                )
+                            },
+                        ))
                         .child(label("Latest 120 lines · newest first", MUTED, 12.)),
                 )
                 .child(logs)

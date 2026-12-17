@@ -215,6 +215,10 @@ impl Board {
                 );
             }
             line = line
+                .child(pip::life::speak(
+                    self.accent,
+                    if cx.reduce_motion() { 0. } else { r.levels[27] },
+                ))
                 .child(label(
                     if r.stop.load(Ordering::Acquire) {
                         "Transcribing…"

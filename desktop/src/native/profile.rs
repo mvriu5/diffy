@@ -1,4 +1,17 @@
 use super::*;
+mod activity;
+mod charts;
+mod page;
+pub(super) const PAGE: usize = 1;
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Chart {
+    #[default]
+    Calendar,
+    Weekdays,
+    Trend,
+    Months,
+}
+
 use time::{Date, OffsetDateTime};
 
 pub(super) const CACHE_KEY: &str = "profile-calendar-v1";
@@ -9,6 +22,11 @@ pub(super) struct State {
     pub snapshot: Option<Arc<Snapshot>>,
     pub error: Option<&'static str>,
     loading: bool,
+    chart: Chart,
+    folded: HashSet<String>,
+    logout_error: Option<&'static str>,
+    repos: activity::Repos,
+    commits: activity::Commits,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -37,14 +55,31 @@ pub(super) fn day_tip(
     count: u64,
     cx: &mut App,
 ) -> gpui::AnyView {
-    let key = format!("day-commits:{date}");
+    let key = format!("day-commits:{date}:{count}");
+    let known = owner.upgrade().and_then(|b| {
+        let state = &b.read(cx).profile.commits;
+        let (last, _) = state.days.last()?;
+        let date = Date::parse(
+            &date,
+            &time::format_description::well_known::Iso8601::DEFAULT,
+        )
+        .ok()?;
+        let index = usize::try_from((*last - date).whole_days()).ok()?;
+        state.days.iter().rev().nth(index).map(|(_, n)| *n)
+    });
     let title = format!(
         "{date} · {count} contribution{}",
         if count == 1 { "" } else { "s" }
     );
-    if count == 0 {
+    if let Some(n) = known.or((count == 0).then_some(0)) {
         return cx
-            .new(|_| ReviewTip(format!("{date} · 0 commits"), String::new(), FG))
+            .new(|_| {
+                ReviewTip(
+                    title,
+                    format!("{n} commit{}", if n == 1 { "" } else { "s" }),
+                    FG,
+                )
+            })
             .into();
     }
     tips::load_tip(
@@ -132,27 +167,39 @@ fn refresh(
 }
 
 impl Board {
-    pub(super) fn open_profile(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_profile(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.profile.logout_error = None;
+        self.load_profile_repos(false, force, cx);
+        self.warm_statistics(force, cx);
+    }
+    pub(super) fn warm_statistics(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
-        self.panel = "profile".into();
-        self.panel_error = None;
-        self.request_id += 1;
+        self.load_profile_commits(force, cx);
+        cx.notify();
         let now = OffsetDateTime::now_utc();
-        if self.profile.loading || self.profile.snapshot.as_ref().is_some_and(|s| s.fresh(now)) {
+        if self.profile.loading
+            || !force && self.profile.snapshot.as_ref().is_some_and(|s| s.fresh(now))
+        {
             return;
         }
         self.profile.loading = true;
         self.profile.error = None;
         let previous = self.profile.snapshot.clone();
+        let login = text(&self.data.viewer, "login").to_owned();
         cx.spawn(async move |this, cx| {
             let current = |b: &Board| b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &api));
-            let previous = if previous.is_none() {
+            let previous = if previous.is_none() && !force {
                 let reader = api.clone();
                 let cached = cx
                     .background_spawn(async move {
-                        let bytes = reader.cache.as_ref()?.recent(CACHE_KEY, 7 * 86400)?;
+                        let bytes = reader.cache.as_ref()?.recent(CACHE_KEY, 90 * 86400)?;
                         serde_json::from_slice::<Snapshot>(&bytes)
                             .ok()
+                            .filter(|s| {
+                                s.login.eq_ignore_ascii_case(&login)
+                                    && s.days.len() == 365
+                                    && s.date().is_some()
+                            })
                             .map(Arc::new)
                     })
                     .await;
@@ -175,9 +222,11 @@ impl Board {
             let client = api.clone();
             let result = cx
                 .background_spawn(async move {
-                    let next = refresh(previous.as_deref(), now, |body| {
-                        client.json("/graphql", Some(body))
-                    })?;
+                    let next = refresh(
+                        if force { None } else { previous.as_deref() },
+                        now,
+                        |body| client.json("/graphql", Some(body)),
+                    )?;
                     if let Some(db) = &client.cache
                         && let Ok(bytes) = serde_json::to_vec(&next)
                     {

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
-pub(super) const PROMPT_HEIGHT: f32 = 76.;
+pub(super) const PROMPT_HEIGHT: f32 = 26.;
 mod agent_review;
 mod attachments;
 mod attention;
@@ -13,12 +13,14 @@ use branch::IssueBranch;
 pub(super) mod browser;
 mod changes;
 mod cleanup;
+mod compare;
 mod components;
 mod context;
 mod delegation;
 #[cfg(windows)]
 mod dictation;
 mod editor;
+pub(crate) mod flow;
 mod github;
 mod inspector;
 mod interface;
@@ -28,6 +30,7 @@ mod picker;
 pub(super) mod preview_server;
 mod projects;
 mod repositories;
+mod studio;
 mod worktree;
 use projects::{Project, Tree};
 
@@ -66,6 +69,8 @@ impl PrTask {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Turn {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    interrupted: bool,
     // Position in the following assistant response when this live message was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent_at: Option<(usize, usize)>,
@@ -88,9 +93,13 @@ pub(super) struct Thread {
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<delegation::Parent>,
     id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison: Option<compare::Pair>,
     title: String,
     pinned: bool,
     turns: Vec<Turn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused_answer: Option<Turn>,
     links: Vec<String>,
     origin_issue: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -117,6 +126,8 @@ pub(super) struct Thread {
     full_access: bool,
     #[serde(skip)]
     shake: Option<std::time::Instant>,
+    #[serde(skip)]
+    studio: studio::Scene,
     provider: String,
     model: String,
     pushed: String,
@@ -164,6 +175,18 @@ pub(super) struct Thread {
     #[serde(skip)]
     grants: ai::chat_cli::permissions::Grants,
     #[serde(skip)]
+    compare_model: Option<(String, String)>,
+    #[serde(skip)]
+    started: Option<std::time::Instant>,
+    #[serde(skip)]
+    finished: Option<std::time::Instant>,
+    #[serde(skip)]
+    outcome: Option<bool>,
+    #[serde(skip)]
+    passed_tests: bool,
+    #[serde(skip)]
+    moved: Option<(usize, usize, std::time::Instant)>,
+    #[serde(skip)]
     queued: std::collections::VecDeque<QueuedPrompt>,
 }
 struct LiveInput {
@@ -179,6 +202,60 @@ struct QueuedPrompt {
     prompt: String,
 }
 impl Thread {
+    fn paused(&self) -> bool {
+        self.followups.as_ref().is_some_and(|f| f.inbox.paused())
+    }
+    fn stopping(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+    fn toggle_pause(&mut self) {
+        if let Some(live) = &self.followups {
+            live.inbox.toggle_pause();
+            self.paused_answer = if self.paused() {
+                self.partial_answer()
+            } else {
+                None
+            };
+        }
+    }
+    // Only the visible conversation belongs on disk. Keep process handles,
+    // command output and permissions out of the pause checkpoint.
+    fn partial_answer(&self) -> Option<Turn> {
+        let p = &self.partial;
+        if p.text.trim().is_empty() && p.details.is_empty() {
+            return None;
+        }
+        Some(Turn {
+            interrupted: true,
+            user: false,
+            text: p.text.clone(),
+            steps: p.steps.clone(),
+            details: Default::default(),
+            components: Default::default(),
+            preview: None,
+            attachment_names: vec![],
+            sent_at: None,
+        })
+    }
+    fn end_session(&mut self, success: bool) {
+        let stopped = self.stopping();
+        self.busy = false;
+        self.finished = Some(std::time::Instant::now());
+        self.outcome = (!stopped).then_some(success);
+        self.paused_answer = None;
+        if !success || stopped {
+            self.restore_queue()
+        }
+        if !success && let Some(mut answer) = self.partial_answer() {
+            answer.details = std::mem::take(&mut self.partial.details);
+            self.turns.push(answer);
+        }
+        self.cancel = None;
+        self.followups = None;
+        self.partial = Default::default();
+    }
     fn send_followup(&mut self, prompt: String, effort: String) {
         let Some(live) = &self.followups else { return };
         if self
@@ -203,6 +280,7 @@ impl Thread {
                 prompt,
             });
         } else {
+            self.studio.sent = Some(std::time::Instant::now());
             let mut turn = Turn::request(prompt, &[], &[]);
             turn.sent_at = Some((self.partial.text.len(), self.partial.steps.len()));
             self.turns.push(turn);
@@ -391,6 +469,11 @@ impl State {
                 }
             }
         }
+        for t in &mut state.store.threads {
+            if let Some(answer) = t.paused_answer.take() {
+                t.turns.push(answer)
+            }
+        }
         state.file = file;
         state
     }
@@ -532,6 +615,7 @@ impl Board {
         }
         if !t.links.contains(&link) {
             t.links.push(link);
+            t.studio.attached = Some(std::time::Instant::now());
         }
         if t.project.is_none() && t.tree.is_none() {
             t.project = local;
@@ -706,6 +790,10 @@ impl Board {
             return;
         }
         let (provider, model) = (provider.to_owned(), model.to_owned());
+        if t.id == 0 && t.compare_model.is_some() {
+            self.start_comparison(provider, model, api, cx);
+            return;
+        }
         if t.id == 0 {
             let mut t = std::mem::take(&mut self.chat.draft);
             t.title = title(&prompt);
@@ -781,11 +869,19 @@ impl Board {
         let Some(t) = self.chat.get_mut(id) else {
             return;
         };
-        let delegation = delegation::Scope::new(t, &prompt);
+        let delegation = if t.comparison.is_none() {
+            delegation::Scope::new(t, &prompt)
+        } else {
+            None
+        };
         let coordinate = delegation.as_ref().is_some_and(|s| s.pulls.len() > 1);
         let full = !coordinate && t.has_full_access(self.preferences.agent_full_access);
         let write = t.mode == Mode::Agent && !coordinate;
+        t.started = Some(std::time::Instant::now());
+        t.finished = None;
+        t.outcome = None;
         t.partial = Default::default();
+        t.studio.begin();
         t.inspector.start();
         t.notice.clear();
         t.menu = "";
@@ -1072,10 +1168,14 @@ impl Board {
                                     cx.emit(attention::InputNeeded(id));
                                 }
                                 if s.text != t.partial.text {
+                                    t.studio.update(&t.partial.text,&s.text);
                                     t.inspector.update_components(&s.text, true);
                                 }
                                 t.partial = s;
-                                persist = false;
+                                persist = t.paused() || t.paused_answer.is_some();
+                                if persist {
+                                    t.paused_answer = if t.paused() { t.partial_answer() } else { None };
+                                }
                             }
                             Event::Done(mut result, snapshot, draft) => {
                                 let mut children = Vec::new();
@@ -1098,17 +1198,16 @@ impl Board {
                                     }
                                 }
                                 let t = b.chat.get_mut(id).unwrap();
-                                t.busy = false;
-                                if result.is_err()
-                                    || t.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
-                                {
-                                    t.restore_queue();
+                                let stopped = t.stopping();
+                                t.passed_tests=result.as_ref().is_ok_and(|p|p.tests[0]>0 && p.tests[1]==0);
+                                t.expanded_activity.retain(|(turn,_)|*turn<t.turns.len());
+                                if let Some(pair)=&mut t.comparison {
+                                    pair.seconds=t.started.map(|s|s.elapsed().as_secs()).unwrap_or_default();
+                                    pair.tests=result.as_ref().map(|p|p.tests).unwrap_or_default();
                                 }
-                                t.cancel = None;
-                                t.followups = None;
                                 t.inspector
                                     .finish(result.as_ref().map_or(&t.partial.info, |p| &p.info));
-                                t.partial = Default::default();
+                                t.end_session(result.is_ok());
                                 match result {
                                     Ok(text) => {
                                         if let Some(mut draft) = draft {
@@ -1126,6 +1225,7 @@ impl Board {
                                         }
                                         t.files.clear();
                                         t.turns.push(Turn {
+                                            interrupted: false,
                                             sent_at: None,
                                             components: Arc::new(document).into(),
                                             preview: None,
@@ -1135,24 +1235,27 @@ impl Board {
                                             steps: text.steps,
                                             details: text.details,
                                         });
-                                        b.launch_children(children, api.clone(), cx);
-                                        if b.start_next_run(id, api.clone(), cx) {
-                                            return;
-                                        }
-                                        if needs_input {
-                                            cx.emit(attention::InputNeeded(id));
-                                        }
-                                        if !b.preferences.muted.contains("chat-done") {
-                                            b.chat.completed.insert(id);
-                                        }
-                                        if b.preferences.chat_sound {
-                                            notifications::sound();
+                                        if !stopped {
+                                            b.launch_children(children, api.clone(), cx);
+                                            if b.start_next_run(id, api.clone(), cx) {
+                                                return;
+                                            }
+                                            b.pulse.agent(id, needs_input);
+                                            if needs_input {
+                                                cx.emit(attention::InputNeeded(id));
+                                            }
+                                            if !b.preferences.muted.contains("chat-done") {
+                                                b.chat.completed.insert(id);
+                                            }
+                                            if b.preferences.chat_sound && !needs_input {
+                                                notifications::sound();
+                                            }
                                         }
                                     }
                                     Err(e) => {
                                         t.inspector.live_components = Default::default();
-                                        t.needs_attention = true;
-                                        t.notice = e.into();
+                                        t.needs_attention = !stopped;
+                                        if stopped { t.notice.clear() } else { t.notice = e.into() }
                                     }
                                 }
                             }
@@ -1692,6 +1795,87 @@ mod tests {
         assert!(state.issue_thread(url, "Fix").unwrap().project.is_none());
     }
 
+    fn unfinished_chat() -> Thread {
+        let mut t = Thread {
+            id: 17,
+            busy: true,
+            turns: vec![Turn::request("Go".into(), &[], &[])],
+            followups: Some(LiveInput {
+                effort: String::new(),
+                provider: "codex".into(),
+                model: "a".into(),
+                inbox: Default::default(),
+            }),
+            cancel: Some(Arc::new(AtomicBool::new(false))),
+            ..Default::default()
+        };
+        t.partial.text = "Änderung 🦀\n\n\x60\x60\x60rust\nfn main() {".into();
+        t.partial.status("Test");
+        t.partial.details.insert(0, "local-only".into());
+        t
+    }
+    #[test]
+    fn pause_preserves_live_answer_and_restores_once_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("chat.json");
+        let mut state = State::load(file.clone());
+        let mut t = unfinished_chat();
+        let text = t.partial.text.clone();
+        t.toggle_pause();
+        assert!(t.paused() && t.busy);
+        assert_eq!(t.partial.text, text);
+        state.store.threads.push(t);
+        state.save().unwrap();
+        assert!(
+            !std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("local-only")
+        );
+        let restored = State::load(file.clone());
+        restored.save().unwrap();
+        let next = State::load(file);
+        let recovered = next.get(17).unwrap();
+        assert!(!recovered.busy);
+        assert_eq!(recovered.turns.len(), 2);
+        assert!(recovered.turns[1].interrupted);
+        assert_eq!(recovered.turns[1].text, text);
+        let live = state.get_mut(17).unwrap();
+        live.toggle_pause();
+        assert!(!live.paused() && live.paused_answer.is_none());
+        assert_eq!(live.partial.text, text);
+        live.end_session(true);
+        assert_eq!(live.turns.len(), 1);
+    }
+    #[test]
+    fn cancel_during_pause_keeps_text_without_error_tab() {
+        let mut t = unfinished_chat();
+        let text = t.partial.text.clone();
+        t.toggle_pause();
+        t.cancel.as_ref().unwrap().store(true, Ordering::Relaxed);
+        t.end_session(false);
+        assert_eq!(t.turns.len(), 2);
+        assert_eq!(t.turns[1].text, text);
+        assert!(t.turns[1].interrupted && t.paused_answer.is_none());
+        assert_eq!(t.outcome, None);
+        let mut state = State::default();
+        state.store.threads.push(t);
+        assert!(
+            state
+                .tab_progress(17, 130., settings::Accent::named("Blue"), false)
+                .is_none()
+        );
+    }
+    #[test]
+    fn failure_preserves_text_but_still_reports_error() {
+        let mut t = unfinished_chat();
+        t.end_session(false);
+        assert_eq!(t.outcome, Some(false));
+        assert!(t.turns.last().unwrap().interrupted);
+        let mut t = unfinished_chat();
+        t.partial = Default::default();
+        t.end_session(false);
+        assert_eq!(t.turns.len(), 1);
+    }
     #[test]
     fn followups_keep_the_selected_model_and_send_order() {
         let mut t = Thread {

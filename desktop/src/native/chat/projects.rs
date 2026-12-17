@@ -133,7 +133,7 @@ fn remote(raw: &str) -> Option<String> {
     let name = path.strip_suffix(".git").unwrap_or(path);
     valid(name).then(|| name.to_owned())
 }
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_index(dir, args, None)
 }
 fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {

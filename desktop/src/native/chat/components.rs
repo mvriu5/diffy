@@ -477,7 +477,9 @@ impl Turn {
             if self.user {
                 Arc::default()
             } else {
-                Arc::new(Document::parse(&self.text, false))
+                let mut doc = Document::parse(&self.text, self.interrupted);
+                doc.pending = None;
+                Arc::new(doc)
             }
         })
     }
@@ -751,11 +753,19 @@ impl Widget {
                         .child(
                             div()
                                 .flex_1()
-                                .child(progress(done as f32 / items.len() as f32, GREEN)),
+                                .id(gpui::SharedString::from(format!("plan-bar-{key}")))
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(rgb(ACTIVE))
+                                .child(motion::progress(
+                                    "steps",
+                                    done as f32 / items.len().max(1) as f32,
+                                    GREEN,
+                                )),
                         )
                         .child(label(format!("{done} / {}", items.len()), MUTED, 12.)),
                 );
-                for step in items {
+                for (i, step) in items.iter().enumerate() {
                     let (status, color) = match step.state {
                         State::Pending => ("Pending", DIM),
                         State::Running => ("Running", board.accent.light),
@@ -765,7 +775,11 @@ impl Widget {
                     group = group.child(
                         row()
                             .gap(px(8.))
-                            .child(dot(color))
+                            .id(gpui::SharedString::from(format!("step-{key}-{i}")))
+                            .when(step.state == State::Done, |el| {
+                                el.child(motion::tick(color))
+                            })
+                            .when(step.state != State::Done, |el| el.child(dot(color)))
                             .child(
                                 label(step.label.clone(), FG, 13.)
                                     .flex_1()
@@ -861,13 +875,27 @@ impl Widget {
                                     .min_w_0()
                                     .truncate(),
                             )
-                            .child(dot(color))
+                            .when(exit_code.is_none(), |el| el.child(Refresh::loading(14.)))
+                            .when(exit_code.is_some(), |el| el.child(dot(color)))
                             .child(label(status, color, 11.));
                     }
                     Self::Code { language, .. } => {
                         header = header.child(label(language.clone(), MUTED, 12.).truncate())
                     }
-                    _ => header = header.child(label("diff", MUTED, 12.)),
+                    _ => {
+                        let added = text
+                            .lines()
+                            .filter(|s| s.starts_with('+') && !s.starts_with("+++ "))
+                            .count();
+                        let deleted = text
+                            .lines()
+                            .filter(|s| s.starts_with('-') && !s.starts_with("--- "))
+                            .count();
+                        header = header
+                            .child(label("Diff", FG, 12.))
+                            .child(developer::badge(format!("+{added}"), GREEN))
+                            .child(developer::badge(format!("−{deleted}"), RED))
+                    }
                 };
                 let copy = format!("{key}-copy");
                 let mut lines = col()
@@ -890,13 +918,35 @@ impl Widget {
                             .min_h(px(18.))
                             .whitespace_nowrap()
                             .text_color(rgb(color))
-                            .child(line.to_owned()),
+                            .px(px(6.))
+                            .when(diff && color != FG, |el| {
+                                el.bg(tinted(color, 22))
+                                    .border_l_2()
+                                    .border_color(rgb(color))
+                            })
+                            .when(matches!(self, Self::Code { .. }), |el| {
+                                el.child(review::code_line(line))
+                            })
+                            .when(!matches!(self, Self::Code { .. }), |el| {
+                                el.child(line.to_owned())
+                            }),
                     );
                 }
+                let fold_key = format!("fold-{key}");
+                let closed = board.conversation().inspector.collapsed.contains(&fold_key);
                 return card()
                     .child(
                         row()
                             .bg(rgb(SURFACE))
+                            .child(
+                                ghost()
+                                    .id(element_id(&fold_key))
+                                    .child(icon(if closed { "right" } else { "down" }, MUTED))
+                                    .on_click(cx.listener(move |b, _, _, cx| {
+                                        toggle(&mut b.chat_mut().inspector.collapsed, &fold_key);
+                                        cx.notify()
+                                    })),
+                            )
                             .px(px(8.))
                             .justify_between()
                             .child(header)
@@ -907,7 +957,7 @@ impl Widget {
                                 cx,
                             )),
                     )
-                    .child(lines);
+                    .when(!closed, |el| el.child(lines));
             }
             Self::Ask { text, options } => {
                 group = group.child(

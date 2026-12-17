@@ -86,7 +86,7 @@ pub(super) fn page_data(api: &Backend, path: &str, number: Option<u64>) -> Resul
 
 const QUERY: &str = r#"
 query($q:String!, $cursor:String){
- viewer {login avatarUrl(size:40)}
+ viewer {login name avatarUrl(size:120)}
  search(type:ISSUE,query:$q,first:40,after:$cursor){
  pageInfo{hasNextPage endCursor}
  nodes{

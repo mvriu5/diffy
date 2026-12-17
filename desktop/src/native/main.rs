@@ -26,12 +26,14 @@ mod notes;
 mod notifications;
 mod palette;
 mod panels;
-mod pipeline;
 mod pip;
+mod pipeline;
 mod portable;
 mod preferences;
 mod profile;
+mod pulse;
 mod pushes;
+use pulse::Press;
 mod settings;
 mod tabs;
 mod textfield;
@@ -276,6 +278,8 @@ struct Board {
     browsers: chat::browser::Browsers,
     palette: palette::State,
     notes: notes::State,
+    life: pip::life::Life,
+    pulse: pulse::Pulse,
     chat: chat::State,
     docker: docker::State,
     tabs: tabs::Tabs,
@@ -698,7 +702,6 @@ impl Board {
                     cx,
                 )
             }
-            "profile" => self.open_profile(cx),
             "help" => self.load_panel(
                 "help",
                 "/graphql".into(),
@@ -1014,6 +1017,25 @@ impl Board {
             cx.stop_propagation();
             return;
         }
+        let k = &e.keystroke;
+        if self.panel.is_empty()
+            && k.key == "e"
+            && k.modifiers.shift
+            && (k.modifiers.control || k.modifiers.platform)
+        {
+            let selected = self
+                .note_selection(cx)
+                .or_else(|| {
+                    let field = self.fields.get(&self.field_focused(window, cx)?)?.read(cx);
+                    Some(field.text().get(field.selection()?)?.to_owned())
+                })
+                .or_else(|| self.text_sel.as_ref().map(|s| s.text()));
+            if let Some(text) = selected {
+                self.explain(text, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.panel.is_empty() && self.note_key(e, window, cx) {
             return;
         }
@@ -1022,6 +1044,7 @@ impl Board {
         }
         let typing = self.field_focused(window, cx);
         let k = &e.keystroke;
+
         if typing.is_none()
             && k.key == "c"
             && (k.modifiers.control || k.modifiers.platform)
@@ -1265,6 +1288,9 @@ impl Board {
         match k.key.as_str() {
             "n" if self.tab == 0 => self.action("plus", cx),
             "r" if self.tab == 2 && self.tabs.current().is_none() => self.load_runs(cx),
+            "r" if self.tab == profile::PAGE && self.tabs.current().is_none() => {
+                self.load_profile(true, cx)
+            }
             "r" if self.docker_visible() => self.refresh_docker(cx),
             "r" => self.manual_refresh(cx),
             "?" => self.action("help", cx),
@@ -1291,7 +1317,7 @@ fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 }
 
 #[cfg(windows)]
-fn titlebar(window: &Window, tabs: Option<Div>, accent: settings::Accent) -> Div {
+fn titlebar(window: &Window, tabs: Option<Div>, mascot: Div) -> Div {
     use gpui::WindowControlArea::{Close, Drag, Max, Min};
 
     // GPUI maps these regions to native Windows hit tests, including Snap Layouts.
@@ -1311,8 +1337,7 @@ fn titlebar(window: &Window, tabs: Option<Div>, accent: settings::Accent) -> Div
                 .h_full()
                 .pt(px(CONTENT_INSET))
                 .justify_center()
-                .window_control_area(Drag)
-                .child(pip::icon(accent, 20.)),
+                .child(mascot),
         )
         .children(tabs)
         .child(div().flex_1().h_full().window_control_area(Drag))
@@ -1341,7 +1366,29 @@ fn titlebar(window: &Window, tabs: Option<Div>, accent: settings::Accent) -> Div
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        set_white(self.preferences.theme.is_white(window.appearance()));
+        self.life.born.get_or_insert_with(std::time::Instant::now);
+        self.life
+            .last_input
+            .get_or_insert_with(std::time::Instant::now);
+        self.animate_palette(window, cx);
+        if !cx.reduce_motion()
+            && (self
+                .pulse
+                .pressed
+                .is_some_and(|(_, at)| at.elapsed().as_millis() < 120)
+                || self
+                    .pulse
+                    .lift
+                    .is_some_and(|(_, at)| at.elapsed().as_millis() < 140)
+                || self.chat.animating()
+                || self
+                    .pulse
+                    .highlights
+                    .values()
+                    .any(|at| at.elapsed().as_millis() < 1600))
+        {
+            window.request_animation_frame()
+        }
         #[cfg(windows)]
         self.browsers.begin_frame();
         let content = self.render_content(window, cx);
@@ -1354,9 +1401,10 @@ impl Render for Board {
             } else {
                 None
             };
+            let mascot = self.mascot(window, cx);
             col()
                 .size_full()
-                .child(self.tab_header(titlebar(window, tabs, self.accent), cx))
+                .child(self.tab_header(titlebar(window, tabs, mascot), cx))
                 .child(content)
         };
         content
@@ -1416,8 +1464,8 @@ impl Board {
             },
             |t| (t.scroll.clone(), t.fade.clone()),
         );
-        if self.tabs.chat_id().is_some() && scroll.max_offset().y + scroll.offset().y <= px(1.) {
-            scroll.scroll_to_bottom();
+        if self.tabs.chat_id().is_some() {
+            self.follow_stream(&scroll, window, cx);
         }
         let wide = self.tabs.review_item().is_some() || self.tabs.changes_id().is_some();
         let chat_open = self.tabs.chat_id().is_some() || (!has_detail && self.tab == 4);
@@ -1478,6 +1526,7 @@ impl Board {
             }
         } else {
             main = main.child(motion::reveal(match self.tab {
+                profile::PAGE => self.profile_page(content_width, cx),
                 2 => self.actions(cx),
                 5 => self.notes_page(window, cx),
                 docker::PAGE => self.docker_page(cx),
@@ -1544,6 +1593,9 @@ impl Board {
             })
             .when(!wide, |el| {
                 el.child(workspace::page_scroll_track(&scroll, fade, cx))
+                    .when(self.tabs.chat_id().is_some(), |el| {
+                        el.children(self.chat_map(&scroll, cx))
+                    })
             })
             .when_some(self.tabs.note_id(), |el, id| {
                 el.child(self.note_options_button(id, cx))
@@ -1568,17 +1620,42 @@ impl Board {
         let root = col()
             .relative()
             .track_focus(self.focus.as_ref().unwrap())
-            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|b, _, _, cx| {
+                if b.life.input() {
+                    cx.notify()
+                }
+            }))
+            .on_key_down(cx.listener(|b, e, window, cx| {
+                b.life.input();
+                b.key(e, window, cx)
+            }))
             // A click anywhere drops a text selection; selectable text sets a new one.
-            .capture_any_mouse_down(cx.listener(|b, _, _, cx| {
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|b, _, _, cx| {
+                    if b.panel.is_empty()
+                        && let Some(s) = &b.text_sel
+                        && !s.text().is_empty()
+                    {
+                        b.explain(s.text(), cx);
+                        cx.stop_propagation()
+                    }
+                }),
+            )
+            .capture_any_mouse_down(cx.listener(|b, e: &gpui::MouseDownEvent, _, cx| {
+                b.life.input();
+                if e.button == gpui::MouseButton::Right {
+                    return;
+                }
                 if b.text_sel.take().is_some() {
                     cx.notify()
                 }
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|b, _, _, _| {
+                cx.listener(|b, _, _, cx| {
                     if let Some(s) = b.text_sel.as_mut() {
+                        cx.notify();
                         s.dragging = false
                     }
                     if b.text_sel.as_ref().is_some_and(|s| s.anchor == s.head) {
@@ -1699,6 +1776,7 @@ impl Board {
             el.child(self.overlay_layer(window, cx))
         })
         .children(self.input_alert(cx))
+        .children(self.feedback_overlay(window, cx))
         .children(closing)
         .children(self.lightbox(content_size(window), cx))
         .children(self.cleanup_alert.as_ref().map(|(message, _)| {
@@ -1788,7 +1866,7 @@ impl Board {
         })
     }
     fn overlay_layer(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if matches!(self.panel.as_str(), "profile" | "finish") {
+        if self.panel == "finish" {
             self.overlay(content_size(window), cx).into_any_element()
         } else {
             motion::backdrop(self.overlay(content_size(window), cx)).into_any_element()

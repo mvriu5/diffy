@@ -924,7 +924,7 @@ impl Board {
                             Self::menu_row(
                                 "Re-request review",
                                 ("request-again", i),
-                                Some(div().child(icon("refresh", RED))),
+                                Some(div().child(icon("refresh", MUTED))),
                             )
                             .on_click(cx.listener(
                                 move |b, _, _, cx| {
@@ -1070,7 +1070,7 @@ impl Board {
                         Self::menu_row(
                             "Re-request review",
                             ("rerequest", i),
-                            Some(div().child(icon("refresh", DIM))),
+                            Some(div().child(icon("refresh", MUTED))),
                         )
                         .on_click(cx.listener(move |b, _, _, cx| {
                             cx.stop_propagation();

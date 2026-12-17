@@ -159,61 +159,6 @@ pub(crate) fn section(view: Div, index: usize) -> gpui::AnyElement {
     .into_any_element()
 }
 
-pub(crate) fn conversation(accent: settings::Accent) -> Div {
-    let reply = row()
-        .absolute()
-        .top(px(27.))
-        .w(px(60.))
-        .h(px(36.))
-        .justify_center()
-        .gap(px(5.))
-        .rounded(px(13.))
-        .rounded_br(px(3.))
-        .border_1()
-        .border_color(tinted(accent.light, 130))
-        .bg(rgb(accent.dark))
-        .shadow_md()
-        .children((0..3_usize).map(|i| {
-            dot(accent.light).size(px(5.)).with_animation(
-                ("typing", i),
-                Animation::new(Duration::from_millis(650)),
-                move |el, t| {
-                    let p = (t * 3. - 0.6 - i as f32 * 0.55).clamp(0., 1.);
-                    el.relative()
-                        .top(px(-4. * (std::f32::consts::PI * p).sin()))
-                        .opacity((p * 3.).min(1.))
-                },
-            )
-        }));
-    div()
-        .relative()
-        .flex_none()
-        .w(px(94.))
-        .h(px(68.))
-        .child(
-            col()
-                .absolute()
-                .left(px(4.))
-                .w(px(56.))
-                .h(px(36.))
-                .gap(px(5.))
-                .p(px(10.))
-                .rounded(px(13.))
-                .rounded_bl(px(3.))
-                .bg(rgb(SURFACE))
-                .border_1()
-                .border_color(rgb(CONTROL_LINE))
-                .child(div().h(px(2.)).rounded_full().bg(rgb(DIM)))
-                .child(div().w(px(21.)).h(px(2.)).rounded_full().bg(rgb(DIM)))
-                .with_animation("question", ease(320), |el, t| {
-                    el.top(px(16. - 12. * t)).opacity(t)
-                }),
-        )
-        .child(reply.with_animation("reply", ease(440), |el, t| {
-            el.left(px(18. + 13. * t)).opacity(t)
-        }))
-}
-
 pub(crate) fn running_bar(running: usize, total: usize) -> Div {
     let share = running as f32 / total.max(1) as f32;
     div().h(px(3.)).rounded_full().bg(rgb(CONTROL_LINE)).child(
@@ -339,17 +284,6 @@ pub(crate) fn fold(view: Div, height: f32, p: f32) -> Div {
         .opacity(1. - e)
         .child(view.flex_none())
 }
-pub(crate) fn spin(icon: gpui::Svg) -> impl IntoElement {
-    icon.with_animation(
-        "spin",
-        Animation::new(Duration::from_millis(900)).repeat(),
-        |el, t| {
-            el.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                t * std::f32::consts::TAU,
-            )))
-        },
-    )
-}
 pub(crate) fn drawer(view: Div) -> impl IntoElement {
     view.with_animation("drawer", ease(DIALOG_MS), |el, t| {
         el.relative().left(px(-460. * (1. - t)))
@@ -370,12 +304,65 @@ pub(crate) fn backdrop(view: Div) -> impl IntoElement {
         el.bg(gpui::rgba((115. * t) as u32))
     })
 }
-pub(crate) fn count(view: Div, index: usize, value: usize) -> impl IntoElement {
-    view.with_animation(
-        (["issues", "prs", "reviews"][index], value),
-        ease(COLOR_MS),
-        |el, t| el.relative().top(px(4. * (1. - t))).opacity(0.4 + 0.6 * t),
-    )
+#[derive(IntoElement)]
+struct Counter(usize, u32);
+impl RenderOnce for Counter {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use std::{cell::Cell, time::Instant};
+        let now = Instant::now();
+        let state = window.use_state(cx, |_, _| Cell::new((self.0, self.0, now)));
+        let track = state.read(cx);
+        let (old, current, at) = track.get();
+        let (old, at) = if self.0 != current {
+            track.set((current, self.0, now));
+            (current, now)
+        } else {
+            (old, at)
+        };
+        let t = if cx.reduce_motion() || old == self.0 {
+            1.
+        } else {
+            (now.duration_since(at).as_secs_f32() / 0.22).min(1.)
+        };
+        if t < 1. {
+            window.request_animation_frame()
+        }
+        let dy = if old < self.0 { 17. } else { -17. };
+        let offset = dy * (1. - t).powi(3);
+        let before = old.to_string();
+        let mut digits = row().h(px(17.)).overflow_hidden();
+        let value = self.0.to_string();
+        for (i, c) in value.chars().enumerate() {
+            let digit = |c: char| {
+                label(c.to_string(), self.1, 11.)
+                    .line_height(px(17.))
+                    .w(px(7.))
+                    .text_center()
+            };
+            let previous = before.chars().rev().nth(value.len() - 1 - i);
+            let mut slot = div().relative().size(px(7.)).h(px(17.));
+            if t < 1. && previous != Some(c) {
+                if let Some(p) = previous {
+                    slot = slot.child(digit(p).absolute().top(px(offset - dy)))
+                }
+                slot = slot.child(digit(c).absolute().top(px(offset)))
+            } else {
+                slot = slot.child(digit(c))
+            }
+            digits = digits.child(slot)
+        }
+        digits
+    }
+}
+pub(crate) fn count(value: usize, color: u32, bg: u32) -> Div {
+    row()
+        .justify_center()
+        .min_w(px(18.))
+        .px(px(5.))
+        .rounded(px(5.))
+        .bg(rgb(bg))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(Counter(value, color))
 }
 pub(crate) fn bell(icon: gpui::Svg, seq: usize) -> impl IntoElement {
     icon.with_animation(
@@ -391,6 +378,34 @@ pub(crate) fn bell(icon: gpui::Svg, seq: usize) -> impl IntoElement {
             )))
         },
     )
+}
+pub(crate) fn tick(color: u32) -> impl IntoElement {
+    div().size(px(16.)).child(
+        div()
+            .overflow_hidden()
+            .child(icon("check", color).flex_none())
+            .with_animation("tick", ease(180), |el, t| el.w(px(16. * t))),
+    )
+}
+pub(crate) fn chip(name: &'static str, index: usize, view: Div) -> impl IntoElement {
+    view.with_animation((name, index), ease(160), |el, t| {
+        el.relative().top(px(4. * (1. - t))).opacity(t)
+    })
+}
+pub(crate) fn badge(view: Div, count: usize) -> impl IntoElement {
+    view.with_animation(
+        ("badge", count),
+        Animation::new(Duration::from_millis(200)),
+        |el, t| {
+            el.top(px(-5. + (1. - t) * 5. * (t * 7.).cos()))
+                .opacity((t * 4.).min(1.))
+        },
+    )
+}
+pub(crate) fn tooltip(view: Div) -> impl IntoElement {
+    view.with_animation("tip-enter", ease(120), |el, t| {
+        el.relative().top(px((1. - t) * 3.)).opacity(t)
+    })
 }
 pub(crate) fn check(color: u32) -> impl IntoElement {
     div()
@@ -463,4 +478,57 @@ fn switch_thumb_follows_theme_and_state() {
     assert_ne!(on, on_thumb);
     set_white(false);
     assert_eq!(switch_colors(accent, 1.).1, rgb(accent.foreground()));
+}
+#[derive(IntoElement)]
+struct ProgressFill(f32, u32);
+impl RenderOnce for ProgressFill {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use std::{cell::Cell, time::Instant};
+        let now = Instant::now();
+        let state = window.use_state(cx, |_, _| Cell::new((0f32, self.0, now)));
+        let track = state.read(cx);
+        let (start, target, at) = track.get();
+        let t = (now.duration_since(at).as_secs_f32() / 0.25).min(1.);
+        let shown = if cx.reduce_motion() {
+            self.0
+        } else {
+            target + (start - target) * (1. - t).powi(3)
+        };
+        if self.0 != target {
+            track.set((shown, self.0, now))
+        }
+        if shown != self.0 {
+            window.request_animation_frame()
+        }
+        div()
+            .h_full()
+            .rounded_full()
+            .bg(rgb(self.1))
+            .w(gpui::relative(shown))
+    }
+}
+pub(crate) fn progress(id: &'static str, amount: f32, color: u32) -> impl IntoElement {
+    div()
+        .id(id)
+        .size_full()
+        .child(ProgressFill(amount.clamp(0., 1.), color))
+}
+pub(crate) fn row_entry(i: usize, line: Div) -> impl IntoElement {
+    let wait = i.min(9) as f32 * 22.;
+    line.with_animation(
+        ("table-row", i),
+        Animation::new(Duration::from_millis(wait as u64 + 160)),
+        move |el, t| {
+            let p = ((t * (wait + 160.) - wait) / 160.).clamp(0., 1.);
+            el.relative().top(px(4. * (1. - p))).opacity(p)
+        },
+    )
+}
+pub(crate) fn arrive(face: Div) -> gpui::AnyElement {
+    face.with_animation("pip-arrives", ease(370), |el, t| {
+        el.relative()
+            .left(px(165. * (1. - t)))
+            .top(px(54. * (1. - t) - 14. * (t * std::f32::consts::PI).sin()))
+    })
+    .into_any_element()
 }

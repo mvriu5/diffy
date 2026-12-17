@@ -58,6 +58,44 @@ pub(super) const EVENTS: [(&str, &str); 9] = [
 static DUSK_SAMT: &[u8] = include_bytes!("../../assets/dusk-samt.wav");
 
 pub(super) fn sound() {
+    play(DUSK_SAMT)
+}
+pub(super) fn cue(kind: &str) {
+    static BUILD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    static MERGE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    static ASK: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let (slot, notes) = match kind {
+        "build-pass" => (&BUILD, [523., 784.]),
+        "merge-done" => (&MERGE, [659., 988.]),
+        _ => (&ASK, [740., 554.]),
+    };
+    play(slot.get_or_init(|| chime(notes)))
+}
+fn chime(notes: [f32; 2]) -> Vec<u8> {
+    let n = 8820u32;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + n * 2).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    for x in [16u32, 65537, 22050, 44100, 1048578] {
+        wav.extend(x.to_le_bytes())
+    }
+    wav.extend(b"data");
+    wav.extend((n * 2).to_le_bytes());
+    for i in 0..n {
+        let t = i as f32 / 22050.;
+        let mut sample = 0.;
+        for (j, hz) in notes.iter().enumerate() {
+            let s = t - j as f32 * 0.095;
+            if s >= 0. {
+                sample +=
+                    (s * std::f32::consts::TAU * hz).sin() * (s * 100.).min(1.) * (-16. * s).exp();
+            }
+        }
+        wav.extend(((sample * 2750.) as i16).to_le_bytes());
+    }
+    wav
+}
+fn play(bytes: &'static [u8]) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Media::Audio::{
@@ -66,19 +104,19 @@ pub(super) fn sound() {
         // SAFETY: SND_MEMORY reads a complete WAV that stays alive for the entire process.
         unsafe {
             PlaySoundA(
-                DUSK_SAMT.as_ptr(),
+                bytes.as_ptr(),
                 std::ptr::null_mut(),
                 SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP,
             );
         }
     }
     #[cfg(target_os = "macos")]
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         use std::io::Write;
         let Ok(mut file) = tempfile::Builder::new().suffix(".wav").tempfile() else {
             return;
         };
-        if file.write_all(DUSK_SAMT).is_err() {
+        if file.write_all(bytes).is_err() {
             return;
         }
         let _ = std::process::Command::new("/usr/bin/afplay")
@@ -197,6 +235,11 @@ impl Board {
         let mut remote = nodes(items).to_vec();
         for n in &mut remote {
             let key = category(n, &self.data);
+            if (key == "comment" || n["subject"]["latest_comment_url"].is_string())
+                && n["subject"]["type"] == "PullRequest"
+            {
+                self.pulse.comment(n, url(n))
+            }
             n["category"] = json!(key);
             let id = text(n, "id").to_owned();
             let updated = text(n, "updated_at").to_owned();
@@ -574,5 +617,16 @@ fn notification_destination() {
     assert_eq!(
         url(&json!({"subject":{"url":"https://example.com"}})),
         "https://github.com/notifications"
+    );
+}
+
+#[test]
+fn cues_are_complete_pcm_waves() {
+    let data = chime([523., 784.]);
+    assert_eq!(&data[0..4], b"RIFF");
+    assert_eq!(&data[8..16], b"WAVEfmt ");
+    assert_eq!(
+        u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize,
+        data.len() - 44
     );
 }

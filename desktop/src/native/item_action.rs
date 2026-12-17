@@ -391,6 +391,10 @@ impl Board {
                     b.error = Some(e);
                 } else {
                     if let Some((repo, head)) = &merged_tip {
+                        b.pulse.merged = Some(std::time::Instant::now());
+                        if b.preferences.sounds.contains("merge-done") {
+                            notifications::cue("merge-done")
+                        }
                         b.push_generation += 1;
                         b.pushes.retain(|p| &p.repo != repo || &p.head != head);
                         b.cleanup_merged_pr(&url, cx);

@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod life;
 use gpui::{Animation, AnimationExt, RenderImage};
 use image::{Frame, RgbaImage};
 use settings::Accent;
@@ -12,8 +13,8 @@ struct Portrait {
     face: Arc<RenderImage>,
     #[cfg(windows)]
     handles: [windows_sys::Win32::UI::WindowsAndMessaging::HICON; 2],
-    #[cfg(any(windows, target_os = "macos"))]
     png: Vec<u8>,
+    flip: std::cell::OnceCell<Vec<Arc<RenderImage>>>,
 }
 
 fn render(mut pixels: RgbaImage) -> Arc<RenderImage> {
@@ -47,7 +48,6 @@ impl Portrait {
         let face = image::load_from_memory(include_bytes!("../../assets/pip-face.png"))
             .unwrap()
             .into_rgba8();
-        #[cfg(any(windows, target_os = "macos"))]
         let png = {
             let mut merged = fur.clone();
             image::imageops::overlay(&mut merged, &face, 0, 0);
@@ -74,7 +74,7 @@ impl Portrait {
                     )
                 }
             }),
-            #[cfg(any(windows, target_os = "macos"))]
+            flip: Default::default(),
             png,
         }
     }
@@ -154,6 +154,16 @@ pub(super) fn set_window_icon(_window: &Window, _accent: Accent) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Action {
     Still,
+    Sleep,
+    Wink,
+    Surprise,
+    Celebrate,
+    Wait,
+    Test,
+    Compress,
+    Coffee,
+    Wake,
+    Glance,
     Think,
     Fetch,
     Read,
@@ -164,6 +174,15 @@ pub(super) enum Action {
 
 impl Action {
     pub(super) fn current(p: &ai::chat_cli::Progress) -> Self {
+        if let Some((_, ok)) = p.reaction.filter(|(at, _)| at.elapsed().as_millis() < 950) {
+            return if !ok {
+                Self::Surprise
+            } else if p.tests[0] > 0 && p.tests[1] == 0 {
+                Self::Celebrate
+            } else {
+                Self::Wink
+            };
+        }
         if !p.active {
             return Self::Write;
         }
@@ -171,6 +190,7 @@ impl Action {
             return Self::Think;
         };
         match name.as_str() {
+            "Komprimiere Kontext" => Self::Compress,
             "Git Fetch" | "Suche im Web" => Self::Fetch,
             "Durchsuche Dateien" | "Lese Datei" => Self::Read,
             "Bearbeite Dateien" => Self::Edit,
@@ -181,6 +201,9 @@ impl Action {
                     .get(&i)
                     .map(|d| d.to_ascii_lowercase())
                     .unwrap_or_default();
+                if ai::chat_cli::tests_command(&detail) {
+                    return Self::Test;
+                }
                 if [
                     "git fetch",
                     "gitboard_fetch",
@@ -207,12 +230,18 @@ impl Action {
         let wave = a.sin();
         match self {
             Self::Still => (0., 0., 0.),
+            Self::Glance => (0., 2., -1.),
+            Self::Test => (0., wave, 1.),
+            Self::Wait => (-0.4 * wave, 0., -1.4),
+            Self::Sleep => (0.6 * wave, 0., 0.),
+            Self::Wink | Self::Surprise | Self::Celebrate => (-2. * wave.abs(), 0., 0.),
+            Self::Wake | Self::Coffee | Self::Compress => (0.5 * wave, 0., 0.),
             Self::Think => (-0.5 * wave, 1.6 * wave, -1.6),
             Self::Fetch => (-2. * wave.max(0.), 0., -2. * a.cos()),
             Self::Read => (0., 2. * wave, 0.8 - a.cos() * 0.6),
             Self::Edit => (wave.abs(), 1.4 * wave, 1.2),
             Self::Run => (-1.8 * wave.abs(), 0., 0.6),
-            Self::Write => (0.5 * wave, 0.8 * wave, 0.6 * (2. * a).sin()),
+            Self::Write => (0.5 * wave, 1.8 * wave, 0.9 + 0.6 * (2. * a).sin()),
         }
     }
 }
@@ -240,6 +269,12 @@ pub(super) fn icon(accent: Accent, size: f32) -> Div {
 pub(super) fn chat(accent: Accent, action: Action) -> Div {
     let ms = match action {
         Action::Still => return icon(accent, 22.),
+        Action::Sleep => 3500,
+        Action::Test => 850,
+        Action::Wait => 2400,
+        Action::Coffee => 1800,
+        Action::Compress => 1350,
+        Action::Wink | Action::Surprise | Action::Celebrate | Action::Wake | Action::Glance => 950,
         Action::Think => 3200,
         Action::Fetch => 1150,
         Action::Read => 1650,
@@ -254,7 +289,7 @@ pub(super) fn chat(accent: Accent, action: Action) -> Div {
             Animation::new(Duration::from_millis(ms))
                 .repeat_synced()
                 .with_max_fps(24.),
-            move |el, t| layers(el, &p, action.pose(t)),
+            move |el, t| el.child(life::special(&p, action, t)),
         ),
     )
 }
@@ -301,4 +336,31 @@ fn live_actions_follow_the_latest_step_and_stop_on_text() {
         assert!(poses.insert([y, x, dy].map(f32::to_bits)));
         assert!(y.abs() <= 2. && x.abs() <= 2. && dy.abs() <= 2.);
     }
+}
+
+pub(super) fn welcome(accent: Accent, typing: bool, attached: bool, reduced: bool) -> Div {
+    let p = portrait(accent);
+    let view = div().size(px(72.)).relative().flex_none();
+    if reduced {
+        return view.child(icon(accent, 72.));
+    }
+    view.child(
+        div().relative().size_full().with_animation(
+            ("pip-welcome", typing as usize + 2 * attached as usize),
+            Animation::new(Duration::from_millis(3800))
+                .repeat()
+                .with_max_fps(24.),
+            move |el, t| {
+                let wave = (t * std::f32::consts::TAU).sin();
+                let (x, y) = if attached && t < 0.24 {
+                    (-4., 4.)
+                } else if typing {
+                    (2. * wave, 4.)
+                } else {
+                    (1.6 * wave, 0.6 * wave)
+                };
+                layers(el, &p, (-2.2 * wave, x, y))
+            },
+        ),
+    )
 }

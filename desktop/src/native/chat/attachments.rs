@@ -24,6 +24,7 @@ impl Turn {
             )
             .collect();
         Self {
+            interrupted: false,
             sent_at: None,
             components: Default::default(),
             user: true,
@@ -139,6 +140,16 @@ impl Board {
             cx.propagate();
             return;
         };
+        if !self.conversation().busy
+            && let Some(s) = item.text()
+            && s.trim().starts_with("https://github.com/")
+            && !s.trim().contains(char::is_whitespace)
+            && let Some(link) = context::url(s.trim())
+        {
+            cx.stop_propagation();
+            self.attach(link, cx);
+            return;
+        }
         let mut files = vec![];
         let mut pictures = vec![];
         for entry in item.into_entries() {
@@ -200,7 +211,10 @@ impl Board {
                 t.pending_files -= results.len();
                 for result in results {
                     match result {
-                        Ok(file) => t.files.push(file),
+                        Ok(file) => {
+                            t.studio.attached = Some(std::time::Instant::now());
+                            t.files.push(file)
+                        }
                         Err(e) => t.notice = e.into(),
                     }
                 }

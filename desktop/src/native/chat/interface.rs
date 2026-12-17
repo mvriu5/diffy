@@ -103,6 +103,7 @@ impl Board {
             && matches!(
                 self.conversation().menu,
                 "chat-pr"
+                    | "add"
                     | "chat-issue"
                     | "context"
                     | "attached"
@@ -168,10 +169,14 @@ impl Board {
             .px(px(14.))
             .min_w_0();
         row()
+            .group(format!("turn-{thread_id}-{idx}"))
+            .relative()
+            .children(self.mark_prompt(thread, idx))
             .justify_end()
             .items_end()
             .gap(px(5.))
             .min_w_0()
+            .when(!queued, |el| el.child(self.turn_tools(thread, idx, cx)))
             .child(
                 self.copy_button(
                     key.clone(),
@@ -181,7 +186,20 @@ impl Board {
                 )
                 .side_tip(key, self, cx, || tooltip_label("Nachricht kopieren", FG)),
             )
-            .child(bubble)
+            .child(
+                if !queued
+                    && idx + 1 == thread.turns.len()
+                    && !cx.reduce_motion()
+                    && thread
+                        .studio
+                        .sent
+                        .is_some_and(|at| at.elapsed().as_millis() < 280)
+                {
+                    motion::section(bubble, 0)
+                } else {
+                    bubble.into_any_element()
+                },
+            )
     }
 
     fn response(
@@ -199,28 +217,90 @@ impl Board {
             .map(Turn::document)
             .unwrap_or(&thread.inspector.live_components);
         let live = index == thread.turns.len();
-        let paused = live && thread.followups.as_ref().is_some_and(|f| f.inbox.paused());
+        let paused = live && thread.paused();
         let (text, steps, details, active) = if let Some(turn) = thread.turns.get(index) {
             (&turn.text, &turn.steps, &turn.details, false)
         } else {
             let p = &thread.partial;
-            (&p.text, &p.steps, &p.details, p.active && !paused)
+            (&p.text, &p.steps, &p.details, p.active)
         };
-        let action = if live
-            && !paused
+        let action =
+            if !cx.reduce_motion() && (live || index + 1 == thread.turns.len()) && thread.waiting()
+            {
+                pip::Action::Wait
+            } else if !live
+                && !thread.busy
+                && !cx.reduce_motion()
+                && index + 1 == thread.turns.len()
+                && thread
+                    .finished
+                    .is_some_and(|at| at.elapsed().as_millis() < 950)
+            {
+                thread.final_pose()
+            } else if live && paused && !cx.reduce_motion() {
+                pip::Action::Sleep
+            } else if live
+                && !cx.reduce_motion()
+                && thread
+                    .started
+                    .is_some_and(|t| t.elapsed().as_secs() >= 120 && t.elapsed().as_secs() % 30 < 6)
+            {
+                pip::Action::Coffee
+            } else if live
+                && !paused
+                && !cx.reduce_motion()
+                && !thread.waiting()
+                && thread
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|c| !c.load(Ordering::Relaxed))
+            {
+                if thread.partial.text.matches("\x60\x60\x60").count() % 2 == 1
+                    && !thread.partial.active
+                {
+                    pip::Action::Read
+                } else {
+                    pip::Action::current(&thread.partial)
+                }
+            } else {
+                pip::Action::Still
+            };
+        let mut arriving = live
+            && anchor == 1
             && !cx.reduce_motion()
-            && !thread.waiting()
-            && thread.cancel.as_ref().is_some_and(|c| !c.load(Ordering::Relaxed))
-        {
-            pip::Action::current(&thread.partial)
-        } else {
-            pip::Action::Still
+            && thread
+                .studio
+                .sent
+                .is_some_and(|at| at.elapsed().as_millis() < 420);
+        let mut avatar = |action| {
+            let face = pip::chat(self.accent, action);
+            if std::mem::take(&mut arriving) {
+                motion::arrive(face)
+            } else {
+                face.into_any_element()
+            }
         };
-        let mut reply = col().min_w_0().gap(px(10.));
+        let mut reply = col()
+            .group(format!("turn-{}-{index}", thread.id))
+            .min_w_0()
+            .gap(px(10.));
         if live && !thread.partial.plan.is_empty() {
             reply = reply.child(self.live_plan(&thread.partial.plan, cx));
         }
-        for entry in timeline(text, steps, messages) {
+        let entries = if !live
+            && !thread.turns[index].interrupted
+            && messages.is_empty()
+            && !steps.is_empty()
+        {
+            let mut rows = vec![Entry::Activity(0..steps.len())];
+            if !text.is_empty() {
+                rows.push(Entry::Text(0..text.len()))
+            }
+            rows
+        } else {
+            timeline(text, steps, messages)
+        };
+        for entry in entries {
             match entry {
                 Entry::Text(range) => {
                     let start = range.start;
@@ -231,9 +311,10 @@ impl Board {
                     };
                     let answer = self.chat_answer(
                         &format!("{key}-{start}"),
-                        &text[range],
+                        &text[range.clone()],
                         start,
                         doc,
+                        (range.end == text.len()).then_some((thread, index, live)),
                         cx,
                     );
                     reply = reply.child(
@@ -241,7 +322,7 @@ impl Board {
                             .items_start()
                             .min_w_0()
                             .gap(px(8.))
-                            .child(pip::chat(self.accent, pose))
+                            .child(avatar(pose))
                             .child(answer.flex_1()),
                     );
                 }
@@ -250,6 +331,7 @@ impl Board {
                 }
                 Entry::Activity(range) => {
                     let running = active && range.end == steps.len();
+                    let sleeping = paused && running;
                     let actions: Vec<_> = range
                         .clone()
                         .filter(|i| {
@@ -277,8 +359,16 @@ impl Board {
                     } else {
                         steps[name].1.clone()
                     };
+                    let caption =
+                        if !live && index + 1 == thread.turns.len() && thread.live.file_count() > 0
+                        {
+                            let (a, d) = thread.live.summary();
+                            format!("{caption} · {} files · +{a} −{d}", thread.live.file_count())
+                        } else {
+                            caption
+                        };
                     let activity = (anchor, range.start);
-                    let open = thread.expanded_activity.contains(&activity);
+                    let open = thread.expanded_activity.contains(&activity) || running;
                     let id = thread.id;
                     let header = row()
                         .id(gpui::SharedString::from(format!(
@@ -289,7 +379,9 @@ impl Board {
                         .cursor_pointer()
                         .rounded(px(4.))
                         .hover(|s| s.bg(rgb(HOVER)))
-                        .child(if running {
+                        .child(if sleeping {
+                            muted(format!("Paused · {caption}"))
+                        } else if running {
                             motion::activity(&caption)
                         } else {
                             muted(caption)
@@ -305,11 +397,14 @@ impl Board {
                             }
                         }));
                     reply = reply.child(
-                        row().gap(px(8.))
-                            .when(running, |el| el.child(pip::chat(self.accent, action)))
+                        row()
+                            .gap(px(8.))
+                            .when(running, |el| el.child(avatar(action)))
                             .child(header),
                     );
-                    if open {
+                    if running && !thread.expanded_activity.contains(&activity) {
+                        reply = reply.child(self.activity_track(thread, &actions, last, cx));
+                    } else if open {
                         let mut body = col()
                             .min_w_0()
                             .gap(px(6.))
@@ -346,6 +441,20 @@ impl Board {
                 }
             }
         }
+        if !live && thread.turns[index].interrupted {
+            reply = reply.child(label("Interrupted", DIM, 11.).pl(px(30.)))
+        }
+        if !live
+            && !thread.busy
+            && !cx.reduce_motion()
+            && index + 1 == thread.turns.len()
+            && let Some(at) = thread.finished
+        {
+            let progress = (at.elapsed().as_secs_f32() / 0.2).min(1.);
+            if progress < 1. {
+                reply = reply.relative().top(px(2. * (1. - progress).powi(2)))
+            }
+        }
         reply
     }
     fn chat_answer(
@@ -354,9 +463,11 @@ impl Board {
         body: &str,
         base: usize,
         doc: &components::Document,
+        tail: Option<(&Thread, usize, bool)>,
         cx: &mut Context<Self>,
     ) -> Div {
         use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+        let streaming = tail.is_some_and(|(_, _, live)| live);
         let mut answer = col().gap(px(10.)).min_w_0();
         let mut offset = 0;
         let mut code = String::new();
@@ -384,7 +495,7 @@ impl Board {
                     offset = span.end;
                     answer = answer.child(std::mem::take(&mut table).render(
                         self,
-                        &format!("{key}-table-{offset}"),
+                        &format!("{key}-table-{}", span.start),
                         cx,
                     ));
                 } else {
@@ -425,12 +536,27 @@ impl Board {
                         in_code = false;
                         continue;
                     }
-                    let id = format!("{key}-code-{offset}");
+                    if streaming
+                        && lang == "gitboard"
+                        && !body[span.clone()].trim_end().ends_with("\x60\x60\x60")
+                    {
+                        answer = answer.child(motion::activity("Building preview…"));
+                        code.clear();
+                        in_code = false;
+                        continue;
+                    }
+                    let id = format!("{key}-code-{}", span.start);
                     let bar = row()
                         .justify_between()
                         .px(px(10.))
                         .bg(rgb(SURFACE))
-                        .child(label(lang.clone(), DIM, 12.).truncate())
+                        .id(gpui::SharedString::from(format!("drag-{id}")))
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .on_drag(
+                            flow::Source::Logs(format!("Snippet · {lang}"), Arc::new(code.clone())),
+                            flow::drag,
+                        )
+                        .child(label(lang.clone(), MUTED, 12.).truncate())
                         .child(self.copy_button(
                             id.clone(),
                             code.clone(),
@@ -444,14 +570,17 @@ impl Board {
                         .overflow_scroll()
                         .font_family("Geist Mono")
                         .text_size(px(12.));
-                    for line in code.lines() {
-                        lines = lines.child(
-                            div()
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .min_h(px(18.))
-                                .child(review::code_line(line)),
-                        );
+                    for (line_no, line) in code.lines().enumerate() {
+                        let row = div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .min_h(px(18.))
+                            .child(review::code_line(line));
+                        lines = if streaming && !cx.reduce_motion() {
+                            lines.child(motion::chip("code-line", line_no, row))
+                        } else {
+                            lines.child(row)
+                        };
                     }
                     answer = answer.child(card().child(bar).child(lines));
                     code.clear();
@@ -461,20 +590,35 @@ impl Board {
             }
         }
         if offset < body.len() {
-            answer = answer.child(markdown::selectable(
+            answer = answer.child(markdown::stream_text(
                 self,
                 &format!("{key}-{offset}"),
                 &body[offset..],
                 None,
+                tail.filter(|(t, _, live)| *live && !t.partial.active && !cx.reduce_motion())
+                    .and_then(|(t, _, _)| t.studio.delta),
                 cx,
             ));
         }
-        let mut foot = row().flex_wrap().gap(px(5.)).child(self.copy_button(
-            key.into(),
-            body.into(),
-            gpui::SharedString::from(format!("reply-{key}")),
-            cx,
-        ));
+        if streaming {
+            if !self.conversation().partial.active {
+                return answer.child(studio::cursor(
+                    self.accent.light,
+                    cx.reduce_motion() || self.conversation().paused(),
+                ));
+            }
+            return answer;
+        }
+        let mut foot = row()
+            .flex_wrap()
+            .when_some(tail, |el, (t, i, _)| el.child(self.turn_tools(t, i, cx)))
+            .gap(px(5.))
+            .child(self.copy_button(
+                key.into(),
+                body.into(),
+                gpui::SharedString::from(format!("reply-{key}")),
+                cx,
+            ));
         let mut seen = HashSet::new();
         for part in body.split("https://github.com/").skip(1) {
             let path = part
@@ -617,12 +761,13 @@ impl Board {
     }
     fn chat_popup(&self, name: &'static str, height: f32, cx: &mut Context<Self>) -> Div {
         let width = match name {
-            "chat-mode" => 156.,
+            "chat-mode" => 242.,
             "effort" => 186.,
             "model" => 280.,
             _ => 348.,
         };
         let content = match name {
+            "add" => self.add_menu(cx),
             "attached" => self.selected_sources(name, cx),
             "project" => self.project_menu(cx),
             "model" => self.model_menu(cx),
@@ -876,7 +1021,7 @@ impl Board {
                     })),
             );
         }
-        list
+        self.permission_menu(list, cx)
     }
     fn effort_levels(&self, provider: &str, model: &str) -> &[V] {
         nodes(&self.settings["options"][provider])
@@ -925,7 +1070,7 @@ impl Board {
         let current = self.chat_effort(provider, model);
         let mut list = col()
             .id("effort-options")
-            .max_h(px(280.))
+            .max_h(px(156.))
             .overflow_y_scroll()
             .child(label("Reasoning effort", MUTED, 12.).px(px(8.)).py(px(6.)));
         let choices = self
@@ -993,6 +1138,7 @@ impl Board {
             for (idx, id) in ids.into_iter().enumerate() {
                 let model = id.to_owned();
                 let chosen = current == provider && id == selected;
+                let other = model.clone();
                 let title = if id.is_empty() { "Default" } else { id };
                 list = list.child(
                     select_option(
@@ -1006,6 +1152,22 @@ impl Board {
                             .truncate(),
                     )
                     .when(chosen, |el| el.child(icon("check", self.accent.light)))
+                    .when(!chosen && t.id == 0 && t.mode == Mode::Agent, |el| {
+                        el.child(
+                            ghost()
+                                .id(gpui::SharedString::from(format!(
+                                    "compare-{provider}-{idx}"
+                                )))
+                                .child("Compare")
+                                .on_click(cx.listener(move |b, _, _, cx| {
+                                    cx.stop_propagation();
+                                    b.chat.draft.compare_model =
+                                        Some((provider.into(), other.clone()));
+                                    b.chat.draft.menu = "";
+                                    cx.notify()
+                                })),
+                        )
+                    })
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.select_chat_model(provider, &model);
                         b.save_chat();
@@ -1019,7 +1181,12 @@ impl Board {
                 .p(px(8.))
                 .child(muted("Connect a provider in Settings → AI."));
         }
-        col().child(list)
+        col()
+            .child(list)
+            .when(!self.effort_levels(current, selected).is_empty(), |el| {
+                el.child(div().h(px(1.)).bg(rgb(LINE)))
+                    .child(self.effort_menu(cx))
+            })
     }
     pub(super) fn select_chat_model(&mut self, provider: &str, model: &str) {
         self.chat.store.last_model = Some((provider.into(), model.into()));
@@ -1079,10 +1246,11 @@ impl Board {
         if self.tabs.chat_id().is_some() && self.conversation().id == 0 {
             return div();
         }
-        let show_jump = self
-            .tabs
-            .current()
-            .is_some_and(|p| p.scroll.max_offset().y + p.scroll.offset().y > px(1.));
+        let show_jump = self.conversation().studio.scroll.get().is_none()
+            && self
+                .tabs
+                .current()
+                .is_some_and(|p| p.scroll.max_offset().y + p.scroll.offset().y > px(1.));
         div()
             .relative()
             .when(show_jump, |el| {
@@ -1131,6 +1299,49 @@ impl Board {
     fn composer(&self, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let mut area = col().gap(px(10.));
+        if t.busy
+            && t.tree.is_some()
+            && let Some((path, plus, minus)) = t.live.current_file(&t.partial.details)
+        {
+            let path = path.to_owned();
+            area = area.child(
+                ghost()
+                    .id("live-file")
+                    .child(
+                        label(
+                            format!("{path}   +{plus} −{minus}   ·   View changes ↗"),
+                            self.accent.light,
+                            12.,
+                        )
+                        .truncate(),
+                    )
+                    .on_click(cx.listener(move |b, _, _, cx| b.open_changes(Some(&path), cx))),
+            );
+        }
+        if let Some((p, m)) = &t.compare_model {
+            area =
+                area.child(
+                    row()
+                        .gap(px(5.))
+                        .child(
+                            label(
+                                format!(
+                                    "Two isolated runs · compare with {p} / {} · uses both models",
+                                    if m.is_empty() { "Default" } else { m }
+                                ),
+                                self.accent.light,
+                                12.,
+                            )
+                            .truncate(),
+                        )
+                        .child(dismiss().id("cancel-compare").on_click(cx.listener(
+                            |b, _, _, cx| {
+                                b.chat_mut().compare_model = None;
+                                cx.notify()
+                            },
+                        ))),
+                );
+        }
         let mut chips = row().flex_wrap().gap(px(6.));
         if t.pending_files > 0 {
             chips = chips.child(muted("Preparing attachments…"));
@@ -1146,7 +1357,9 @@ impl Board {
                     label(file.name.clone(), FG, 12.).max_w(px(210.)).truncate()
                 }
             };
-            chips = chips.child(
+            chips = chips.child(motion::chip(
+                "file-chip",
+                index,
                 row()
                     .flex_none()
                     .gap(px(4.))
@@ -1168,16 +1381,13 @@ impl Board {
                                 })),
                         )
                     }),
-            );
+            ));
         }
-        for (idx, source) in t
-            .links
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.starts_with("file:"))
-        {
+        for (idx, source) in t.links.iter().enumerate() {
             let link = source.clone();
-            chips = chips.child(
+            chips = chips.child(motion::chip(
+                "link-chip",
+                idx,
                 row()
                     .gap(px(4.))
                     .rounded(px(7.))
@@ -1209,73 +1419,108 @@ impl Board {
                                 })),
                         )
                     }),
-            );
-        }
-        let mut controls = row()
-            .flex_1()
-            .min_w_0()
-            .flex_wrap()
-            .gap(px(2.))
-            .child(
-                ghost()
-                    .size(px(28.))
-                    .px_0()
-                    .id("add-files")
-                    .child(icon("plus", MUTED))
-                    .side_tip("add-files", self, cx, || tooltip_label("Attach files", FG))
-                    .on_click(cx.listener(|b, _, _, cx| b.choose_source(cx))),
-            )
-            .child(self.dropdown("chat-mode", format!("{:?}", t.mode), "", cx));
-        let count = t
-            .links
-            .iter()
-            .filter(|s| picker::group(s) == "attached")
-            .count();
-        let caption = |name: &str, label: &str| {
-            let n = t.links.iter().filter(|s| picker::group(s) == name).count();
-            if n == 0 {
-                label.to_owned()
-            } else {
-                format!("{label} ({n})")
-            }
-        };
-        if count > 0 {
-            controls =
-                controls.child(self.dropdown("attached", format!("Sources ({count})"), "", cx));
+            ));
         }
         let (provider, model) = self.chat_model(t);
-        let title = match (provider, model) {
-            ("", _) => "Model".into(),
-            ("codex", "") => "Codex / Default".into(),
-            ("claude", "") => "Claude / Default".into(),
-            _ => model.to_owned(),
+        let title = if model.is_empty() {
+            match provider {
+                "codex" => "Codex",
+                "claude" => "Claude",
+                _ => "Model",
+            }
+        } else {
+            model
         };
-        controls = controls
-            .child(self.dropdown("chat-pr", caption("chat-pr", "PR"), "pr", cx))
-            .child(self.dropdown("chat-issue", caption("chat-issue", "Issue"), "issue", cx));
-        if t.tree.is_none() {
-            let repo = t
-                .project
-                .as_ref()
-                .map(|p| p.name.clone())
-                .unwrap_or("Repo".into());
-            controls = controls.child(self.dropdown("project", repo, "repo", cx));
+        let mut controls = row().flex_1().min_w_0().flex_wrap().gap(px(2.));
+        if !t.busy {
+            let menu = matches!(t.menu, "add" | "chat-pr" | "chat-issue" | "attached");
+            let add = ghost()
+                .size(px(28.))
+                .px_0()
+                .id("add-files")
+                .when(menu, |el| el.bg(rgb(ACTIVE)))
+                .child(icon("plus", MUTED))
+                .side_tip("add-files", self, cx, || {
+                    tooltip_label("Attach files, PRs, issues or context", FG)
+                })
+                .on_click(cx.listener(|b, _, _, cx| {
+                    if !b.just_closed("add") {
+                        b.chat_mut().menu = "add";
+                        cx.notify()
+                    }
+                }));
+            controls = controls
+                .child(col().relative().flex_none().child(add).when(menu, |el| {
+                    el.child(self.chat_popup(t.menu, BUTTON_HEIGHT, cx))
+                }))
+                .child(self.dropdown(
+                    "chat-mode",
+                    format!("{:?}", t.mode),
+                    if t.full_access || self.preferences.agent_full_access {
+                        "shield"
+                    } else {
+                        ""
+                    },
+                    cx,
+                ));
+            if t.tree.is_none() {
+                let repo = t
+                    .project
+                    .as_ref()
+                    .map(|p| p.name.rsplit('/').next().unwrap_or(&p.name))
+                    .unwrap_or("Repo");
+                controls = controls.child(self.dropdown("project", repo.into(), "repo", cx));
+            }
+        } else if t.cancel.is_none() {
+            controls = controls.child(motion::activity("Running Git…"))
         }
-        let model_picker = row()
-            .flex_wrap()
-            .gap(px(2.))
-            .child(self.dropdown("model", title, "", cx))
-            .when(!self.effort_levels(provider, model).is_empty(), |el| {
-                let label = Self::effort_label(self.chat_effort(provider, model));
-                el.child(self.dropdown("effort", format!("Effort · {label}"), "", cx))
-            });
+        controls =
+            controls
+                .child(div().flex_1())
+                .child(self.dropdown("model", title.to_owned(), "", cx));
         let accent = self.accent;
         let mut compose = col()
             .relative()
             .id("chat-composer")
             .when(!t.busy, |el| {
+                el.on_drag_move(
+                    cx.listener(|b, e: &gpui::DragMoveEvent<flow::Source>, _, cx| b.magnet(e, cx)),
+                )
+                .on_drag_move(cx.listener(
+                    |b, e: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| b.magnet(e, cx),
+                ))
+                .on_drag_move(
+                    cx.listener(|b, e: &gpui::DragMoveEvent<tabs::TabDrag>, _, cx| b.magnet(e, cx)),
+                )
+            })
+            .when(!t.busy, |el| {
+                el.drag_over(move |s, _: &flow::Source, _, _| {
+                    s.border_color(rgb(accent.light))
+                        .bg(rgb(accent.dark))
+                        .top(px(-3.))
+                })
+                .drag_over(move |s, _: &tabs::TabDrag, _, _| {
+                    s.border_color(rgb(accent.light))
+                        .bg(rgb(accent.dark))
+                        .top(px(-3.))
+                })
+                .on_drop(cx.listener(|b, source: &flow::Source, _, cx| {
+                    cx.stop_propagation();
+                    b.drop_source(None, source, cx)
+                }))
+                .on_drop(cx.listener(|b, tab: &tabs::TabDrag, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(source) = b.tabs.drag_context(tab.id) {
+                        b.drop_source(None, &source, cx)
+                    }
+                }))
+            })
+            .when(!t.busy, |el| {
                 el.drag_over(move |style, _: &gpui::ExternalPaths, _, _| {
-                    style.border_color(rgb(accent.light)).bg(rgb(accent.dark))
+                    style
+                        .border_color(rgb(accent.light))
+                        .bg(rgb(accent.dark))
+                        .top(px(-3.))
                 })
                 .on_drop(cx.listener(|b, paths: &gpui::ExternalPaths, _, cx| {
                     cx.stop_propagation();
@@ -1289,21 +1534,26 @@ impl Board {
                 }))
             })
             .flex_none()
-            .gap(px(10.))
-            .p(px(10.))
+            .gap(px(6.))
+            .p(px(9.))
             .bg(rgb(SURFACE))
             .rounded(px(18.))
             .border_1()
             .border_color(rgb(CONTROL_LINE))
             .when(
-                t.pending_files > 0
-                    || !t.files.is_empty()
-                    || t.links.iter().any(|s| s.starts_with("file:")),
+                !t.busy && cx.has_active_drag() && self.pulse.pull.0 > 0.,
+                |el| {
+                    let (s, x, y) = self.pulse.pull;
+                    el.border_color(motion::blend(CONTROL_LINE, accent.light, s))
+                        .when(!cx.reduce_motion(), |el| el.left(px(x)).top(px(y)))
+                },
+            )
+            .when(
+                !t.busy && (t.pending_files > 0 || !t.files.is_empty() || !t.links.is_empty()),
                 |el| {
                     el.child(
                         div()
                             .id("attached-files")
-                            .when(t.followups.is_some(), |el| el.mr(px(38.)))
                             .max_h(px(60.))
                             .overflow_y_scroll()
                             .child(chips),
@@ -1314,141 +1564,32 @@ impl Board {
                 col()
                     .px(px(7.))
                     .pt(px(5.))
+                    .when(!t.prompt.is_empty(), |el| el.pb(px(8.)))
                     .id("chat-input")
-                    .when(t.followups.is_some(), |el| el.pr(px(45.)))
                     .capture_action(cx.listener(Self::paste_files))
                     .child(self.input(Field::Prompt))
                     .when(t.menu == "context" && !t.busy, |el| {
                         el.child(self.chat_popup("context", PROMPT_HEIGHT, cx))
                     }),
             );
-        let mut footer = row().gap(px(6.));
-        if t.busy {
-            footer = footer
-                .child(model_picker)
-                .when(t.cancel.is_none(), |el| {
-                    el.child(motion::activity("Running Git…"))
-                })
-                .child(div().flex_1());
-        } else {
-            controls = controls.child(model_picker);
-            if t.mode == Mode::Agent && !self.preferences.agent_full_access {
-                let allowed = t.full_access;
-                controls = controls.child(
-                    ghost()
-                        .px(px(6.))
-                        .id("full")
-                        .child(
-                            icon("shield", if allowed { self.accent.light } else { MUTED })
-                                .size(px(14.)),
-                        )
-                        .side_tip("full", self, cx, move || {
-                            tooltip_label(
-                                if allowed {
-                                    "Turn off full access for this chat"
-                                } else {
-                                    "Allow full access for this chat"
-                                },
-                                FG,
-                            )
-                        })
-                        .on_click(cx.listener(|b, _, _, cx| {
-                            b.chat_mut().menu = "";
-                            if b.conversation().full_access {
-                                b.chat_mut().full_access = false;
-                                b.save_chat();
-                            } else {
-                                b.chat.target_id = b.conversation().id;
-                                b.panel = "full-access".into();
-                            }
-                            b.hover_tip("full", false, cx);
-                            cx.notify();
-                        })),
-                );
-            }
-            footer = footer.child(controls.child(div().flex_1()));
-        }
+        let mut footer = row().gap(px(5.)).child(controls);
         if !t.busy || t.followups.is_some() {
             #[cfg(windows)]
             {
                 footer = footer.child(self.microphone(cx));
             }
-            footer = footer.child(
-                primary(
-                    self.accent,
-                    button_base().size(px(32.)).rounded_full().px_0(),
-                )
-                .id("chat-send")
-                .child(icon("send", self.accent.foreground()))
-                .side_tip("chat-send", self, cx, || {
-                    tooltip_label("Send (Ctrl + Enter)", FG)
-                })
-                .on_click(cx.listener(|b, _, _, cx| b.send_chat(cx))),
-            );
+            if t.followups.is_some() && !t.prompt.trim().is_empty() {
+                footer = footer.child(
+                    ghost()
+                        .id("queue-next")
+                        .px(px(6.))
+                        .child("Queue")
+                        .on_click(cx.listener(|b, _, _, cx| b.enqueue(cx))),
+                );
+            }
+            footer = footer.child(self.send_control(t, window, cx));
         }
-        compose = compose.child(footer);
-        if let Some(live) = &t.followups {
-            let paused = live.inbox.paused();
-            let name = if paused {
-                "resume-agent"
-            } else {
-                "pause-agent"
-            };
-            let tip = if paused {
-                "Resume agent · Shift-click to stop"
-            } else {
-                "Pause agent · Shift-click to stop"
-            };
-            compose = compose.child(
-                ghost()
-                    .absolute()
-                    .top(px(10.))
-                    .right(px(10.))
-                    .size(px(32.))
-                    .px_0()
-                    .rounded_full()
-                    .id(name)
-                    .child(icon(name, if paused { accent.light } else { FG }))
-                    .side_tip(name, self, cx, move || tooltip_label(tip, FG))
-                    .on_click(cx.listener(move |b, event: &gpui::ClickEvent, _, cx| {
-                        if event.modifiers().shift {
-                            if let Some(cancel) = &b.conversation().cancel {
-                                cancel.store(true, Ordering::Relaxed);
-                            }
-                        } else if let Some(live) = &b.conversation().followups {
-                            live.inbox.toggle_pause();
-                        }
-                        b.hover_tip(name, false, cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        let mut refs = row().gap(px(8.)).flex_wrap();
-        let mut has_refs = false;
-        for (index, link) in t
-            .links
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| picker::group(s) == "chat-pr")
-        {
-            let url = link.clone();
-            refs = refs.child(
-                row()
-                    .gap(px(4.))
-                    .id(("composer-pr", index))
-                    .cursor_pointer()
-                    .child(icon("pr", 0xb493fa).size(px(14.)))
-                    .child(
-                        label(context::display(link), self.accent.light, 12.)
-                            .hover(|s| s.underline()),
-                    )
-                    .on_click(cx.listener(move |b, _, _, cx| b.open_target(&url, cx))),
-            );
-            has_refs = true;
-        }
-        if has_refs {
-            area = area.child(refs);
-        }
+        compose = compose.child(footer).children(self.composer_signal(t, cx));
         if let Some(request) = &t.partial.permission {
             area = area.child(self.permission_card(request, cx));
         }
@@ -1470,14 +1611,17 @@ impl Board {
         if let Some(start) = t.shake
             && !cx.reduce_motion()
         {
-            let progress = start.elapsed().as_secs_f32() / 0.30;
+            let progress = start.elapsed().as_secs_f32() / 0.18;
             if progress < 1. {
                 let offset = 4. * (1. - progress) * (progress * std::f32::consts::TAU * 2.).sin();
                 compose = compose.relative().left(px(offset));
                 window.request_animation_frame();
             }
         }
-        area = area.child(compose);
+        area = area
+            .children(self.smart_context(t, cx))
+            .children(self.selection_prompt(t, cx))
+            .child(compose);
         col().child(
             div()
                 .id("composer-height")
@@ -1614,6 +1758,7 @@ impl Board {
         }
         row()
             .id(("recent", id))
+            .on_drag(flow::Source::Chat(id), flow::drag)
             .p(px(12.))
             .gap(px(10.))
             .cursor_pointer()
@@ -1838,9 +1983,14 @@ impl Board {
                     .items_center()
                     .mt(px(56.))
                     .gap(px(12.))
-                    .child(motion::conversation(self.accent))
+                    .child(pip::welcome(
+                        self.accent,
+                        !t.prompt.is_empty(),
+                        !t.files.is_empty() || !t.links.is_empty(),
+                        cx.reduce_motion(),
+                    ))
                     .child(
-                        label("What can I help you with?", FG, 24.)
+                        label("What are we building?", FG, 24.)
                             .line_height(px(32.))
                             .font_weight(FontWeight::SEMIBOLD),
                     ),
@@ -1848,12 +1998,12 @@ impl Board {
             let mut examples = row().gap(px(8.)).flex_wrap().justify_center();
             for (i, (caption, prompt)) in [
                 (
-                    "Explain code",
+                    "Explore",
                     "Explain how this code works and highlight the important dependencies.",
                 ),
-                ("Plan a change", "Help me plan the following change: "),
+                ("Build", "Implement the following change: "),
                 (
-                    "Find risks",
+                    "Review",
                     "Identify risks and missing tests in the selected code.",
                 ),
             ]
@@ -1875,6 +2025,7 @@ impl Board {
                             .child(icon(symbol, self.accent.light).size(px(14.)))
                             .child(caption)
                             .on_click(cx.listener(move |b, _, _, cx| {
+                                b.chat_mut().mode = if i == 1 { Mode::Agent } else { Mode::Ask };
                                 b.chat_mut().prompt = prompt.into();
                                 b.autofocus = Some(Field::Prompt);
                                 cx.notify();
@@ -1963,8 +2114,11 @@ impl Board {
                 page = page.child(self.user_message(t, i, cx));
             }
         }
+        if let Some(card) = self.comparison_card(t, cx) {
+            page = page.child(card)
+        }
         for i in 0..t.queued.len() {
-            page = page.child(self.user_message(t, t.turns.len() + i, cx));
+            page = page.child(self.queue_row(t, i, cx));
         }
         page
     }
@@ -2068,7 +2222,11 @@ impl Table {
                     ));
                 line = line.child(cell);
             }
-            grid = grid.child(line);
+            grid = if cx.reduce_motion() || i > 20 {
+                grid.child(line)
+            } else {
+                grid.child(motion::row_entry(i, line))
+            };
         }
         card().min_w_0().w_full().child(
             div()

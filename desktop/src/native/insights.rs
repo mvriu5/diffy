@@ -568,7 +568,7 @@ impl Board {
         if busy {
             return row()
                 .gap(px(10.))
-                .child(motion::spin(icon("refresh", MUTED)))
+                .child(Refresh::loading(16.))
                 .child(label(
                     if summary {
                         "Generating summary …"

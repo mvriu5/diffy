@@ -7,6 +7,7 @@ pub(crate) fn select_box(
 ) -> gpui::Stateful<Div> {
     row()
         .id(id)
+        .active(|s| s.top(px(1.)).opacity(0.84))
         .justify_between()
         .gap(px(ICON_GAP))
         .h(px(INPUT_HEIGHT))
@@ -34,11 +35,13 @@ pub(crate) fn select_list(id: impl Into<gpui::ElementId>, width: f32) -> gpui::S
         .border_color(rgb(CONTROL_LINE))
         .rounded(px(CARD_RADIUS))
         .shadow_lg()
+        .text_color(rgb(FG))
         .text_size(px(13.))
 }
 pub(crate) fn select_option(id: impl Into<gpui::ElementId>, chosen: bool) -> gpui::Stateful<Div> {
     row()
         .id(id)
+        .active(|s| s.top(px(1.)).opacity(0.84))
         .flex_none()
         .gap(px(CONTROL_GAP))
         .px(px(8.))

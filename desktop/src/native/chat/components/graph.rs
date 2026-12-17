@@ -463,7 +463,31 @@ impl Graph {
                 stack()
                     .flex_1()
                     .pt(px(7.))
-                    .child(div().relative().h(px(160.)).child(plot).child(hits))
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(160.))
+                            .child(plot)
+                            .when(!cx.reduce_motion(), |el| {
+                                use gpui::AnimationExt;
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .right_0()
+                                        .top_0()
+                                        .bottom_0()
+                                        .bg(rgb(SURFACE))
+                                        .with_animation(
+                                            element_id(&format!("plot-{key}")),
+                                            gpui::Animation::new(std::time::Duration::from_millis(
+                                                440,
+                                            )),
+                                            |el, t| el.w(relative((1. - t).powi(3))),
+                                        ),
+                                )
+                            })
+                            .child(hits),
+                    )
                     .child(ticks),
             ),
         )

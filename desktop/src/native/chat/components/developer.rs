@@ -104,8 +104,13 @@ impl Folder<'_> {
             let k = format!("{key}/{name}");
             out = out.child(fold(
                 k.clone(),
-                label(format!("{name}/"), b.accent.light, 13.).truncate(),
-                dir.view(&k, b, cx),
+                line()
+                    .child(icon("folder", b.accent.light))
+                    .child(label(name.to_string(), FG, 13.).truncate()),
+                dir.view(&k, b, cx)
+                    .ml(px(7.))
+                    .border_l_1()
+                    .border_color(rgb(LINE)),
                 b,
                 cx,
             ));
@@ -149,7 +154,13 @@ pub(super) fn files(items: &[FileEntry], b: &Board, key: &str, cx: &mut Context<
             dir = dir.dirs.entry(p).or_default();
         }
     }
-    tile().child(root.view(key, b, cx))
+    tile()
+        .child(
+            line()
+                .child(title("Files"))
+                .child(badge(items.len().to_string(), b.accent.light)),
+        )
+        .child(root.view(key, b, cx))
 }
 
 #[derive(Deserialize)]
@@ -206,11 +217,28 @@ pub(super) fn tests_view(
                 .w(gpui::relative(n as f32 / items.len() as f32)),
         );
     }
-    let mut out = tile().child(counts).child(bar);
+    let completed = items
+        .iter()
+        .filter(|t| !matches!(t.state, TestState::Running | TestState::Pending))
+        .count();
+    let mut out = tile()
+        .child(
+            line()
+                .child(title("Tests"))
+                .child(caption(format!("{completed} / {}", items.len())))
+                .when(completed < items.len(), |el| {
+                    el.child(Refresh::loading(14.))
+                }),
+        )
+        .child(bar)
+        .child(counts);
     for (i, t) in items.iter().enumerate() {
         let (s, c) = t.state.style();
         let head = line()
-            .child(dot(c))
+            .when(t.state == TestState::Passed, |el| {
+                el.child(motion::tick(GREEN))
+            })
+            .when(t.state != TestState::Passed, |el| el.child(dot(c)))
             .child(title(t.name.clone()))
             .child(label(s, c, 11.));
         out = out.child(if let Some(e) = &t.error {

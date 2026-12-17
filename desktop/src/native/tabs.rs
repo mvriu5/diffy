@@ -357,6 +357,19 @@ impl Tabs {
         tmp.persist(path)?;
         Ok(())
     }
+    pub(crate) fn drag_context(&self, id: usize) -> Option<chat::flow::Source> {
+        use chat::flow::Source;
+        let target = &self.pages.iter().find(|p| p.id == id)?.target;
+        if let Some(id) = target.chat_id() {
+            Some(Source::Chat(id))
+        } else if let Some(id) = target.note_id() {
+            Some(Source::Note(id))
+        } else if !target.local() {
+            Some(Source::Link(target.url()))
+        } else {
+            None
+        }
+    }
     pub fn note_id(&self) -> Option<i64> {
         self.current()?.target.note_id()
     }
@@ -677,8 +690,8 @@ fn tabs_fit_without_horizontal_scrolling() {
     }
 }
 #[derive(Clone)]
-struct TabDrag {
-    id: usize,
+pub(crate) struct TabDrag {
+    pub(crate) id: usize,
     title: String,
     owner: gpui::WeakEntity<Board>,
 }
@@ -1189,142 +1202,191 @@ impl Board {
                 .target
                 .chat_id()
                 .is_some_and(|id| self.chat.completed.contains(&id));
-            let item =
-                row()
-                    .id(("tab", id))
-                    .on_drag(
-                        TabDrag {
-                            id,
-                            title: title.clone(),
-                            owner: cx.weak_entity(),
-                        },
-                        |drag, _, _, cx| cx.new(|_| drag.clone()),
-                    )
-                    .h(px(if paired { 26. } else { 30. }))
-                    .w(px(width))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .px(px(if width < 50. {
-                        0.
-                    } else if compact {
-                        3.
-                    } else {
-                        6.
-                    }))
-                    .gap(px(if compact { 3. } else { 6. }))
-                    .justify_center()
-                    .rounded(px(7.))
-                    .bg(rgb(if active { ACTIVE } else { BG }))
-                    .when(!paired && width >= 6., |el| {
-                        el.border_1()
-                            .border_color(rgb(if active { CONTROL_LINE } else { LINE }))
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(CONTROL_LINE)))
-                    .relative()
-                    .when(!paired, |el| el.left(px(shift)))
-                    .when(paired, |el| {
-                        el.rounded(px(5.))
-                            .bg(rgb(if active { self.accent.dark } else { BG }))
-                            .hover(|s| s.bg(rgb(HOVER)))
-                    })
-                    .when(!paired && highlighted, |el| {
-                        el.border_color(rgb(self.accent.light))
-                            .bg(rgb(self.accent.dark))
-                            .hover(|s| s.border_color(rgb(self.accent.light)))
-                    })
-                    .when(
-                        highlighted && tabs.drag.as_ref().is_some_and(Preview::grouping),
-                        |el| el.border_2(),
-                    )
-                    .when(active && width >= 32. && !highlighted, |el| {
-                        el.child(motion::tab_light(
-                            id,
-                            (width * 0.46).min(68.),
-                            self.accent.light,
-                        ))
-                    })
-                    .when(done && width >= 18., |el| {
-                        el.child(
-                            dot(0x54a7ff)
-                                .absolute()
-                                .top(px(2.))
-                                .right(px(2.))
-                                .size(px(7.)),
+            let item = row()
+                .id(("tab", id))
+                .side_tip(format!("peek-{id}"), self, cx, || {
+                    let mut tip = tooltip_panel()
+                        .w(px(298.))
+                        .gap(px(5.))
+                        .child(label(page.title(), FG, 13.).truncate());
+                    if let Some(thread) = page.target.chat_id().or_else(|| page.target.changes_id())
+                    {
+                        tip = tip.child(self.chat.peek(thread))
+                    } else if let Some(v) = page.value.as_ref().filter(|v| pr(v)) {
+                        let checks = text(
+                            &v["commits"]["nodes"][0]["commit"]["statusCheckRollup"],
+                            "state",
+                        );
+                        for (name, value) in [
+                            ("Checks", checks),
+                            ("Review", text(v, "reviewDecision")),
+                            ("Merge", text(v, "mergeStateStatus")),
+                        ] {
+                            tip = tip.child(label(
+                                format!("{name} · {}", if value.is_empty() { "—" } else { value }),
+                                MUTED,
+                                12.,
+                            ))
+                        }
+                    } else if let Some(id) = page.target.note_id()
+                        && let Some((_, _, s)) = self.notes.searchable().find(|(n, _, _)| *n == id)
+                    {
+                        tip = tip.child(
+                            label(s.chars().take(120).collect::<String>(), MUTED, 12.)
+                                .whitespace_normal(),
                         )
-                    })
-                    .when(width >= 18., |el| {
-                        if working && !show_title {
-                            el.child(motion::spin(icon("refresh", self.accent.light)))
-                        } else {
-                            el.child(icon(glyph, tint).size(px(14.)))
-                        }
-                    })
-                    .when(width < 18., |el| {
-                        el.bg(rgb(if working {
-                            self.accent.light
-                        } else if done {
-                            0x54a7ff
-                        } else if active {
-                            self.accent.light
-                        } else {
-                            CONTROL_LINE
+                    }
+                    tip
+                })
+                .when_some(page.target.chat_id(), |el, thread| {
+                    el.drag_over(|s, _: &chat::flow::Source, _, _| s.bg(rgb(ACTIVE)).top(px(2.)))
+                        .on_drop(cx.listener(move |b, source: &chat::flow::Source, _, cx| {
+                            b.drop_source(Some(thread), source, cx)
                         }))
-                    })
-                    .when(show_title, |el| {
-                        if working {
-                            let available = (width - if show_close { 58. } else { 30. }).max(14.);
-                            let mut short = title
-                                .chars()
-                                .take((available / 7.) as usize)
-                                .collect::<String>();
-                            if short.len() < title.len() {
-                                short.pop();
-                                short.push('…');
-                            }
-                            el.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(motion::activity(&short)),
-                            )
-                        } else {
-                            el.child(
-                                label(title, if active { FG } else { MUTED }, 13.)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate(),
-                            )
+                })
+                .on_drag(
+                    TabDrag {
+                        id,
+                        title: title.clone(),
+                        owner: cx.weak_entity(),
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+                .h(px(if paired { 26. } else { 30. }))
+                .w(px(width))
+                .min_w_0()
+                .overflow_hidden()
+                .px(px(if width < 50. {
+                    0.
+                } else if compact {
+                    3.
+                } else {
+                    6.
+                }))
+                .gap(px(if compact { 3. } else { 6. }))
+                .justify_center()
+                .rounded(px(7.))
+                .bg(rgb(if active { ACTIVE } else { BG }))
+                .when(!paired && width >= 6., |el| {
+                    el.border_1()
+                        .border_color(rgb(if active { CONTROL_LINE } else { LINE }))
+                })
+                .cursor_pointer()
+                .hover(|s| s.border_color(rgb(CONTROL_LINE)))
+                .relative()
+                .when(!paired, |el| el.left(px(shift)))
+                .when(paired, |el| {
+                    el.rounded(px(5.))
+                        .bg(rgb(if active { self.accent.dark } else { BG }))
+                        .hover(|s| s.bg(rgb(HOVER)))
+                })
+                .when(!paired && highlighted, |el| {
+                    el.border_color(rgb(self.accent.light))
+                        .bg(rgb(self.accent.dark))
+                        .hover(|s| s.border_color(rgb(self.accent.light)))
+                })
+                .when(
+                    highlighted && tabs.drag.as_ref().is_some_and(Preview::grouping),
+                    |el| el.border_2(),
+                )
+                .when_some(
+                    page.target.chat_id().and_then(|id| {
+                        self.chat
+                            .tab_progress(id, width, self.accent, cx.reduce_motion())
+                    }),
+                    |el, bar| el.child(bar),
+                )
+                .when(!working && active && width >= 32. && !highlighted, |el| {
+                    el.child(motion::tab_light(
+                        id,
+                        (width * 0.46).min(68.),
+                        self.accent.light,
+                    ))
+                })
+                .when(done && width >= 18., |el| {
+                    el.child(
+                        dot(0x54a7ff)
+                            .absolute()
+                            .top(px(2.))
+                            .right(px(2.))
+                            .size(px(7.)),
+                    )
+                })
+                .when(width >= 18., |el| {
+                    if working && !show_title {
+                        el.child(Refresh::loading(16.))
+                    } else {
+                        el.child(icon(glyph, tint).size(px(14.)))
+                    }
+                })
+                .when(width < 18., |el| {
+                    el.bg(rgb(if working {
+                        self.accent.light
+                    } else if done {
+                        0x54a7ff
+                    } else if active {
+                        self.accent.light
+                    } else {
+                        CONTROL_LINE
+                    }))
+                })
+                .when(show_title, |el| {
+                    if working {
+                        let available = (width - if show_close { 58. } else { 30. }).max(14.);
+                        let mut short = title
+                            .chars()
+                            .take((available / 7.) as usize)
+                            .collect::<String>();
+                        if short.len() < title.len() {
+                            short.pop();
+                            short.push('…');
                         }
-                    })
-                    .when(show_close, |el| {
-                        el.child(dismiss().size(px(20.)).id(("close-tab", id)).on_click(
-                            cx.listener(move |b, _, _, cx| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(motion::activity(&short)),
+                        )
+                    } else {
+                        el.child(
+                            label(title, if active { FG } else { MUTED }, 13.)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                    }
+                })
+                .when(show_close, |el| {
+                    el.child(
+                        dismiss()
+                            .size(px(20.))
+                            .id(("close-tab", id))
+                            .on_click(cx.listener(move |b, _, _, cx| {
                                 cx.stop_propagation();
                                 b.tabs.close(id);
                                 cx.notify()
-                            }),
-                        ))
-                    })
-                    .on_mouse_down(
-                        gpui::MouseButton::Middle,
-                        cx.listener(move |b, _, _, cx| {
-                            cx.stop_propagation();
-                            b.tabs.close(id);
-                            cx.notify()
-                        }),
+                            })),
                     )
-                    .on_click(cx.listener(move |b, event: &gpui::ClickEvent, _, cx| {
-                        if let Some(from) = source
-                            .filter(|_| event.modifiers().control || event.modifiers().platform)
-                        {
-                            b.tabs.join(from, id);
-                        } else {
-                            b.tabs.visit(Some(id));
-                        }
+                })
+                .on_mouse_down(
+                    gpui::MouseButton::Middle,
+                    cx.listener(move |b, _, _, cx| {
+                        cx.stop_propagation();
+                        b.tabs.close(id);
                         cx.notify()
-                    }));
+                    }),
+                )
+                .on_click(cx.listener(move |b, event: &gpui::ClickEvent, _, cx| {
+                    if let Some(from) =
+                        source.filter(|_| event.modifiers().control || event.modifiers().platform)
+                    {
+                        b.tabs.join(from, id);
+                    } else {
+                        b.tabs.visit(Some(id));
+                    }
+                    cx.notify()
+                }));
             match pair {
                 None => list = list.child(item),
                 Some([first, _]) if first == id => {

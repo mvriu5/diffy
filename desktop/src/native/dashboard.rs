@@ -330,6 +330,10 @@ impl Board {
                 row()
                     .min_w_0()
                     .id(gpui::SharedString::from(format!("title-{row_id}")))
+                    .on_drag(
+                        chat::flow::Source::Link(text(item, "url").to_owned()),
+                        chat::flow::drag,
+                    )
                     .child(HomeLink {
                         text: text(item, "title").to_owned(),
                         owner: None,
@@ -410,28 +414,43 @@ impl Board {
             .flex_none()
             .when(!sub, |el| el.border_t_1().border_color(rgb(LINE)))
             .child(
-                line.id(gpui::SharedString::from(row_id.clone()))
-                    .cursor_pointer()
-                    .on_hover(cx.listener(move |b, inside: &bool, _, cx| {
-                        b.hover_task = None;
-                        if *inside && !open && b.panel.is_empty() {
-                            b.prefetch_detail(hovered.clone(), cx);
+                line.when_some(
+                    self.pulse
+                        .highlights
+                        .get(&id)
+                        .filter(|at| at.elapsed().as_millis() < 1600 && !cx.reduce_motion()),
+                    |line, at| {
+                        let alpha = (1. - at.elapsed().as_secs_f32() / 1.6).max(0.);
+                        line.relative().child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(tinted(self.accent.light, (46. * alpha) as u8)),
+                        )
+                    },
+                )
+                .id(gpui::SharedString::from(row_id.clone()))
+                .cursor_pointer()
+                .on_hover(cx.listener(move |b, inside: &bool, _, cx| {
+                    b.hover_task = None;
+                    if *inside && !open && b.panel.is_empty() {
+                        b.prefetch_detail(hovered.clone(), cx);
+                    }
+                }))
+                .on_click(cx.listener(move |b, _, _, cx| {
+                    b.cursor = Some(row_id.clone());
+                    if open {
+                        b.open_row = None;
+                        b.fold(&row_id, cx);
+                    } else {
+                        if let Some(previous) = b.open_row.take() {
+                            b.fold(&previous, cx)
                         }
-                    }))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        b.cursor = Some(row_id.clone());
-                        if open {
-                            b.open_row = None;
-                            b.fold(&row_id, cx);
-                        } else {
-                            if let Some(previous) = b.open_row.take() {
-                                b.fold(&previous, cx)
-                            }
-                            b.open_row = Some(row_id.clone());
-                            b.load_detail(&data, cx);
-                        }
-                        cx.notify()
-                    })),
+                        b.open_row = Some(row_id.clone());
+                        b.load_detail(&data, cx);
+                    }
+                    cx.notify()
+                })),
             );
         result.children(self.foldable(&fold_key, open, || {
             div()
@@ -591,13 +610,9 @@ impl Board {
                 page_filter(name, active, self.accent)
                     .id(("filter", idx))
                     .child(motion::count(
-                        count_badge(
-                            count,
-                            if active { self.accent.light } else { FG },
-                            if active { BG } else { ACTIVE },
-                        ),
-                        idx,
                         count,
+                        if active { self.accent.light } else { FG },
+                        if active { BG } else { ACTIVE },
                     ))
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.filter = if active { 0 } else { idx + 1 };
@@ -609,10 +624,8 @@ impl Board {
         let reloading = self.busy && self.api.is_some() && self.polling.show_loading();
         let refresh = ghost()
             .id("refresh")
-            .when(reloading, |el| {
-                el.child(motion::spin(icon("refresh", MUTED)))
-            })
-            .when(!reloading, |el| el.child(icon("refresh", MUTED)))
+            .tactile("refresh", self, cx)
+            .child(Refresh::new(reloading))
             .w(px(BUTTON_HEIGHT))
             .px_0()
             .justify_center()
@@ -625,6 +638,7 @@ impl Board {
             .child(
                 submit("+ New issue", self.accent, false)
                     .id("plus")
+                    .tactile("plus", self, cx)
                     .when(self.api.is_some(), |el| {
                         el.on_click(cx.listener(|b, _, _, cx| b.action("plus", cx)))
                     }),
@@ -646,6 +660,7 @@ impl Board {
         {
             return body.child(motion::loading(dashboard_placeholder()));
         }
+        body = body.children(self.digest(cx));
         let statuses = self.status_sources();
         let grouped = filtered_groups(data, self.filter, self.preferences.group_bots());
         let mut index = 0;

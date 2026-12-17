@@ -147,6 +147,7 @@ impl Board {
             list = list.child(
                 row()
                     .id(gpui::SharedString::from(oid.to_owned()))
+                    .on_drag(chat::flow::Source::Link(url.clone()), chat::flow::drag)
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .gap(px(10.))

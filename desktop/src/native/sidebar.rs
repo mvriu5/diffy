@@ -12,7 +12,7 @@ struct Flight {
 
 impl Flight {
     fn position(self, now: Instant) -> (f32, f32) {
-        let t = (now.duration_since(self.start).as_secs_f32() / 0.28).min(1.);
+        let t = (now.duration_since(self.start).as_secs_f32() / 0.20).min(1.);
         let p = 1. - (1. - t).powi(4) * (1. + 4. * t);
         (self.from + (self.to - self.from) * p, t)
     }
@@ -124,7 +124,7 @@ impl Board {
             (docker::PAGE, "docker", "Docker"),
             (3, "notifications", "Notifications"),
             (7, "settings", "Settings"),
-            (8, "profile", "Profile"),
+            (profile::PAGE, "profile", "Profile"),
         ] {
             if name == "notifications" {
                 rail = rail.child(div().flex_1());
@@ -139,8 +139,22 @@ impl Board {
             } else {
                 self.tabs.current().is_none() && self.tab == index
             };
+            let lift = if !cx.reduce_motion()
+                && let Some((_, at)) = self.pulse.lift.filter(|(id, _)| *id == index)
+            {
+                1. - (1. - at.elapsed().as_secs_f32() / 0.14).max(0.).powi(3)
+            } else {
+                0.
+            };
             let control = row()
                 .id(("sidebar", index))
+                .active(|s| s.top(px(1.)).opacity(0.8))
+                .when(index == 4, |el| {
+                    el.drag_over(|s, _: &chat::flow::Source, _, _| s.bg(rgb(ACTIVE)).size(px(36.)))
+                        .on_drop(cx.listener(|b, source: &chat::flow::Source, _, cx| {
+                            b.drop_source(Some(0), source, cx)
+                        }))
+                })
                 .group(name)
                 .relative()
                 .size(px(32.))
@@ -148,18 +162,24 @@ impl Board {
                 .justify_center()
                 .when(ready, |el| el.cursor_pointer())
                 .rounded(px(BUTTON_RADIUS))
-                .when(active, |el| el.bg(rgb(self.accent.dark)))
+                .when(active && index != profile::PAGE, |el| {
+                    el.bg(rgb(self.accent.dark))
+                })
                 .when(active && name != "notifications", |el| {
                     el.child(self.navigation.marker(index, self.accent))
                 })
-                .when(ready && !active, |el| el.hover(|s| s.bg(rgb(ACTIVE))))
+                .when(ready && !active && index != profile::PAGE, |el| {
+                    el.hover(|s| s.bg(rgb(ACTIVE)))
+                })
                 .when(name == "profile", |el| {
                     el.child(self.avatar(&self.data.viewer).size(px(21.)))
                 })
                 .when(name != "profile", |el| {
                     let image = sidebar_icon(name, if active { self.accent.light } else { MUTED })
                         .when(ready && !active, |icon| {
-                            icon.group_hover(name, |s| s.text_color(rgb(FG)))
+                            icon.relative().group_hover(name, move |s| {
+                                s.top(px(-1.5 * lift)).text_color(rgb(FG))
+                            })
                         });
                     if name == "notifications"
                         && self
@@ -185,7 +205,7 @@ impl Board {
                     )
                 })
                 .when(name == "notifications" && count > 0, |el| {
-                    el.child(
+                    el.child(motion::badge(
                         label(
                             if count >= 50 {
                                 "50+".into()
@@ -207,7 +227,8 @@ impl Board {
                         .border_2()
                         .border_color(rgb(BG))
                         .bg(rgb(0x4493f8)),
-                    )
+                        count,
+                    ))
                 });
             if !ready {
                 rail = rail.child(control);
@@ -217,6 +238,9 @@ impl Board {
                 rail = rail.child(
                     control
                         .on_hover(cx.listener(|b, inside: &bool, _, cx| {
+                            if *inside {
+                                b.pulse.lift = Some((3, Instant::now()))
+                            }
                             b.hover_notifications(true, *inside, cx)
                         }))
                         .on_click(cx.listener(|b, _, _, cx| b.hover_notifications(true, true, cx))),

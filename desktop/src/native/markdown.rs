@@ -334,6 +334,16 @@ pub(super) fn selectable(
     item: Option<&V>,
     cx: &mut Context<Board>,
 ) -> Div {
+    stream_text(board, key, source, item, None, cx)
+}
+pub(super) fn stream_text(
+    board: &Board,
+    key: &str,
+    source: &str,
+    item: Option<&V>,
+    fade: Option<(std::time::Instant, usize)>,
+    cx: &mut Context<Board>,
+) -> Div {
     let selection = board.text_sel.as_ref().filter(|s| s.key == key);
     let mut out = col();
     let blocks = parse(source);
@@ -351,6 +361,7 @@ pub(super) fn selectable(
         }
     }
     let gallery = Arc::new(gallery);
+    let total = blocks.len();
     for (i, mut block) in blocks.into_iter().enumerate() {
         if let Some(&index) = images.get(&i) {
             out = out.child(board.inline_image(
@@ -365,6 +376,39 @@ pub(super) fn selectable(
         if block.image.is_some() && block.text.is_empty() {
             out = out.child(label("Image unavailable", DIM, 12.));
             continue;
+        }
+        if i + 1 == total
+            && let Some((at, n)) = fade
+            && at.elapsed().as_millis() < 190
+        {
+            let progress = (at.elapsed().as_secs_f32() / 0.19).min(1.);
+            let mut rest = block.text.as_str();
+            for j in 0..n {
+                rest = rest.trim_end();
+                if rest.is_empty() {
+                    break;
+                }
+                let end = rest.len();
+                let word = rest.rsplit(char::is_whitespace).next().unwrap_or("");
+                let start = end - word.len();
+                rest = &rest[..start];
+                if block
+                    .ranges
+                    .iter()
+                    .any(|(r, _)| r.start < end && r.end > start)
+                {
+                    continue;
+                }
+                let light = (progress + j as f32 / (n * 2) as f32).min(1.);
+                block.ranges.push((
+                    start..end,
+                    HighlightStyle {
+                        color: Some(tinted(FG, (90. + 165. * light) as u8).into()),
+                        ..Default::default()
+                    },
+                ))
+            }
+            block.ranges.sort_by_key(|(r, _)| r.start)
         }
         let selected = selection.and_then(|s| s.within(i, block.text.len()));
         let plain = block.text.clone();

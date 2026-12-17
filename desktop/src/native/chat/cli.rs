@@ -649,6 +649,22 @@ fn tool_reply(result: Result<String, &'static str>) -> Value {
         "text":result.unwrap_or_else(String::from)}]})
 }
 
+// A legacy thread sandbox override would replace the named network profile.
+const NPM_PROFILE: &[&str] = &[
+    "-c",
+    "features.network_proxy=true",
+    "-c",
+    r#"default_permissions="gitboard""#,
+    "-c",
+    r#"permissions.gitboard.filesystem={":root"="read",":workspace_roots"={ "."="write",".git"="read",".codex"="read",".agents"="read" },":tmpdir"="write",":slash_tmp"="write"}"#,
+    "-c",
+    r#"permissions.gitboard.network={enabled=true,domains={"registry.npmjs.org"="allow"}}"#,
+];
+
+fn npm_profile(req: &Invocation) -> bool {
+    req.write && !req.full && req.cwd.is_some()
+}
+
 fn codex_start(req: &Invocation) -> Value {
     let sandbox = if req.full {
         "danger-full-access"
@@ -662,6 +678,9 @@ fn codex_start(req: &Invocation) -> Value {
         "modelProvider":"openai","model":(!req.model.is_empty()).then_some(&req.model),
         "cwd":req.cwd,"experimentalRawEvents":false,"persistExtendedHistory":false
     }});
+    if npm_profile(req) {
+        start["params"].as_object_mut().unwrap().remove("sandbox");
+    }
     if req.git_tools.is_some() {
         start["params"]["dynamicTools"] = json!([{
             "name":"gitboard_fetch","description":FETCH_GUIDE,
@@ -939,6 +958,9 @@ pub fn chat(
             if req.write {
                 cmd.args(["-c", "features.shell_tool=true"]);
             }
+            if npm_profile(&req) {
+                cmd.args(NPM_PROFILE);
+            }
             if req.cwd.is_none() {
                 cmd.args([
                     "-c",
@@ -1164,6 +1186,14 @@ pub fn chat(
                     writeln!(stream, "{}", codex_start(&req)).map_err(|_| FAILED)?;
                     phase = 2;
                 } else if phase == 2 && v["id"] == 2 {
+                    if npm_profile(&req)
+                        && (v["result"]["sandbox"]["type"] != "workspaceWrite"
+                            || v["result"]["activePermissionProfile"]["id"] != "gitboard")
+                    {
+                        return Err(
+                            "Codex could not activate the npm workspace profile. Update Codex or check your permission settings.",
+                        );
+                    }
                     let thread = v["result"]["thread"]["id"].as_str().ok_or(FAILED)?;
                     progress.root_id = thread.to_owned();
                     progress.info.model = v["result"]["model"].as_str().unwrap_or_default().into();
@@ -1322,7 +1352,16 @@ fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
     });
     let start = codex_start(&req);
     assert_eq!(start["params"]["dynamicTools"][0]["name"], "gitboard_fetch");
-    assert_eq!(start["params"]["sandbox"], "workspace-write");
+    assert!(start["params"].get("sandbox").is_none());
+    assert!(npm_profile(&req));
+    req.full = true;
+    assert!(!npm_profile(&req));
+    assert_eq!(codex_start(&req)["params"]["sandbox"], "danger-full-access");
+    req.full = false;
+    req.write = false;
+    assert!(!npm_profile(&req));
+    assert_eq!(codex_start(&req)["params"]["sandbox"], "read-only");
+    req.write = true;
     assert_eq!(start["params"]["approvalPolicy"], "never");
     assert_eq!(
         start["params"]["dynamicTools"][1]["name"],

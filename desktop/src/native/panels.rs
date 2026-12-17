@@ -105,12 +105,7 @@ impl Board {
                 ("LISTE", vec![("N", "New issue"), ("R", "Refresh")]),
                 (
                     "REVIEW",
-                    vec![
-                        ("↑ ↓", "Choose a search result"),
-                        ("Enter", "Open review"),
-                        ("← →", "Switch file"),
-                        ("Esc", "Cancel input"),
-                    ],
+                    vec![("← →", "Switch file"), ("Esc", "Cancel input")],
                 ),
                 (
                     "ALLGEMEIN",

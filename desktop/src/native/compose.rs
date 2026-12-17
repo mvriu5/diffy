@@ -371,11 +371,25 @@ impl Board {
             vec![]
         };
         let path = format!("/repos/{}/{endpoint}", f.repo);
+        // The recent-push banner can publish an issue build without going through Tree::create_pr.
+        let comparison = (is_pr && self.chat.pushed_issue(&f.repo, &f.head).is_some()).then(|| {
+            format!(
+                "/repos/{}/compare/{}...{}?per_page=1",
+                f.repo, f.base, f.head
+            )
+        });
         self.form.busy = true;
         self.panel_error = None;
         let body = text(&payload, "body").to_owned();
         let create_api = api.clone();
-        let task = cx.background_spawn(async move { create_api.json(&path, Some(payload)) });
+        let task = cx.background_spawn(async move {
+            if let Some(compare) = comparison
+                && create_api.json(&compare, None)?["behind_by"].as_u64() != Some(0)
+            {
+                return Err("Update the issue branch with the latest target branch, rerun checks and push before opening the pull request.");
+            }
+            create_api.json(&path, Some(payload))
+        });
         cx.spawn(async move |this, cx| {
             let created = match task.await {
                 Ok(created) => created,

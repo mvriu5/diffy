@@ -20,7 +20,6 @@ impl Board {
             (5, "notes", "Notes"),
             (2, "actions", "Actions"),
             (docker::PAGE, "docker", "Docker"),
-            (1, "review", "Review"),
             (3, "notifications", "Notifications"),
             (7, "settings", "Settings"),
             (8, "profile", "Profile"),

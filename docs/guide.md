@@ -161,7 +161,7 @@ the preferred enabled merge method automatically. Merging or closing a PR
 immediately removes it from the dashboard and restores it if the request fails. GitHub enforces branch rules when you confirm.
 Diff views render the visible lines as you scroll.
 
-- With an empty search, see up to five recent review requests, with ready PRs ahead of drafts. Use the arrow keys and Enter to start a review.
+- Choose **Review next PR** in the command palette to open the most recently updated review request, prioritizing ready PRs over drafts.
 - Find pull requests assigned to you for review, inspect files and comment on selected lines
 - Review progress is stored per account and pull request. Changed files become unchecked when reopened.
 
@@ -377,9 +377,13 @@ Gitboard checks the issue type, labels and title for bug reports. If a
 local or tracked origin branch already uses the name, Gitboard appends
 `-2`, `-3` and so on. For older unpublished issue branches, choose
 **Use issue branch name** in **Review Changes**. Other chats keep the
-`codex/gitboard-…` naming scheme. Worktrees start at the selected local
-branch or the locally tracked default branch of `origin` if left blank.
-Fetch changes yourself if needed. Other messages reuse the same worktree.
+`codex/gitboard-…` naming scheme. **Build** on an issue fetches the selected
+branch from `origin`, using GitHub’s current default branch if left blank.
+Gitboard fetches again before pushing and opening the PR. If the issue
+branch is missing commits, ask the agent to merge the updated target branch
+and rerun checks before trying again. Your local base branch stays unchanged.
+Other new chat worktrees use the selected local branch or the locally
+tracked default branch. Follow-up messages reuse the same worktree.
 
 Use the panel icon at the top right of a conversation to open its sidebar.
 Drag the left edge of the sidebar to resize it. **Changes** shows a scrollable live diff.
@@ -473,7 +477,11 @@ edits are local to the current session.
 the current or most recent run. **Details** shows model, permissions, workspace,
 and token counts when available. Run metadata stays in memory.
 
-Codex uses workspace-write for edits and tests. Claude Agent mode allows
+Codex Agent mode uses a workspace-write permission profile with network
+access to `registry.npmjs.org` for dependencies. This requires a Codex CLI
+with named permission profiles and network proxy support. Private registries
+and downloads from other hosts are outside this allowlist.
+Claude Agent mode allows
 specific Bash commands for type checks, lint, tests and Git inspection.
 When Claude asks for Bash permission, Gitboard shows the command and working
 directory above the composer. Choose **Allow once**, **Deny** or

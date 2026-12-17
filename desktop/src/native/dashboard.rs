@@ -461,33 +461,36 @@ impl Board {
         }
         group
     }
-    pub(super) fn home(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn home(&mut self, cx: &mut Context<Self>) -> Div {
         let data = &self.dashboard.sorted(self);
         let prs = data.assigned.iter().filter(|i| pr(i)).count();
+        let counts = [data.assigned.len() - prs, prs, data.reviews.len()];
+        if self.filter != 0 && counts[self.filter - 1] == 0 {
+            self.filter = 0;
+        }
         let mut filters = row().h(px(BUTTON_HEIGHT)).gap(px(ICON_GAP));
-        for (idx, count) in [
-            format!("{} Issues", data.assigned.len() - prs),
-            format!("{prs} Pull Requests"),
-            format!("{} Reviews", data.reviews.len()),
-        ]
-        .into_iter()
-        .enumerate()
+        for (position, (idx, count)) in counts
+            .into_iter()
+            .enumerate()
+            .filter(|(_, count)| *count > 0)
+            .enumerate()
         {
-            if idx > 0 {
+            if position > 0 {
                 filters = filters.child(label("·", DIM, 13.))
             }
+            let name = ["Issues", "Pull Requests", "Reviews"][idx];
             filters = filters.child(
                 div()
                     .child(motion::count(
                         label(
-                            count,
+                            format!("{count} {name}"),
                             if self.filter == idx + 1 { FG } else { MUTED },
                             CONTROL,
                         )
                         .font_weight(FontWeight::MEDIUM)
                         .hover(|s| s.text_color(rgb(FG))),
                         idx,
-                        [data.assigned.len() - prs, prs, data.reviews.len()][idx],
+                        count,
                     ))
                     .id(("filter", idx))
                     .cursor_pointer()

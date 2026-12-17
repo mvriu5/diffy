@@ -4,7 +4,7 @@ impl Board {
         for (field, placeholder, multiline) in FIELDS {
             let entity = cx.new(|cx| {
                 let mut t = textfield::TextField::new(placeholder, multiline, cx);
-                t.plain = matches!(field, Field::Query | Field::Prompt);
+                t.plain = matches!(field, Field::Prompt);
                 t.max_height = matches!(
                     field,
                     Field::Body | Field::Prompt | Field::CommitMessage | Field::AgentSummary
@@ -48,7 +48,6 @@ impl Board {
             Field::AgentSummary => &mut self.chat_mut().review_summary,
             Field::Summary => &mut self.tabs.review_mut().summary,
             Field::Note => &mut self.tabs.review_mut().note,
-            Field::Query => &mut self.query,
             Field::Blocker => match self.edits.open.as_mut() {
                 Some(e) => &mut e.query,
                 None => &mut self.scratch,
@@ -67,10 +66,6 @@ impl Board {
                 self.chat_mut().search.clear();
                 self.chat_mut().menu = "context";
                 self.autofocus = Some(Field::ChatSearch);
-            }
-            Field::Query => {
-                self.search_active = true;
-                self.result_index = 0
             }
             Field::Blocker => {
                 if let Some(e) = self.edits.open.as_mut() {

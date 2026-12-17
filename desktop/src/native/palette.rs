@@ -132,8 +132,10 @@ impl Board {
             ("Actions", Action::Section(2)),
             ("Notes", Action::Section(5)),
             ("Docker", Action::Section(docker::PAGE)),
-            ("Review requests", Action::Section(1)),
         ] {
+            if matches!(action, Action::Review) && self.data.reviews.is_empty() {
+                continue;
+            }
             entries.push(Entry::new("Command", name, action))
         }
         let mut urls = HashSet::new();
@@ -226,10 +228,8 @@ impl Board {
                 self.index_palette()
             }
             Action::Review => {
-                if let Some(item) = self.review_matches("").next().cloned() {
+                if let Some(item) = self.next_review().cloned() {
                     self.open_review(item, cx)
-                } else {
-                    self.visit_section(1, cx)
                 }
             }
         }

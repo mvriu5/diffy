@@ -211,6 +211,42 @@ fn fetch_command(dir: &Path, branch: &str) -> Result<Command> {
     ]);
     Ok(cmd)
 }
+fn fetch_tip(dir: &Path, branch: &str, cancel: &AtomicBool) -> Result<String> {
+    let mut child = fetch_command(dir, branch)?
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Could not start Git fetch.")?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => {
+                return Err("Fetch failed. Check the branch, connection and Git credentials.");
+            }
+            Ok(None) if !cancel.load(Ordering::Relaxed) && start.elapsed().as_secs() < 120 => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Fetch interrupted or timed out.");
+            }
+        }
+    }
+    let reference = format!("refs/remotes/origin/{branch}");
+    git(
+        dir,
+        &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
+    )
+}
+
+fn require_base(dir: &Path, base: &str, head: &str) -> Result<()> {
+    git(dir, &["merge-base", "--is-ancestor", base, head])
+        .map(|_| ())
+        .map_err(|_| "The target branch changed. Ask the agent to merge the updated origin branch into this worktree and rerun checks before publishing.")
+}
+
 fn path_str(p: &Path) -> Result<&str> {
     p.to_str().ok_or("Unsupported folder name.")
 }
@@ -282,6 +318,15 @@ impl Project {
                 ],
             )?;
             (m.branch.clone(), m.head.clone())
+        } else if issue.is_some() {
+            let base = if requested.is_empty() {
+                let repo = api.json(&format!("/repos/{}", self.name), None)?;
+                text(&repo, "default_branch").to_owned()
+            } else {
+                requested.to_owned()
+            };
+            let start = fetch_tip(&self.path, &base, &AtomicBool::new(false))?;
+            (base, start)
         } else {
             self.local_start(requested, || {
                 let repo = api.json(&format!("/repos/{}", self.name), None)?;
@@ -720,30 +765,8 @@ impl Tree {
     pub(super) fn fetch(&self, branch: &str, cancel: &AtomicBool) -> Result<String> {
         self.check()?;
         let dir = &self.project.path;
-        let mut child = fetch_command(dir, branch)?
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "Could not start Git fetch.")?;
-        let start = std::time::Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => break,
-                Ok(Some(_)) => {
-                    return Err("Fetch failed. Check the branch, connection and Git credentials.");
-                }
-                Ok(None) if !cancel.load(Ordering::Relaxed) && start.elapsed().as_secs() < 120 => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("Fetch interrupted or timed out.");
-                }
-            }
-        }
+        let sha = fetch_tip(dir, branch, cancel)?;
         let reference = format!("refs/remotes/origin/{branch}");
-        let sha = git(dir, &["rev-parse", "--verify", &reference])?;
         Ok(format!(
             "Fetched {reference} at {sha}. Local branches and worktree unchanged."
         ))
@@ -886,6 +909,14 @@ impl Tree {
         git(&self.path, &["commit", "-m", msg])?;
         self.head()
     }
+    fn check_issue_base(&self, head: &str) -> Result<()> {
+        if self.issue.is_some() && self.merge.is_none() {
+            let tip = fetch_tip(&self.project.path, &self.base, &AtomicBool::new(false))?;
+            require_base(&self.path, &tip, head)?;
+        }
+        Ok(())
+    }
+
     pub fn push(&self, api: &api::Backend, expected: &str) -> Result<String> {
         self.check()?;
         if self.merging() {
@@ -908,6 +939,7 @@ impl Tree {
         if head == self.start {
             return Err("No new commits to push.");
         }
+        self.check_issue_base(&head)?;
         let mut destination = url;
         let mut branch = &self.branch;
         if let Some(m) = &self.merge {
@@ -967,6 +999,7 @@ impl Tree {
         if branch["object"]["sha"] != sha {
             return Err("Remote branch has changed.");
         }
+        self.check_issue_base(sha)?;
         let mut payload = json!({"title":title,"head":self.branch,"base":self.base,"draft":draft});
         if let Some(number) = issue {
             payload["body"] = json!(compose::pull_body("", number));
@@ -1120,6 +1153,8 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(git(&tree, &["rev-parse", "origin/main"]).unwrap(), after);
+        assert!(require_base(&tree, &after, &before).is_err());
+        assert!(require_base(&tree, &after, &after).is_ok());
         assert_eq!(run(&["rev-parse", "main"]), before);
         assert_eq!(git(&tree, &["rev-parse", "HEAD"]).unwrap(), before);
         assert!(git(&local, &["rev-parse", "--verify", "refs/heads/unwanted"]).is_err());
@@ -1304,6 +1339,8 @@ mod tests {
         ]);
         run(&["commit", "--allow-empty", "-m", "more work"]);
         let head = run(&["rev-parse", "HEAD"]);
+        assert!(require_base(root, &feature, &head).is_ok());
+        assert!(require_base(root, &head, &feature).is_err());
         assert_eq!(
             project.local_start("", || unreachable!()).unwrap(),
             ("main".into(), feature.clone())

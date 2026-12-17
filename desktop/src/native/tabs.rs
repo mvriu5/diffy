@@ -1,4 +1,5 @@
 use super::*;
+mod commits;
 mod files;
 mod split;
 use split::*;
@@ -228,6 +229,7 @@ pub(super) struct Tabs {
 }
 
 pub(super) struct Page {
+    commits: Option<Box<commits::History>>,
     files: Option<Box<files::Browser>>,
     expanded: [bool; 2],
     #[cfg(windows)]
@@ -317,7 +319,7 @@ impl Tabs {
                 tabs.back.push(None);
             }
             tabs.activate(active);
-            if matches!(session.sidebar, 0..=2 | 4 | 5 | docker::PAGE) {
+            if matches!(session.sidebar, 0 | 2 | 4 | 5 | docker::PAGE) {
                 tabs.sidebar = session.sidebar;
             }
         }
@@ -503,6 +505,7 @@ impl Tabs {
             && let Some(page) = id.and_then(|id| self.by_id(id))
         {
             page.expanded = [false; 2];
+            page.commits = None;
         }
         self.dirty = true;
         self.active = id;
@@ -562,6 +565,7 @@ impl Tabs {
         self.next += 1;
         self.pages.push(Page {
             files: None,
+            commits: None,
             expanded: [false; 2],
             #[cfg(windows)]
             preview_servers: Default::default(),
@@ -955,6 +959,11 @@ impl Board {
                         let previous = page.value.replace(item.clone());
                         if page.target.number.is_none() {
                             files::sync_root(page, &item);
+                            if previous.as_ref().map(|v| commits::head(v))
+                                != Some(commits::head(&item))
+                            {
+                                page.commits = None;
+                            }
                         }
                         if page.review.is_some() {
                             b.load_review(id, item.clone(), api.clone(), cx);
@@ -1639,6 +1648,7 @@ impl Board {
                 el.child(label(s.to_owned(), MUTED, 14.).whitespace_normal())
             })
             .child(meta)
+            .child(self.repository_commits(page, v, cx))
             .child(self.repository_files(page, v, cx));
         for (pull, key, title) in [
             (true, "pullRequests", "Open pull requests"),
@@ -1735,7 +1745,7 @@ mod tests {
         let raw = std::fs::read_to_string(&file).unwrap();
         assert!(!raw.contains("Private"));
         let mut restored = Tabs::load(file.clone());
-        assert_eq!(restored.sidebar, 1);
+        assert_eq!(restored.sidebar, 0);
         assert!(restored.current().unwrap().review.is_some());
         assert!(restored.review().note.is_empty());
         assert_eq!(
@@ -1754,18 +1764,13 @@ mod tests {
         assert!(Tabs::load(file).pages.is_empty());
     }
     #[test]
-    fn suggestions_prefer_ready_recent_reviews_and_search_all() {
-        let mut board = Board {
+    fn next_review_prefers_recent_ready_pr() {
+        let board = Board {
         data:Arc::new(Overview{
             reviews:(1..=7).map(|n|Arc::new(json!({"number":n,"title":format!("Work {n}"),"updatedAt":format!("2026-12-0{n}"),"isDraft":n==7}))).collect(),
             ..Default::default()
         }), ..Default::default() };
-        assert_eq!(
-            board.matches().map(number).collect::<Vec<_>>(),
-            [6, 5, 4, 3, 2]
-        );
-        board.query = "work 7".into();
-        assert_eq!(board.matches().map(number).collect::<Vec<_>>(), [7]);
+        assert_eq!(board.next_review().map(number), Some(6));
     }
     #[test]
     fn chat_tabs_restore_without_github_fetch() {

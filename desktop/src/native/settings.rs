@@ -237,10 +237,70 @@ impl UsageTooltip {
                     .font_weight(FontWeight::SEMIBOLD),
                 ),
             )
-            .child(usage_bars(self.windows, self.loading, self.accent, false))
+            .child(usage_grids(self.windows, self.loading, self.accent, false))
     }
 }
-fn usage_bars(windows: ai::usage::Usage, loading: bool, accent: u32, horizontal: bool) -> Div {
+// A diagonal wave catches each occupied cell once, then settles at full size.
+fn cell_wave(index: usize, t: f32) -> (f32, f32) {
+    let diagonal = (index % 10 + index / 10) as f32;
+    let phase = ((t - diagonal * 0.035) / 0.36).clamp(0., 1.);
+    let light = (phase / 0.35).min((1. - phase) / 0.65);
+    (1. - (1. - phase).powi(3), light)
+}
+
+fn usage_grid(name: &'static str, used: f64, accent: u32, delay: u64) -> impl IntoElement {
+    let count = used.clamp(0., 100.) as usize;
+    let color = limit_color(used, accent);
+    let duration = 560 + delay;
+    div().size(px(58.)).flex_none().with_animation(
+        (name, count),
+        Animation::new(Duration::from_millis(duration)),
+        move |el, progress| {
+            let t = (progress * duration as f32 - delay as f32) / 560.;
+            el.child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let empty = rgb(CONTROL_LINE);
+                        for i in 0..100 {
+                            let (fill, light) = if i < count { cell_wave(i, t) } else { (0., 0.) };
+                            let side = if i < count {
+                                2.5 + 1.5 * fill + light
+                            } else {
+                                4.
+                            };
+                            let x = (i % 10) as f32 * 6. + (4. - side) / 2.;
+                            let y = (i / 10) as f32 * 6. + (4. - side) / 2.;
+                            let rect = Bounds::new(
+                                bounds.origin + gpui::point(px(x), px(y)),
+                                size(px(side), px(side)),
+                            );
+                            let ink = if i < count {
+                                motion::blend(CONTROL_LINE, color, fill)
+                                    .blend(tinted(FG, (light * light * 92.) as u8))
+                            } else {
+                                empty
+                            };
+                            if light > 0. {
+                                window.paint_quad(
+                                    gpui::fill(
+                                        rect.dilate(px(1.5)),
+                                        tinted(color, (light * 46.) as u8),
+                                    )
+                                    .corner_radii(px(3.)),
+                                );
+                            }
+                            window.paint_quad(gpui::fill(rect, ink).corner_radii(px(1.)));
+                        }
+                    },
+                )
+                .size_full(),
+            )
+        },
+    )
+}
+
+fn usage_grids(windows: ai::usage::Usage, loading: bool, accent: u32, horizontal: bool) -> Div {
     let mut list = if horizontal {
         div().flex().gap(px(20.))
     } else {
@@ -260,33 +320,46 @@ fn usage_bars(windows: ai::usage::Usage, loading: bool, accent: u32, horizontal:
             .whitespace_normal(),
         );
     }
+    let mut delay = 0;
     for (w, name) in windows.into_iter().zip(["5 hours", "Weekly"]) {
-        let line = row().justify_between().child(label(name, FG, 13.));
         if let Some(w) = w {
-            let mut section = col()
-                .when(horizontal, |el| el.flex_1().min_w_0())
-                .gap(px(4.))
-                .child(line.child(label(
-                    format!("{} used", percent(w.used)),
-                    limit_color(w.used, FG),
-                    12.,
-                )))
-                .child(div().h(px(5.)).rounded_full().bg(rgb(CONTROL_LINE)).child(
-                    motion::progress(
-                        name,
-                        (w.used / 100.).clamp(0., 1.) as f32,
-                        limit_color(w.used, accent),
-                    ),
-                ));
+            let mut details = col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .child(label(name, FG, 13.).font_weight(FontWeight::SEMIBOLD));
             if let Some(reset) = w.reset {
                 let local = reset.to_zoned(jiff::tz::TimeZone::system());
-                section = section.child(label(
-                    format!("Resets {}", local.strftime("%a %d %b, %H:%M")),
-                    MUTED,
-                    12.,
-                ));
+                details = details.child(hint(format!(
+                    "Resets {}",
+                    local.strftime(if horizontal {
+                        "%a %d %b, %H:%M"
+                    } else {
+                        "%a, %H:%M"
+                    })
+                )));
             }
+            if !horizontal && delay > 0 {
+                list = list.child(div().h(px(1.)).bg(rgb(LINE)));
+            }
+            let section = row()
+                .gap(px(10.))
+                .when(horizontal, |el| el.flex_1().min_w_0())
+                .child(usage_grid(name, w.used, accent, delay))
+                .child(details)
+                .child(
+                    col()
+                        .items_end()
+                        .flex_none()
+                        .child(
+                            label(percent(w.used), limit_color(w.used, FG), 20.)
+                                .line_height(px(24.))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(label("used", MUTED, 12.)),
+                );
             list = list.child(section);
+            delay = 85;
         }
     }
     list
@@ -337,6 +410,17 @@ fn white_accent_contrast_and_stable_button_labels() {
     }
     set_white(false);
 }
+#[test]
+fn usage_wave_is_staggered_and_settles() {
+    assert_eq!(cell_wave(0, 0.), (0., 0.));
+    assert!(cell_wave(0, 0.12).1 > 0.9);
+    assert_eq!(cell_wave(9, 0.12), (0., 0.));
+    assert_eq!(cell_wave(1, 0.2), cell_wave(10, 0.2));
+    for index in 0..100 {
+        assert_eq!(cell_wave(index, 1.), (1., 0.));
+    }
+}
+
 #[test]
 fn usage_thresholds() {
     assert_eq!(limit_color(79.9, FG), FG);
@@ -759,7 +843,7 @@ impl Board {
                     .child(label("Subscription usage", FG, 14.).font_weight(FontWeight::SEMIBOLD))
                     .child(control),
             )
-            .child(usage_bars(
+            .child(usage_grids(
                 self.limits(&self.provider),
                 pending,
                 self.accent.base,

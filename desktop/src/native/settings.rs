@@ -126,6 +126,7 @@ pub(super) enum Tab {
     Dashboard,
     Notifications,
     Repositories,
+    Mobile,
     Ai,
 }
 
@@ -530,6 +531,7 @@ impl Board {
             (Tab::Notifications, "Notifications", "bell"),
             (Tab::Repositories, "Repositories", "repo"),
             (Tab::Ai, "AI", "spark"),
+            (Tab::Mobile, "Mobile", "phone"),
         ] {
             let active = self.settings_tab == tab;
             let ink = if active { self.accent.light } else { MUTED };
@@ -582,6 +584,7 @@ impl Board {
             Tab::Notifications => self.notification_settings(cx),
             Tab::Repositories => self.repositories(cx),
             Tab::Ai => self.ai_settings(cx),
+            Tab::Mobile => self.mobile_settings(cx),
         };
         let layout = if wide { div().flex() } else { col() };
         let panel = col()

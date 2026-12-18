@@ -26,6 +26,7 @@ mod github;
 mod inspector;
 mod interface;
 mod manager;
+mod mobile;
 mod models;
 mod picker;
 #[cfg(windows)]
@@ -1293,18 +1294,22 @@ impl Board {
         cx.notify()
     }
     fn git_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else {
+        let id = self.conversation().id;
+        self.git_action_for(id, action, cx)
+    }
+    fn git_action_for(&mut self, id: u64, action: Action, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let Some(t) = self.chat.store.threads.iter_mut().find(|t| t.id == id) else {
             return;
         };
-        if let Some(w) = &self.conversation().tree
+        if let Some(w) = &t.tree
             && !self.chat.store.projects.contains(&w.project)
         {
-            self.chat_mut().notice = "Reconnect this project before running Git actions.".into();
+            t.notice = "Reconnect this project before running Git actions.".into();
             cx.notify();
             return;
         }
         let viewer = text(&self.data.viewer, "login").to_owned();
-        let t = self.chat_mut();
         let Some(mut tree) = t.tree.clone() else {
             return;
         };

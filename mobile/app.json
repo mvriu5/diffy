@@ -1,0 +1,28 @@
+{
+    "expo": {
+        "name": "Gitboard",
+        "slug": "gitboard-mobile",
+        "version": "0.1.0",
+        "icon": "./assets/icon.png",
+        "ios": {
+            "bundleIdentifier": "com.mvriu5.gitboard",
+            "infoPlist": {
+                "NSLocalNetworkUsageDescription": "Connect to your paired Gitboard desktop.",
+                "NSAppTransportSecurity": {
+                    "NSAllowsLocalNetworking": true
+                }
+            }
+        },
+        "plugins": [
+            [
+                "expo-camera",
+                {
+                    "cameraPermission": "Scan the QR code in Gitboard on your computer.",
+                    "microphonePermission": false
+                }
+            ],
+            "expo-secure-store",
+            "expo-font"
+        ]
+    }
+}

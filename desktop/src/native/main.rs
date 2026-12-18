@@ -34,6 +34,7 @@ mod preferences;
 mod profile;
 mod pulse;
 mod pushes;
+mod remote;
 use pulse::Press;
 mod settings;
 mod tabs;
@@ -119,6 +120,7 @@ fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
 
 fn icon(name: &str, color: u32) -> gpui::Svg {
     let path = match name {
+        "phone" => r#"<rect x="4" y="1" width="8" height="14" rx="2"/><path d="M7 12.5h2"/>"#,
         "factory" => r#"<path d="M1.5 14V2h3v6l5-3v3l5-3v9ZM4 11h1m2.5 0h1m2.5 0h1"/>"#,
         "alert" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V9M8 11.5v.1"/>"#,
         "appearance" => {
@@ -288,6 +290,7 @@ const FIELDS: [(Field, &str, bool); 20] = [
 type DashboardRows = Vec<(String, Arc<V>)>;
 #[derive(Default)]
 struct Board {
+    remote: remote::State,
     navigation: sidebar::Indicator,
     page_wave: ambient::Wave,
     #[cfg(any(windows, target_os = "macos"))]

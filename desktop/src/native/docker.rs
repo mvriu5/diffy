@@ -556,3 +556,38 @@ fn power_progress_is_local_to_selected_containers_and_trigger() {
     op.action = Action::Containers("rm", vec!["b".into()]);
     assert!(op.power().is_none());
 }
+
+impl State {
+    pub(super) fn mobile_containers(&self, body: V) -> impl FnOnce() -> V + use<> {
+        let engine = self.engine.clone();
+        move || {
+            let action = match text(&body, "verb") {
+                "start" => Some("start"),
+                "stop" => Some("stop"),
+                "restart" => Some("restart"),
+                "" => None,
+                _ => return json!({"error":"Unsupported action."}),
+            };
+            let Ok(engine) = engine.resolve() else {
+                return json!({"error":"Docker context unavailable."});
+            };
+            if let Some(verb) = action {
+                let id = text(&body, "container");
+                if id.len() != 64
+                    || !id.bytes().all(|c| c.is_ascii_hexdigit())
+                    || engine
+                        .execute(&Action::Containers(verb, vec![id.into()]))
+                        .is_err()
+                {
+                    return json!({"error":"Container action failed."});
+                }
+            }
+            match engine.snapshot(Tab::Containers, None) {
+                Ok(data) => {
+                    json!({"containers":data.items.iter().map(|i|json!({"id":i["ID"],"name":i["Names"],"status":i["Status"],"running":running(i)})).collect::<Vec<_>>()})
+                }
+                Err(_) => json!({"error":"Cannot read containers. Check Docker on desktop."}),
+            }
+        }
+    }
+}

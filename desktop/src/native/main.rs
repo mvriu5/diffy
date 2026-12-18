@@ -130,6 +130,8 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "search" => r#"<circle cx="6.8" cy="6.8" r="4.9"/><path d="M10.5 10.5 14 14"/>"#,
         "command" => r#"<path d="m2 4 4 4-4 4M8 12h6"/>"#,
         "check" => r#"<path d="M2.5 8.5 6 12 13.5 4.5"/>"#,
+        "clock" => r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.5 1.5"/>"#,
+        "minus" => r#"<path d="M3 8h10"/>"#,
         "folder" => {
             r#"<path d="M1.5 4a1.5 1.5 0 0 1 1.5-1.5h3l2 2h5A1.5 1.5 0 0 1 14.5 6v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 12Z"/>"#
         }
@@ -343,7 +345,7 @@ struct Board {
     open_row: Option<String>,
     hover_task: Option<gpui::Task<()>>,
     tip_hover: Option<(String, gpui::Task<()>)>,
-    active_tip: Option<String>,
+    active_tip: Option<(String, Option<gpui::AnyView>)>,
     page_scroll: [std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>; 7],
     unread: Option<HashMap<String, String>>,
     bell_time: Option<std::time::Instant>,

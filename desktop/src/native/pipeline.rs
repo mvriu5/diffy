@@ -38,11 +38,23 @@ pub(super) fn indicator(tint: u32, id: &'static str) -> gpui::Stateful<Div> {
         .id(id)
         .flex_none()
         .size(px(20.))
-        .mx(px(-6.))
+        .when(id != "row-pipeline", |el| el.mx(px(-6.)))
         .justify_center()
         .rounded_full()
         .hover(move |s| s.bg(tinted(tint, 0x24)))
-        .child(dot(tint))
+        .map(|el| {
+            if id == "row-pipeline" {
+                let symbol = match tint {
+                    GREEN => "check",
+                    RED => "close",
+                    GOLD => "clock",
+                    _ => "minus",
+                };
+                el.child(icon(symbol, tint).size(px(15.)))
+            } else {
+                el.child(dot(tint))
+            }
+        })
 }
 
 impl Render for Tip {

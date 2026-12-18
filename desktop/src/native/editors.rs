@@ -1041,7 +1041,7 @@ impl Board {
                     let problem = problem.clone();
                     let board = cx.weak_entity();
                     let review = review.filter(|_| color == RED).cloned();
-                    el.hoverable_tooltip(move |_, cx| {
+                    el.side_view(format!("reviewer-{row}"), self, cx, move |cx| {
                         tips::reviewer_tooltip(
                             &board,
                             title.clone(),
@@ -1054,6 +1054,7 @@ impl Board {
                 })
                 .on_click(cx.listener(move |b, _, _, cx| {
                     cx.stop_propagation();
+                    b.hover_tip(&format!("reviewer-{row}"), false, cx);
                     b.open_editor(Kind::Reviewer, row.clone(), data.as_ref().clone(), cx)
                 }));
             badges = badges.child(div().relative().flex_none().child(avatar).when(open, |el| {
@@ -1139,24 +1140,25 @@ impl Board {
         let focused =
             self.cursor.as_deref() == Some(row_id) || self.open_row.as_deref() == Some(row_id);
         let chip = if named {
-            badge(
-                status_color(text(status, "color")),
-                text(status, "name").to_owned(),
-            )
-            .max_w(px(if self.compact { 80. } else { 106. }))
+            let color = status_color(text(status, "color"));
+            row()
+                .w_full()
+                .h(px(20.))
+                .px(px(6.))
+                .justify_center()
+                .rounded(px(SMALL_RADIUS))
+                .bg(tinted(color, 0x1c))
+                .child(
+                    label(text(status, "name").to_owned(), color, BADGE)
+                        .min_w_0()
+                        .truncate(),
+                )
         } else {
             row()
-                .rounded_full()
-                .px(px(8.))
+                .w_full()
+                .justify_center()
+                .rounded(px(SMALL_RADIUS))
                 .h(px(20.))
-                .gap(px(ICON_GAP))
-                .child(
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(DIM)),
-                )
                 .child(label("Status", MUTED, BADGE))
                 .when(!editing && !focused, |el| {
                     el.invisible()
@@ -1175,7 +1177,7 @@ impl Board {
                 b.open_editor(Kind::Status, row.clone(), data.as_ref().clone(), cx)
             }))
         });
-        div().relative().child(chip).when(editing, |el| {
+        div().relative().w_full().child(chip).when(editing, |el| {
             el.child(self.popover(self.status_menu(cx), cx))
         })
     }

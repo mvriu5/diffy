@@ -179,7 +179,7 @@ impl RenderOnce for StatusChange {
             .relative()
             .top(px(4. * fade))
             .opacity(1. - 0.55 * fade)
-            .rounded_full()
+            .rounded(px(SMALL_RADIUS))
             .bg(tinted(self.color, (56. * (1. - t)) as u8))
     }
 }
@@ -493,12 +493,7 @@ impl Board {
         line = line.child(badges).child(
             row()
                 .flex_none()
-                .w(px(if self.compact { 110. } else { 136. }))
-                .gap(px(ICON_GAP))
-                .justify_end()
-                .when(open_issue, |el| {
-                    el.child(self.blocked_icon(item, &row_id, cx))
-                })
+                .w(px(if self.compact { 80. } else { 96. }))
                 .when_some(
                     statuses.get(id.as_str()).copied().unwrap_or(Some(item)),
                     |el, source| {
@@ -523,34 +518,36 @@ impl Board {
             .child(
                 row()
                     .flex_none()
-                    .w(px(if self.compact { 32. } else { 44. }))
-                    .justify_end()
-                    .gap(px(10.))
-                    .when(item_action::conflicting(item), |el| {
-                        el.child(self.conflict_badge(item, cx))
+                    .w(px(22.))
+                    .justify_center()
+                    .when(open_issue, |el| {
+                        el.child(self.blocked_icon(item, &row_id, cx))
                     })
-                    .map(|el| {
-                        if self.runs.iter().any(|r| workflows::matches_pull(r, item)) {
-                            el.child(
-                                row()
-                                    .id("approval-required")
-                                    .cursor_pointer()
-                                    .child(workflows::warning())
-                                    .side_tip(format!("approval-{row_id}"), self, cx, || {
-                                        tooltip_label("Approval required · Open Actions", FG)
-                                    })
-                                    .on_click(cx.listener(|b, _, _, cx| {
-                                        cx.stop_propagation();
-                                        b.visit_section(2, cx);
-                                    })),
-                            )
-                        } else {
-                            el.when(!state.is_empty(), |el| {
-                                el.child(self.pipeline_dot(item, "row-pipeline", cx))
-                            })
-                        }
+                    .when(item_action::conflicting(item), |el| {
+                        el.child(self.conflict_badge(item, &row_id, cx))
                     }),
             )
+            .child(row().flex_none().w(px(20.)).justify_center().map(|el| {
+                if self.runs.iter().any(|r| workflows::matches_pull(r, item)) {
+                    el.child(
+                        row()
+                            .id("approval-required")
+                            .cursor_pointer()
+                            .child(workflows::warning())
+                            .side_tip(format!("approval-{row_id}"), self, cx, || {
+                                tooltip_label("Approval required · Open Actions", FG)
+                            })
+                            .on_click(cx.listener(|b, _, _, cx| {
+                                cx.stop_propagation();
+                                b.visit_section(2, cx);
+                            })),
+                    )
+                } else {
+                    el.when(!state.is_empty(), |el| {
+                        el.child(self.pipeline_dot(item, Some(&row_id), cx))
+                    })
+                }
+            }))
             .child(
                 div()
                     .ml(px(if self.compact { 0. } else { 6. }))

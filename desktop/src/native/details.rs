@@ -364,7 +364,7 @@ impl Board {
     pub(super) fn pipeline_dot(
         &self,
         item: &V,
-        id: &'static str,
+        row_id: Option<&str>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let board = cx.weak_entity();
@@ -372,7 +372,13 @@ impl Board {
         let sha = text(item, "headRefOid").to_owned();
         let source = repo(item).to_owned();
         let tint = color(text(checks(item), "state"));
-        pipeline::indicator(tint, id).hoverable_tooltip(move |_, cx| {
+        let id = if row_id.is_some() {
+            "row-pipeline"
+        } else {
+            "tab-pipeline"
+        };
+        let trigger = format!("{id}-{}-{sha}", row_id.unwrap_or(&key));
+        pipeline::indicator(tint, id).side_view(trigger, self, cx, move |cx| {
             let key = key.clone();
             let sha = sha.clone();
             let source = source.clone();
@@ -995,7 +1001,7 @@ impl Board {
                 tab = tab.child(label(format!("{} unresolved", d.unresolved()), GOLD, 11.));
             }
             if idx == 3 {
-                tab = tab.child(self.pipeline_dot(item, "tab-pipeline", cx))
+                tab = tab.child(self.pipeline_dot(item, None, cx))
             }
             head = head.child(
                 tab.on_click(cx.listener(move |b, _, _, cx| b.select_detail(&key, idx, cx))),

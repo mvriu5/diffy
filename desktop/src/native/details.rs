@@ -1223,19 +1223,8 @@ impl Board {
         col()
             .flex_none()
             .when(home, |el| {
-                el.relative()
-                    .bg(rgb(SURFACE))
-                    .pl(px(if sub { 62. } else { 40. }))
+                el.pl(px(if sub { 62. } else { 40. }))
                     .pr(px(16.))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left_0()
-                            .w(px(2.))
-                            .bg(rgb(self.accent.base)),
-                    )
                     .child(context)
             })
             .pt(px(if home { 12. } else { 4. }))

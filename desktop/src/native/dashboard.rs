@@ -304,6 +304,32 @@ impl Cache {
     }
 }
 
+// GPUI clips children to rectangular bounds, so paint each exposed corner explicitly.
+const INNER_RADIUS: f32 = CARD_RADIUS - 1.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum RowPosition {
+    Parent,
+    Middle,
+    Last,
+}
+
+impl RowPosition {
+    fn leaf(last: bool) -> Self {
+        if last { Self::Last } else { Self::Middle }
+    }
+}
+
+fn accent_bar(color: u32, last: bool) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom(px(if last { INNER_RADIUS } else { 0. }))
+        .w(px(2.))
+        .bg(rgb(color))
+}
+
 impl Board {
     fn home_repo(&self, path: &str, header: bool, cx: &mut Context<Self>) -> Div {
         let Some((owner, name)) = path.split_once('/') else {
@@ -436,7 +462,7 @@ impl Board {
         item: &Arc<V>,
         review: bool,
         parent_issue: Option<&V>,
-        parent: bool,
+        position: RowPosition,
         statuses: &HashMap<&str, Option<&Arc<V>>>,
         cx: &mut Context<Self>,
     ) -> (Div, bool) {
@@ -451,6 +477,9 @@ impl Board {
         };
         let open = self.open_row.as_ref() == Some(&row_id);
         let unfolded = open || self.folding.contains_key(&row_id);
+        let parent = position == RowPosition::Parent;
+        let last = position == RowPosition::Last;
+        let round_line = last && !unfolded;
         let chosen = self.cursor.as_ref() == Some(&row_id);
         self.rows
             .borrow_mut()
@@ -496,16 +525,10 @@ impl Board {
             .relative()
             .group(gpui::SharedString::from(format!("row-{row_id}")))
             .child(measure)
+            .when(round_line, |el| el.rounded_b(px(INNER_RADIUS)))
             .when(chosen || open, |el| {
-                el.bg(rgb(self.accent.dark)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(2.))
-                        .bg(rgb(self.accent.light)),
-                )
+                el.bg(rgb(self.accent.dark))
+                    .child(accent_bar(self.accent.light, round_line))
             })
             // A parent that is unfolded: the line to its sub-items starts under its icon.
             .when(parent && unfolded, |el| {
@@ -675,6 +698,7 @@ impl Board {
                             div()
                                 .absolute()
                                 .inset_0()
+                                .when(round_line, |el| el.rounded_b(px(INNER_RADIUS)))
                                 .bg(tinted(self.accent.light, (46. * alpha) as u8)),
                         )
                     },
@@ -716,6 +740,9 @@ impl Board {
             result.children(self.foldable(&fold_key, open, || {
                 div()
                     .relative()
+                    .bg(rgb(SURFACE))
+                    .when(last, |el| el.rounded_b(px(INNER_RADIUS)))
+                    .child(accent_bar(self.accent.base, last))
                     .child(self.item_detail(item, review, sub, cx))
                     .when(parent, |el| {
                         el.child(
@@ -746,6 +773,8 @@ impl Board {
         let issues = prepared.issues;
         let group = card().child(
             row()
+                .rounded_t(px(INNER_RADIUS))
+                .when(closed, |el| el.rounded_b(px(INNER_RADIUS)))
                 .id(gpui::SharedString::from(key.clone()))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(HOVER)))
@@ -791,15 +820,22 @@ impl Board {
     ) -> Div {
         let mut group = col().w_full();
         let mut y = 0.;
-        for LinkedRow { item, pulls } in &prepared.rows {
+        for (index, LinkedRow { item, pulls }) in prepared.rows.iter().enumerate() {
+            let last = index + 1 == prepared.rows.len() && prepared.dependencies.is_empty();
             let id = text(item, "id");
             let pulls = (!pulls.is_empty()).then_some(pulls);
-            let (line, mut visible) = self.item(item, review, None, pulls.is_some(), statuses, cx);
+            let position = if pulls.is_some() {
+                RowPosition::Parent
+            } else {
+                RowPosition::leaf(last)
+            };
+            let (line, mut visible) = self.item(item, review, None, position, statuses, cx);
             let mut view = line;
             if let Some(pulls) = pulls {
                 view = col().flex_none().child(view);
-                for child in pulls {
-                    let (line, shown) = self.item(child, false, Some(item), false, statuses, cx);
+                for (i, child) in pulls.iter().enumerate() {
+                    let position = RowPosition::leaf(last && i + 1 == pulls.len());
+                    let (line, shown) = self.item(child, false, Some(item), position, statuses, cx);
                     visible |= shown;
                     view = view.child(line);
                 }
@@ -830,6 +866,7 @@ impl Board {
                 .count();
             group = group.child(
                 row()
+                    .when(!shown, |el| el.rounded_b(px(INNER_RADIUS)))
                     .id(gpui::SharedString::from(key.clone()))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER)))
@@ -856,8 +893,9 @@ impl Board {
             );
             group = group.children(self.foldable(&format!("deps{name}"), shown, || {
                 let mut list = col().w_full();
-                for item in deps {
-                    list = list.child(self.item(item, review, None, false, statuses, cx).0)
+                for (i, item) in deps.iter().enumerate() {
+                    let position = RowPosition::leaf(i + 1 == deps.len());
+                    list = list.child(self.item(item, review, None, position, statuses, cx).0)
                 }
                 list
             }));

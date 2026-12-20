@@ -1,3 +1,5 @@
+![Gitboard — A native GitHub dashboard for Windows and macOS](docs/images/gitboard.svg)
+
 # Gitboard
 
 A native GitHub dashboard for **Windows and macOS**. See which pull requests need your review, which checks failed, and which issues already have a fix in progress.

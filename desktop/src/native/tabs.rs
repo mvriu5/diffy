@@ -968,7 +968,8 @@ impl Board {
         if let Some(page) = self.tabs.by_id(id) {
             page.started = Some(Self::loading_started_if(cx, move |b, start| {
                 b.tabs.pages.iter().any(|page| {
-                    page.id == id && page.started == Some(start)
+                    page.id == id
+                        && page.started == Some(start)
                         && page.review.as_ref().is_some_and(|review| !review.loaded)
                 })
             }));
@@ -1088,9 +1089,10 @@ impl Board {
         }
         page.loading = true;
         page.started = Some(Self::loading_started_if(cx, move |b, start| {
-            b.tabs.pages.iter().any(|page| {
-                page.id == id && page.loading && page.started == Some(start)
-            })
+            b.tabs
+                .pages
+                .iter()
+                .any(|page| page.id == id && page.loading && page.started == Some(start))
         }));
         page.error = None;
         let id = page.id;

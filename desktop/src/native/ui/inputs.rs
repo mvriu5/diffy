@@ -33,8 +33,8 @@ pub(crate) fn select_list(id: impl Into<gpui::ElementId>, width: f32) -> gpui::S
         .bg(rgb(SURFACE))
         .border_1()
         .border_color(rgb(CONTROL_LINE))
-        .rounded(px(CARD_RADIUS))
-        .shadow_lg()
+        .rounded(px(DIALOG_RADIUS))
+        .shadow_md()
         .text_color(rgb(FG))
         .text_size(px(13.))
 }

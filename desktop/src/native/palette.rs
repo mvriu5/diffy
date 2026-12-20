@@ -21,10 +21,25 @@ struct Entry {
     action: Action,
 }
 fn page_size(height: gpui::Pixels) -> usize {
-    ((f32::from(height) - 210.) / 38.).clamp(2., 9.) as usize
+    // Include the section labels even on pages with mixed results.
+    let available = f32::from(height) - 176.;
+    (1..=9)
+        .rev()
+        .find(|&n| (38 * n + 24 * n.min(5)) as f32 <= available)
+        .unwrap_or(1)
 }
 
 impl Entry {
+    fn section(&self) -> &'static str {
+        match self.kind {
+            "Repository" => "Repositories",
+            "Issue" | "PR" => "Issues & pull requests",
+            "Note" => "Notes",
+            "Chat" => "Chats",
+            _ => "Commands",
+        }
+    }
+
     fn glyph(&self) -> &'static str {
         match self.kind {
             "PR" => "pr",
@@ -90,7 +105,17 @@ impl State {
             results.push((rank, i));
         }
         results.sort_unstable();
-        self.hits = results.into_iter().map(|(_, i)| i).collect();
+        // Order sections by their best hit, then preserve relevance within each one.
+        let mut sections: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (_, i) in results {
+            let section = self.entries[i].section();
+            if let Some((_, hits)) = sections.iter_mut().find(|(name, _)| *name == section) {
+                hits.push(i);
+            } else {
+                sections.push((section, vec![i]));
+            }
+        }
+        self.hits = sections.into_iter().flat_map(|(_, hits)| hits).collect();
         self.selected = 0;
     }
     fn shift(&mut self, n: isize) {
@@ -297,8 +322,18 @@ impl Board {
         let limit = page_size(viewport.height);
         let start = (s.selected / limit) * limit;
         let mut list = col().gap(px(2.));
+        let mut section = None;
         for (i, &id) in s.hits.iter().enumerate().skip(start).take(limit) {
             let e = &s.entries[id];
+            if section != Some(e.section()) {
+                section = Some(e.section());
+                list = list.child(
+                    label(e.section(), MUTED, BADGE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .px(px(10.))
+                        .line_height(px(22.)),
+                );
+            }
             list = list.child(
                 row()
                     .id(("palette-result", i))
@@ -343,17 +378,14 @@ impl Board {
                             .min_w_0()
                             .truncate(),
                     )
-                    .child(
-                        label(
-                            e.kind,
-                            if i == s.selected {
-                                self.accent.light
-                            } else {
-                                MUTED
-                            },
-                            12.,
-                        )
-                        .flex_none(),
+                    .when_some(
+                        match e.action {
+                            Action::Issue if self.tab == 0 => Some("N"),
+                            Action::Refresh => Some("R"),
+                            Action::Repositories => Some("repo:"),
+                            _ => None,
+                        },
+                        |el, key| el.child(keycap(key)),
                     )
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.palette.selected = i;
@@ -379,14 +411,23 @@ impl Board {
         let status = self.chat.catalog_status();
         let panel = dialog_card()
             .w(px(620.))
+            .p(px(10.))
+            .gap(px(8.))
             .max_w((viewport.width - px(36.)).max(px(300.)))
             .child(
                 row()
-                    .justify_between()
-                    .child(heading("Search and commands"))
+                    .h(px(42.))
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .child(icon("search", MUTED).flex_none())
+                    .child(div().min_w_0().flex_1().child(self.input(Field::Palette)))
                     .child(
                         ghost()
-                            .child("Esc")
+                            .px(px(3.))
+                            .child(keycap("Esc"))
                             .id("palette-close")
                             .on_click(cx.listener(|b, _, _, cx| {
                                 b.panel.clear();
@@ -395,7 +436,6 @@ impl Board {
                             })),
                     ),
             )
-            .child(self.input(Field::Palette))
             .child(list)
             .when(status == Ok(true), |el| {
                 el.child(label("Loading recent GitHub items…", MUTED, 12.))
@@ -415,15 +455,7 @@ impl Board {
                             .map(|(key, action)| {
                                 row()
                                     .gap(px(5.))
-                                    .child(
-                                        label(key, FG, 11.)
-                                            .bg(rgb(BG))
-                                            .border_1()
-                                            .border_color(rgb(CONTROL_LINE))
-                                            .rounded(px(4.))
-                                            .px(px(5.))
-                                            .py(px(2.)),
-                                    )
+                                    .child(keycap(key))
                                     .child(label(action, MUTED, 12.))
                             }),
                     )
@@ -477,6 +509,32 @@ mod tests {
         s.shift(-1);
         assert!(s.current().is_none());
     }
+    #[test]
+    fn palette_fits_small_windows() {
+        for height in [318., 360., 480., 640., 800.] {
+            let count = page_size(px(height));
+            assert!((1..=9).contains(&count));
+            assert!(176. + (38 * count + 24 * count.min(5)) as f32 <= height);
+        }
+    }
+
+    #[test]
+    fn sections_follow_best_match_and_keyboard_order() {
+        let mut s = State {
+            entries: vec![
+                Entry::new("Issue", "Fix logging", Action::Open(String::new())),
+                Entry::new("Repository", "logging/lib", Action::Open(String::new())),
+                Entry::new("PR", "Logging cleanup", Action::Open(String::new())),
+            ],
+            query: "logging".into(),
+            ..Default::default()
+        };
+        s.filter();
+        assert_eq!(s.hits, [1, 2, 0]);
+        s.shift(2);
+        assert_eq!(s.current().unwrap().kind, "Issue");
+    }
+
     #[test]
     fn repositories_and_duplicate_github_items() {
         let item =

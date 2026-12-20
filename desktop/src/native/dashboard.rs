@@ -1,5 +1,5 @@
 use super::*;
-use std::{cell::Cell, time::Instant};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 #[derive(Clone, Copy)]
 struct Fade {
@@ -168,7 +168,7 @@ impl RenderOnce for StatusChange {
         let Some(start) = state.1 else {
             return self.view;
         };
-        let t = (start.elapsed().as_secs_f32() / 0.32).min(1.);
+        let t = (start.elapsed().as_secs_f32() / 0.18).min(1.);
         if t >= 1. {
             state.1 = None;
             return self.view;
@@ -185,32 +185,122 @@ impl RenderOnce for StatusChange {
 }
 
 #[derive(Default)]
-pub(super) struct Cache(std::cell::RefCell<Option<Snapshot>>);
+pub(super) struct Cache(std::cell::RefCell<Option<Rc<Snapshot>>>);
+
 struct Snapshot {
     source: Arc<Overview>,
     preferences: preferences::Preferences,
     edits: (usize, usize),
     sorted: Arc<Overview>,
+    counts: [usize; 3],
+    filter: usize,
+    groups: Vec<(bool, String, Group)>,
+    reviews: Group,
+    status_links: Vec<LinkedRow>,
 }
+
+struct LinkedRow {
+    item: Arc<V>,
+    pulls: Vec<Arc<V>>,
+}
+
+struct Group {
+    prs: usize,
+    issues: usize,
+    rows: Vec<LinkedRow>,
+    dependencies: Vec<Arc<V>>,
+}
+
+impl Group {
+    fn new(mut items: Vec<&Arc<V>>, review: bool, group_bots: bool) -> Self {
+        let prs = items.iter().filter(|v| pr(v)).count();
+        let issues = items.len() - prs;
+        let mut dependencies = Vec::new();
+        if group_bots {
+            items.retain(|item| {
+                if dependency(item) {
+                    dependencies.push(Arc::clone(item));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let (children, nested) = if review {
+            Default::default()
+        } else {
+            links(&items)
+        };
+        let rows = items
+            .into_iter()
+            .filter(|item| !nested.contains(text(item, "id")))
+            .map(|item| LinkedRow {
+                item: item.clone(),
+                pulls: children
+                    .get(text(item, "id"))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .cloned()
+                    .collect(),
+            })
+            .collect();
+        Self {
+            prs,
+            issues,
+            rows,
+            dependencies,
+        }
+    }
+}
+
 impl Cache {
-    fn sorted(&self, board: &Board) -> Arc<Overview> {
+    fn prepared(&self, board: &Board) -> Rc<Snapshot> {
         let edits = (board.edits.seq, board.edits.blockers.len());
         let mut cache = self.0.borrow_mut();
-        if let Some(s) = cache.as_ref()
+        let sorted = if let Some(s) = cache.as_ref()
             && Arc::ptr_eq(&s.source, &board.data)
             && s.edits == edits
             && s.preferences == board.preferences
         {
-            return s.sorted.clone();
+            if s.filter == board.filter {
+                return s.clone();
+            }
+            s.sorted.clone()
+        } else {
+            Arc::new(board.dashboard_data())
+        };
+        let prs = sorted.assigned.iter().filter(|i| pr(i)).count();
+        let counts = [sorted.assigned.len() - prs, prs, sorted.reviews.len()];
+        let mut filter = board.filter;
+        if filter != 0 && counts[filter - 1] == 0 {
+            filter = 0;
         }
-        let sorted = Arc::new(board.dashboard_data());
-        *cache = Some(Snapshot {
+        let bots = board.preferences.group_bots();
+        let groups = if filter == 3 {
+            Vec::new()
+        } else {
+            filtered_groups(&sorted, filter, bots)
+                .into_iter()
+                .filter(|(_, items)| !items.is_empty())
+                .map(|((other, name), items)| {
+                    (other, name.to_owned(), Group::new(items, false, bots))
+                })
+                .collect()
+        };
+        let snapshot = Rc::new(Snapshot {
             source: board.data.clone(),
             preferences: board.preferences.clone(),
             edits,
-            sorted: sorted.clone(),
+            counts,
+            filter,
+            groups,
+            reviews: Group::new(sorted.reviews.iter().collect(), true, bots),
+            status_links: board.status_links(),
+            sorted,
         });
-        sorted
+        *cache = Some(snapshot.clone());
+        snapshot
     }
 }
 
@@ -241,8 +331,7 @@ impl Board {
             ))
     }
 
-    // A missing entry uses the row itself. None hides the PR chip when its issue is visible.
-    pub(super) fn status_sources(&self) -> HashMap<&str, Option<&Arc<V>>> {
+    fn status_links(&self) -> Vec<LinkedRow> {
         let items: Vec<_> = self
             .data
             .assigned
@@ -260,14 +349,26 @@ impl Board {
             .filter(|i| !self.preferences.group_bots() || !dependency(i))
             .collect();
         let (children, _) = links(&items);
+        items
+            .into_iter()
+            .filter(|item| !pr(item))
+            .filter_map(|item| {
+                let pulls = children.get(text(item, "id"))?;
+                Some(LinkedRow {
+                    item: item.clone(),
+                    pulls: pulls.iter().copied().cloned().collect(),
+                })
+            })
+            .collect()
+    }
+
+    // Resolve pending edits live, even when the issue/PR relationships haven't changed.
+    fn resolve_statuses<'a>(&self, links: &'a [LinkedRow]) -> HashMap<&'a str, Option<&'a Arc<V>>> {
         let mut sources = HashMap::new();
-        for issue in items.into_iter().filter(|item| !pr(item)) {
+        for LinkedRow { item: issue, pulls } in links {
             let id = text(issue, "id");
-            let Some(pulls) = children.get(id) else {
-                continue;
-            };
             let source = std::iter::once(issue)
-                .chain(pulls.iter().copied())
+                .chain(pulls.iter())
                 .find(|item| self.status_of(item)["name"].is_string())
                 .unwrap_or(issue);
             sources.insert(id, Some(source));
@@ -465,7 +566,7 @@ impl Board {
         }
         let target = item.clone();
         line = line
-            .child(label(format!("#{}", number(item)), DIM, META).flex_none())
+            .child(label(format!("#{}", number(item)), DIM, BADGE).flex_none())
             .child(
                 row()
                     .min_w_0()
@@ -551,7 +652,7 @@ impl Board {
             .child(
                 div()
                     .ml(px(if self.compact { 0. } else { 6. }))
-                    .opacity(if open || chosen { 1. } else { 0.6 })
+                    .opacity(if open || chosen { 1. } else { 0. })
                     .group_hover(format!("row-{row_id}"), |s| s.opacity(1.))
                     .child(motion::chevron(open, DIM)),
             );
@@ -634,25 +735,29 @@ impl Board {
     fn group(
         &self,
         name: &str,
-        items: Vec<&Arc<V>>,
+        prepared: &Group,
         review: bool,
         statuses: &HashMap<&str, Option<&Arc<V>>>,
         cx: &mut Context<Self>,
     ) -> Div {
         let key = name.to_string();
         let closed = self.collapsed.contains(name);
-        let prs = items.iter().filter(|v| pr(v)).count();
-        let issues = items.len() - prs;
+        let prs = prepared.prs;
+        let issues = prepared.issues;
         let group = card().child(
             row()
                 .id(gpui::SharedString::from(key.clone()))
                 .cursor_pointer()
-                .bg(rgb(SURFACE))
                 .hover(|s| s.bg(rgb(HOVER)))
                 .px(px(INSET))
                 .gap(px(7.))
                 .h(px(ROW_HEIGHT))
                 .child(motion::chevron(!closed, DIM))
+                .child(
+                    icon(if review { "pr" } else { "repo" }, MUTED)
+                        .size(px(15.))
+                        .flex_none(),
+                )
                 .child(self.home_repo(&key, true, cx))
                 .child(div().flex_1())
                 .when(issues > 0, |el| {
@@ -672,38 +777,23 @@ impl Board {
                 })),
         );
         let body = self.foldable(&format!("group-{name}"), !closed, || {
-            self.group_body(name, &items, review, statuses, cx)
+            self.group_body(name, prepared, review, statuses, cx)
         });
         group.children(body)
     }
     fn group_body(
         &self,
         name: &str,
-        items: &[&Arc<V>],
+        prepared: &Group,
         review: bool,
         statuses: &HashMap<&str, Option<&Arc<V>>>,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut group = col().w_full();
-        let grouped = self.preferences.group_bots();
-        let (children, nested) = if review {
-            Default::default()
-        } else {
-            links(
-                &items
-                    .iter()
-                    .copied()
-                    .filter(|i| !grouped || !dependency(i))
-                    .collect::<Vec<_>>(),
-            )
-        };
         let mut y = 0.;
-        for item in items {
+        for LinkedRow { item, pulls } in &prepared.rows {
             let id = text(item, "id");
-            if (grouped && dependency(item)) || nested.contains(id) {
-                continue;
-            }
-            let pulls = children.get(id);
+            let pulls = (!pulls.is_empty()).then_some(pulls);
             let (line, mut visible) = self.item(item, review, None, pulls.is_some(), statuses, cx);
             let mut view = line;
             if let Some(pulls) = pulls {
@@ -728,8 +818,8 @@ impl Board {
             };
             y += ROW_HEIGHT + pulls.map_or(0., |p| CHILD_HEIGHT * p.len() as f32 + 1.);
         }
-        let deps: Vec<_> = items.iter().filter(|i| dependency(i)).collect();
-        if grouped && !deps.is_empty() {
+        let deps = &prepared.dependencies;
+        if !deps.is_empty() {
             let key = format!("deps{name}");
             let shown = self.expanded.contains(&key);
             let failures = deps
@@ -766,7 +856,7 @@ impl Board {
             );
             group = group.children(self.foldable(&format!("deps{name}"), shown, || {
                 let mut list = col().w_full();
-                for item in &deps {
+                for item in deps {
                     list = list.child(self.item(item, review, None, false, statuses, cx).0)
                 }
                 list
@@ -775,12 +865,10 @@ impl Board {
         group
     }
     pub(super) fn home(&mut self, cx: &mut Context<Self>) -> Div {
-        let data = &self.dashboard.sorted(self);
-        let prs = data.assigned.iter().filter(|i| pr(i)).count();
-        let counts = [data.assigned.len() - prs, prs, data.reviews.len()];
-        if self.filter != 0 && counts[self.filter - 1] == 0 {
-            self.filter = 0;
-        }
+        let snapshot = self.dashboard.prepared(self);
+        let data = &snapshot.sorted;
+        let counts = snapshot.counts;
+        self.filter = snapshot.filter;
         let mut filters = row().flex_wrap().gap(px(3.));
         for (idx, count) in counts.into_iter().enumerate() {
             let name = ["Issues", "Pull requests", "Reviews"][idx];
@@ -813,7 +901,7 @@ impl Board {
             .w(px(BUTTON_HEIGHT))
             .px_0()
             .justify_center()
-            .side_tip("refresh", self, cx, || tooltip_label("Refresh", FG))
+            .side_tip("refresh", self, cx, || shortcut_tip("Refresh", "R"))
             .when(self.api.is_some(), |el| {
                 el.on_click(cx.listener(|b, _, _, cx| b.action("refresh", cx)))
             });
@@ -823,12 +911,13 @@ impl Board {
                 submit("+ New issue", self.accent, false)
                     .id("plus")
                     .tactile("plus", self, cx)
+                    .side_tip("plus", self, cx, || shortcut_tip("New issue", "N"))
                     .when(self.api.is_some(), |el| {
                         el.on_click(cx.listener(|b, _, _, cx| b.action("plus", cx)))
                     }),
             )
             .child(refresh);
-        let mut body = col().gap(px(GROUP_GAP)).child(
+        let mut body = col().gap(px(DASHBOARD_GAP)).child(
             row()
                 .flex_wrap()
                 .gap(px(6.))
@@ -845,38 +934,28 @@ impl Board {
             return body.child(motion::loading(dashboard_placeholder()));
         }
         body = body.children(self.digest(cx));
-        let statuses = self.status_sources();
-        let grouped = filtered_groups(data, self.filter, self.preferences.group_bots());
+        let statuses = self.resolve_statuses(&snapshot.status_links);
         let mut index = 0;
         for section in self.preferences.order {
             use preferences::Section::*;
             match section {
                 Reviews if matches!(self.filter, 0 | 3) && !data.reviews.is_empty() => {
                     body = body.child(motion::section(
-                        self.group(
-                            "Review requested",
-                            data.reviews.iter().collect(),
-                            true,
-                            &statuses,
-                            cx,
-                        ),
+                        self.group("Review requested", &snapshot.reviews, true, &statuses, cx),
                         index,
                     ));
                     index += 1;
                 }
                 Assigned | Other if self.filter != 3 => {
-                    for ((other, name), rows) in &grouped {
+                    for (other, name, items) in &snapshot.groups {
                         if *other != (section == Other) {
                             continue;
                         }
-                        let items = rows.clone();
-                        if !items.is_empty() {
-                            body = body.child(motion::section(
-                                self.group(name, items, false, &statuses, cx),
-                                index,
-                            ));
-                            index += 1;
-                        }
+                        body = body.child(motion::section(
+                            self.group(name, items, false, &statuses, cx),
+                            index,
+                        ));
+                        index += 1;
                     }
                 }
                 _ => {}
@@ -951,15 +1030,70 @@ fn link_hover_reverses_at_current_color() {
 }
 
 #[test]
+fn linked_rows_share_one_editable_status_across_filters() {
+    let issue = Arc::new(json!({"id":"I","number":1}));
+    let pull = Arc::new(json!({"__typename":"PullRequest","id":"P",
+        "closingIssuesReferences":{"nodes":[{"id":"I"}]},
+        "projectItems":{"nodes":[{"status":{"name":"Ready"}}]}}));
+    let mut board = Board {
+        data: Arc::new(Overview {
+            assigned: vec![issue.clone(), pull.clone()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let snapshot = board.dashboard.prepared(&board);
+    assert_eq!(
+        board.resolve_statuses(&snapshot.status_links)["I"],
+        Some(&pull)
+    );
+    assert_eq!(board.resolve_statuses(&snapshot.status_links)["P"], None);
+    board
+        .edits
+        .status
+        .insert("I".into(), (1, json!({"name":"Done"})));
+    assert_eq!(
+        board.resolve_statuses(&snapshot.status_links)["I"],
+        Some(&issue)
+    );
+    assert!(Rc::ptr_eq(&snapshot, &board.dashboard.prepared(&board)));
+    assert_eq!(snapshot.groups[0].2.rows[0].pulls, vec![pull.clone()]);
+    board.filter = 2;
+    let filtered = board.dashboard.prepared(&board);
+    assert!(Arc::ptr_eq(&snapshot.sorted, &filtered.sorted));
+    assert_eq!(filtered.groups[0].2.rows[0].item, pull);
+    let snapshot = filtered;
+    assert_eq!(
+        board.resolve_statuses(&snapshot.status_links)["P"],
+        Some(&issue)
+    );
+}
+
+#[test]
+fn grouping_preserves_bot_counts_and_review_order() {
+    let bot =
+        Arc::new(json!({"__typename":"PullRequest","id":"B","author":{"login":"dependabot"}}));
+    let pull = Arc::new(json!({"__typename":"PullRequest","id":"P"}));
+    let group = Group::new(vec![&bot, &pull], true, true);
+    assert_eq!(group.prs, 2);
+    assert_eq!(group.dependencies, vec![bot.clone()]);
+    assert_eq!(group.rows[0].item, pull);
+    let flat = Group::new(vec![&bot, &pull], true, false);
+    assert!(flat.dependencies.is_empty());
+    assert_eq!(flat.rows[0].item, bot);
+    assert_eq!(flat.rows[1].item, pull);
+}
+
+#[test]
 fn dashboard_reuses_sorting_until_inputs_change() {
     let mut board = Board::default();
-    let sorted = board.dashboard.sorted(&board);
-    assert!(Arc::ptr_eq(&sorted, &board.dashboard.sorted(&board)));
+    let sorted = board.dashboard.prepared(&board);
+    assert!(Rc::ptr_eq(&sorted, &board.dashboard.prepared(&board)));
     board.edits.seq += 1;
-    let edited = board.dashboard.sorted(&board);
-    assert!(!Arc::ptr_eq(&sorted, &edited));
+    let edited = board.dashboard.prepared(&board);
+    assert!(!Rc::ptr_eq(&sorted, &edited));
     board.data = Arc::new(Overview::default());
-    assert!(!Arc::ptr_eq(&edited, &board.dashboard.sorted(&board)));
+    assert!(!Rc::ptr_eq(&edited, &board.dashboard.prepared(&board)));
 }
 
 #[test]
@@ -970,14 +1104,14 @@ fn measure_dashboard() {
         ..Default::default()
     }),..Default::default()};
     let start = std::time::Instant::now();
-    let sorted = board.dashboard.sorted(&board);
+    let sorted = board.dashboard.prepared(&board);
     let cold = start.elapsed();
     let start = std::time::Instant::now();
     for _ in 0..1000 {
-        assert!(Arc::ptr_eq(&sorted, &board.dashboard.sorted(&board)));
+        assert!(Rc::ptr_eq(&sorted, &board.dashboard.prepared(&board)));
     }
     println!(
-        "5000 items: sort {cold:?}, 1000 cache hits {:?}",
+        "5000 items: initial preparation {cold:?}, 1000 cache hits {:?}",
         start.elapsed()
     );
 }

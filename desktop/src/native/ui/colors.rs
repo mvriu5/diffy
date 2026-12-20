@@ -1,14 +1,14 @@
-pub(crate) const FG: u32 = 0xededed;
-pub(crate) const MUTED: u32 = 0xa1a1a1;
+pub(crate) const FG: u32 = 0xededef;
+pub(crate) const MUTED: u32 = 0x929298;
 pub(crate) const DIM: u32 = 0x858585;
-pub(crate) const LINE: u32 = 0x242424;
+pub(crate) const LINE: u32 = 0x1e1e20;
 pub(crate) const GREEN: u32 = 0x3fb950;
-pub(crate) const BG: u32 = 0x0b0b0b;
+pub(crate) const BG: u32 = 0x0b0b0c;
 pub(crate) const RED: u32 = 0xf85149;
 pub(crate) const GOLD: u32 = 0xd29922;
-pub(crate) const SURFACE: u32 = 0x111111;
-pub(crate) const HOVER: u32 = 0x181818;
-pub(crate) const ACTIVE: u32 = 0x1f1f1f;
+pub(crate) const SURFACE: u32 = 0x141416;
+pub(crate) const HOVER: u32 = 0x1c1c1f;
+pub(crate) const ACTIVE: u32 = 0x242428;
 pub(crate) const CONTROL_LINE: u32 = 0x333333;
 pub(crate) const FOCUS: u32 = 0x858585;
 

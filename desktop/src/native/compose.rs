@@ -752,31 +752,16 @@ impl Board {
         }
         cx.spawn(async move |this, cx| {
             for chunk in urls.chunks(8) {
-                let batch = chunk.to_vec();
-                let owner = api.clone();
-                let images = cx
-                    .background_spawn(async move {
-                        load_avatars(&owner, batch.iter().map(String::as_str))
-                    })
-                    .await;
-                if !this
-                    .update(cx, |b, cx| {
-                        if !b
-                            .api
-                            .as_ref()
-                            .is_some_and(|current| Arc::ptr_eq(current, &api))
-                        {
-                            return false;
-                        }
-                        b.avatars.extend(images);
-                        cx.notify();
-                        matches!(b.panel.as_str(), "issue" | "pr")
-                            || b.edits
-                                .open
-                                .as_ref()
-                                .is_some_and(|e| e.kind == editors::Kind::AddReviewer)
-                    })
-                    .unwrap_or(false)
+                if !avatar_batch(&this, cx, &api, chunk).await
+                    || !this
+                        .update(cx, |b, _| {
+                            matches!(b.panel.as_str(), "issue" | "pr")
+                                || b.edits
+                                    .open
+                                    .as_ref()
+                                    .is_some_and(|e| e.kind == editors::Kind::AddReviewer)
+                        })
+                        .unwrap_or(false)
                 {
                     break;
                 }

@@ -13,6 +13,7 @@ pub(super) struct Detail {
     extra: Option<V>,
     requested: Option<std::time::Instant>,
     loading: bool,
+    pipeline_waiting: bool,
     version: String,
     state: String,
     comments: Option<Result<Vec<V>>>,
@@ -396,6 +397,10 @@ impl Board {
                     .cloned();
                 let Some(item) = item else { return false };
                 b.refresh_detail(&item, cx);
+                // The tooltip observes Board even when the row itself is collapsed.
+                if let Some(detail) = b.details.get_mut(&key) {
+                    detail.pipeline_waiting = detail.loading;
+                }
                 true
             });
             if !ok {
@@ -523,7 +528,72 @@ fn waiting() -> Div {
     ))
 }
 
+#[test]
+fn warmup_skips_current_rows_and_prioritizes_distinct_visited_items() {
+    let mut board = Board::default();
+    let row = |id| Arc::new(json!({"id":id, "updatedAt":"now"}));
+    let current = row("current");
+    let visited = row("visited");
+    let first = row("first");
+    let last = row("last");
+    board.details.insert(
+        "current".into(),
+        Detail {
+            visits: 9,
+            version: "now".into(),
+            ..Default::default()
+        },
+    );
+    board.details.insert(
+        "visited".into(),
+        Detail {
+            visits: 3,
+            version: "now".into(),
+            state: "PENDING".into(),
+            ..Default::default()
+        },
+    );
+    let selected = board.warm_candidates([&current, &first, &last, &visited, &visited].into_iter());
+    assert_eq!(selected, vec![visited, first]);
+}
+
 impl Board {
+    fn detail_displayed(&self, key: &str) -> bool {
+        self.open_row
+            .as_ref()
+            .is_some_and(|row| row.splitn(3, '-').nth(2) == Some(key))
+            || self.tabs.items().any(|item| text(item, "id") == key)
+    }
+
+    fn warm_candidates<'a>(&self, visible: impl Iterator<Item = &'a Arc<V>>) -> Vec<Arc<V>> {
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        for item in visible {
+            let id = text(item, "id");
+            if id.is_empty() || !seen.insert(id) {
+                continue;
+            }
+            let detail = self.details.get(id);
+            if detail.is_some_and(|d| {
+                d.version == text(item, "updatedAt")
+                    && d.sha == text(item, "headRefOid")
+                    && d.state == text(checks(item), "state")
+            }) {
+                continue;
+            }
+            let visits = detail.map_or(0, |d| d.visits);
+            let position = candidates.partition_point(|(count, _)| *count >= visits);
+            if position < 2 {
+                candidates.insert(position, (visits, item));
+                candidates.truncate(2);
+            }
+        }
+        candidates
+            .into_iter()
+            .map(|(_, item)| item.clone())
+            .collect()
+    }
+
     pub(super) fn warm_visible(&mut self, cx: &mut Context<Self>) {
         if self.busy
             || self.tab != 0
@@ -537,23 +607,15 @@ impl Board {
         let candidates = {
             let bounds = self.row_bounds.borrow();
             let rows = self.rows.borrow();
-            let mut visible: Vec<_> = rows
-                .0
-                .iter()
-                .filter(|(key, _)| bounds.get(key).is_some_and(|b| b.intersects(&view)))
-                .map(|(_, item)| item.clone())
-                .collect();
-            visible.sort_by_key(|item| {
-                std::cmp::Reverse(self.details.get(text(item, "id")).map_or(0, |d| d.visits))
-            });
-            visible
+            self.warm_candidates(
+                rows.0
+                    .iter()
+                    .filter(|(key, _)| bounds.get(key).is_some_and(|b| b.intersects(&view)))
+                    .map(|(_, item)| item),
+            )
         };
-        for item in candidates.into_iter().take(2) {
-            if self.details.get(text(&item, "id")).is_none_or(|d| {
-                d.version != text(&item, "updatedAt") || d.sha != text(&item, "headRefOid")
-            }) {
-                self.refresh_detail(&item, cx);
-            }
+        for item in candidates {
+            self.refresh_detail(&item, cx);
         }
     }
 
@@ -607,7 +669,13 @@ impl Board {
         detail.state = state.to_owned();
         detail.loading = true;
         detail.refresh_error = None;
-        detail.requested = Some(Self::loading_started(cx));
+        let pending_key = key.clone();
+        detail.requested = Some(Self::loading_started_if(cx, move |b, start| {
+            b.details
+                .get(&pending_key)
+                .is_some_and(|d| d.loading && d.requested == Some(start))
+                && b.detail_displayed(&pending_key)
+        }));
         detail.generation += 1;
         let generation = detail.generation;
         if detail.sha != text(item, "headRefOid") {
@@ -657,23 +725,9 @@ impl Board {
                         .map(str::to_owned)
                         .collect();
                     if !urls.is_empty() {
-                        let client = owner.clone();
-                        let task = cx.background_spawn(async move {
-                            load_avatars(&client, urls.iter().map(String::as_str))
-                        });
+                        let urls: Vec<_> = urls.into_iter().collect();
                         cx.spawn(async move |this, cx| {
-                            let images = task.await;
-                            let _ = this.update(cx, |b, cx| {
-                                if !b
-                                    .api
-                                    .as_ref()
-                                    .is_some_and(|current| Arc::ptr_eq(current, &owner))
-                                {
-                                    return;
-                                }
-                                b.avatars.extend(images);
-                                cx.notify()
-                            });
+                            avatar_batch(&this, cx, &owner, &urls).await;
                         })
                         .detach();
                     }
@@ -686,23 +740,35 @@ impl Board {
                 } else {
                     detail.comments = Some(result);
                 }
-                cx.notify()
+                if std::mem::take(&mut detail.pipeline_waiting) || b.detail_displayed(&key) {
+                    cx.notify()
+                }
             });
         })
         .detach();
     }
     pub(super) fn sync_details(&mut self, cx: &mut Context<Self>) {
+        if self.details.is_empty() {
+            return;
+        }
         let data = self.data.clone();
         let mut reload = vec![];
         let mut active = None;
+        // Keep the first match, just like the dashboard's assigned/reviews/tab lookup.
+        let mut items = HashMap::new();
+        for item in data
+            .assigned
+            .iter()
+            .chain(&data.reviews)
+            .chain(self.tabs.items())
+        {
+            let id = text(item, "id");
+            if self.details.contains_key(id) {
+                items.entry(id).or_insert(item);
+            }
+        }
         self.details.retain(|id, d| {
-            let Some(item) = data
-                .assigned
-                .iter()
-                .chain(&data.reviews)
-                .chain(self.tabs.items())
-                .find(|v| text(v, "id") == id)
-            else {
+            let Some(&item) = items.get(id.as_str()) else {
                 return d.outgoing.is_some();
             };
             if self
@@ -776,7 +842,13 @@ impl Board {
         let sha = text(&item, "headRefOid").to_string();
         detail.sha = sha.clone();
         detail.loading_files = true;
-        detail.files_started = Some(Self::loading_started(cx));
+        let pending_key = key.to_owned();
+        detail.files_started = Some(Self::loading_started_if(cx, move |b, start| {
+            b.details
+                .get(&pending_key)
+                .is_some_and(|d| d.loading_files && d.files_started == Some(start))
+                && b.detail_displayed(&pending_key)
+        }));
         detail.files = None;
         let id = key.to_string();
         let owner = api.clone();

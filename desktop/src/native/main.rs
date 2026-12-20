@@ -69,7 +69,7 @@ fn row() -> Div {
 fn col() -> Div {
     div().flex().flex_col()
 }
-const SIDEBAR_WIDTH: f32 = 48.;
+const SIDEBAR_WIDTH: f32 = 40.;
 const CONTENT_INSET: f32 = 8.;
 const CONTENT_BORDER: f32 = 1.;
 const PAGE_TOP: f32 = 32.;
@@ -93,28 +93,16 @@ impl Board {
 
 fn sidebar_icon(name: &str, color: u32) -> gpui::Svg {
     let path = match name {
-        "home" => {
-            "M2 10.1 10.7 2.8a2 2 0 0 1 2.6 0L22 10.1a1.2 1.2 0 0 1-.8 2.1H20v7.3a2 2 0 0 1-2 2h-4V15a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v6.5H6a2 2 0 0 1-2-2v-7.3H2.8a1.2 1.2 0 0 1-.8-2.1Z"
-        }
-        "chat" => {
-            "M5 3h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z M6 8v2h12V8Z M6 12v2h8v-2Z"
-        }
-        "notes" => {
-            "M5 2h10l5 5v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm9 2v5h5ZM7 11v2h9v-2Zm0 4v2h7v-2Z"
-        }
-        "notifications" => {
-            "M12 1a2 2 0 0 1 2 2v.35A7 7 0 0 1 19 10v3.2l2.1 3.2A1.35 1.35 0 0 1 20 18.5H4a1.35 1.35 0 0 1-1.1-2.1L5 13.2V10a7 7 0 0 1 5-6.65V3a2 2 0 0 1 2-2ZM9 20a3 3 0 0 0 6 0Z"
-        }
+        "home" => "M3 10 12 2.8 21 10v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z",
         "docker" => {
-            "M2 9h4v4H2zm5 0h4v4H7zm5 0h4v4h-4zM7 4h4v4H7zm5 0h4v4h-4zM1 14h16c2 0 2-2 2-4 2 .3 3 1.6 3 3h2c-.7 2-2 3-4 3-2 4-6 6-11 6-4 0-7-3-8-8Z"
+            "M2 13h14q2 0 2-4 2 .5 2.5 3H23l-3.5 3Q17 21 10 21 3 21 2 13ZM4 13V9h12v4M8 13V5h4v8"
         }
-        "actions" => "M12 1.5a10.5 10.5 0 1 0 0 21 10.5 10.5 0 1 0 0-21Z M9.5 7v10l8-5Z",
         "settings" => {
             "M9.6 1.5h4.8l.7 2.7 2.2 1.3 2.7-.7 2.4 4.1-2 2v2.2l2 2-2.4 4.1-2.7-.7-2.2 1.3-.7 2.7H9.6l-.7-2.7-2.2-1.3-2.7.7-2.4-4.1 2-2v-2.2l-2-2L4 4.8l2.7.7 2.2-1.3Z M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8Z"
         }
         _ => unreachable!("unknown sidebar icon"),
     };
-    svg().size(px(18.)).flex_none().text_color(rgb(color)).data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="black" fill-rule="evenodd" d="{path}"/></svg>"#).as_bytes())
+    svg().size(px(18.)).flex_none().text_color(rgb(color)).data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d="{path}"/></svg>"#).as_bytes())
 }
 
 fn icon(name: &str, color: u32) -> gpui::Svg {
@@ -167,6 +155,8 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "repo" => {
             r#"<rect x="2.5" y="1.5" width="11" height="13" rx="1.5"/><path d="M5.5 2v12M8 5h3"/>"#
         }
+        "todo" => r#"<circle cx="8" cy="8" r="6.25"/>"#,
+        "review-eye" => r#"<path d="M1 8Q8-3 15 8Q8 19 1 8Z"/><circle cx="8" cy="8" r="2"/>"#,
         "issue" => r#"<circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="8" r="1" fill="black"/>"#,
         "pr" => {
             r#"<circle cx="4" cy="3" r="1.7"/><circle cx="4" cy="13" r="1.7"/><circle cx="12" cy="13" r="1.7"/><path d="M4 5v6M12 11V6q0-3-3-3H8m2-2L8 3l2 2"/>"#
@@ -396,31 +386,8 @@ struct Board {
     models_scroll: gpui::ScrollHandle,
     focus: Option<FocusHandle>,
     avatars: HashMap<String, Arc<gpui::Image>>,
+    pending_avatars: HashSet<String>,
 }
-#[test]
-fn linked_rows_share_one_editable_status_across_filters() {
-    let issue = Arc::new(json!({"id":"I","number":1}));
-    let pull = Arc::new(json!({"__typename":"PullRequest","id":"P",
-        "closingIssuesReferences":{"nodes":[{"id":"I"}]},
-        "projectItems":{"nodes":[{"status":{"name":"Ready"}}]}}));
-    let mut board = Board {
-        data: Arc::new(Overview {
-            assigned: vec![issue.clone(), pull.clone()],
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    assert_eq!(board.status_sources()["I"], Some(&pull));
-    assert_eq!(board.status_sources()["P"], None);
-    board
-        .edits
-        .status
-        .insert("I".into(), (1, json!({"name":"Done"})));
-    assert_eq!(board.status_sources()["I"], Some(&issue));
-    board.filter = 2;
-    assert_eq!(board.status_sources()["P"], Some(&issue));
-}
-
 fn tooltip_panel() -> Div {
     col()
         .bg(rgb(SURFACE))
@@ -435,6 +402,26 @@ fn tooltip_panel() -> Div {
 }
 fn tooltip_label(title: impl Into<gpui::SharedString>, color: u32) -> Div {
     tooltip_panel().child(label(title, color, 13.).line_height(px(20.)))
+}
+fn keycap(key: &'static str) -> Div {
+    label(key, MUTED, 11.)
+        .flex_none()
+        .line_height(px(17.))
+        .min_w(px(19.))
+        .text_center()
+        .bg(rgb(BG))
+        .border_1()
+        .border_color(rgb(CONTROL_LINE))
+        .rounded(px(SMALL_RADIUS))
+        .px(px(5.))
+}
+fn shortcut_tip(title: &'static str, key: &'static str) -> Div {
+    tooltip_panel().child(
+        row()
+            .gap(px(12.))
+            .child(label(title, FG, CONTROL))
+            .child(keycap(key)),
+    )
 }
 struct ReviewTip(String, String, u32);
 impl Render for ReviewTip {
@@ -544,17 +531,77 @@ fn cached_viewer_avatar(api: &api::Backend, data: &Overview) -> Option<(String, 
     Some((url.to_owned(), avatar_image(bytes)))
 }
 
-fn load_avatars<'a>(
-    api: &api::Backend,
-    urls: impl IntoIterator<Item = &'a str>,
-) -> HashMap<String, Arc<gpui::Image>> {
-    let queue = std::sync::Mutex::new(
-        urls.into_iter()
+// Reserve only the current batch so a visible comment can jump ahead of queued avatars.
+impl Board {
+    fn reserve_avatars(&mut self, urls: &[String]) -> Vec<String> {
+        urls.iter()
             .filter(|url| url.starts_with("https://avatars.githubusercontent.com/"))
-            .collect::<HashSet<_>>()
-            .into_iter(),
-    );
-    let count = queue.lock().unwrap().len().min(4);
+            .filter(|url| !self.avatars.contains_key(*url))
+            .filter(|url| self.pending_avatars.insert((*url).clone()))
+            .cloned()
+            .collect()
+    }
+}
+
+async fn avatar_batch(
+    board: &gpui::WeakEntity<Board>,
+    cx: &mut gpui::AsyncApp,
+    api: &Arc<api::Backend>,
+    urls: &[String],
+) -> bool {
+    let current = |b: &Board| b.api.as_ref().is_some_and(|owner| Arc::ptr_eq(owner, api));
+    let Ok(Some(batch)) = board.update(cx, |b, _| current(b).then(|| b.reserve_avatars(urls)))
+    else {
+        return false;
+    };
+    if batch.is_empty() {
+        return true;
+    }
+    let owner = api.clone();
+    let (batch, images) = cx
+        .background_spawn(async move {
+            let images = load_avatars(&owner, &batch);
+            (batch, images)
+        })
+        .await;
+    board
+        .update(cx, |b, cx| {
+            if !current(b) {
+                return false;
+            }
+            for url in batch {
+                b.pending_avatars.remove(&url);
+            }
+            if !images.is_empty() {
+                b.avatars.extend(images);
+                cx.notify();
+            }
+            true
+        })
+        .unwrap_or(false)
+}
+
+#[test]
+fn avatar_batches_skip_duplicates_cached_and_external_urls() {
+    let mut board = Board::default();
+    let url = "https://avatars.githubusercontent.com/u/123".to_owned();
+    let urls = vec![
+        url.clone(),
+        url.clone(),
+        "https://example.com/avatar".into(),
+    ];
+    assert_eq!(board.reserve_avatars(&urls), vec![url.clone()]);
+    assert!(board.reserve_avatars(&urls).is_empty());
+    board.pending_avatars.remove(&url);
+    assert_eq!(board.reserve_avatars(&urls), vec![url.clone()]);
+    board.pending_avatars.clear();
+    board.avatars.insert(url, avatar_image(vec![]));
+    assert!(board.reserve_avatars(&urls).is_empty());
+}
+
+fn load_avatars(api: &api::Backend, urls: &[String]) -> HashMap<String, Arc<gpui::Image>> {
+    let queue = std::sync::Mutex::new(urls.iter().map(String::as_str));
+    let count = urls.len().min(4);
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..count)
             .map(|_| {
@@ -601,7 +648,11 @@ impl Board {
         .detach();
         board.init_fields(cx);
         board.refresh(cx);
-        board.init_usage(cx);
+        // Give the first frame and GitHub authentication priority over auxiliary services.
+        cx.on_next_frame(window, |board, _, cx| {
+            board.init_usage(cx);
+            board.watch_docker(cx);
+        });
         let owner = cx.weak_entity();
         window.on_window_should_close(cx, move |_window, cx| {
             owner
@@ -624,7 +675,6 @@ impl Board {
         });
         board.watch_chat_input(window, cx);
         board.start_polling(window, cx);
-        board.watch_docker(cx);
         board
     }
     fn login(&mut self, cx: &mut Context<Self>) {
@@ -1064,7 +1114,7 @@ impl Board {
         if self.panel.is_empty() && self.note_key(e, window, cx) {
             return;
         }
-        if self.palette_key(&e.keystroke, window.viewport_size().height, cx) {
+        if self.palette_key(&e.keystroke, content_size(window).height, cx) {
             return;
         }
         let typing = self.field_focused(window, cx);

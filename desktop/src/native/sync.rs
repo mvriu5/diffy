@@ -34,12 +34,19 @@ impl Polling {
 pub(super) const LOADING_DELAY: Duration = Duration::from_millis(240);
 
 impl Board {
-    pub(super) fn loading_started(cx: &mut Context<Self>) -> Instant {
+    pub(super) fn loading_started_if(
+        cx: &mut Context<Self>,
+        pending: impl FnOnce(&Self, Instant) -> bool + 'static,
+    ) -> Instant {
         let start = Instant::now();
         let timer = cx.background_executor().timer(LOADING_DELAY);
         cx.spawn(async move |this, cx| {
             timer.await;
-            let _ = this.update(cx, |_, cx| cx.notify());
+            let _ = this.update(cx, |b, cx| {
+                if pending(b, start) {
+                    cx.notify();
+                }
+            });
         })
         .detach();
         start
@@ -116,7 +123,10 @@ impl Board {
         self.busy = true;
         self.error = None;
         self.polling.begin();
-        Self::loading_started(cx);
+        let refresh = self.polling.last;
+        Self::loading_started_if(cx, move |b, _| {
+            b.polling.refreshing && b.polling.last == refresh
+        });
         let seq = self.edits.seq;
         cx.notify();
         let current = self.api.clone();
@@ -235,6 +245,7 @@ impl Board {
                         b.panel.clear();
                         b.details.clear();
                         b.avatars.clear();
+                        b.pending_avatars.clear();
                         b.open_row = None;
                     }
                     Ok(Some((api, mut data, avatar))) => {
@@ -256,6 +267,7 @@ impl Board {
                             b.edits = Default::default();
                             b.pending_pulls = Default::default();
                             b.avatars.clear();
+                            b.pending_avatars.clear();
                             b.details.clear();
                             b.open_row = None;
                             b.form = Default::default();
@@ -326,30 +338,7 @@ impl Board {
                             let first = usize::from(urls.first() == Some(&viewer_url));
                             let (viewer, others) = urls.split_at(first);
                             for chunk in viewer.chunks(1).chain(others.chunks(12)) {
-                                let owner = api.clone();
-                                let batch = chunk.to_vec();
-                                let images = cx
-                                    .background_spawn(async move {
-                                        load_avatars(&owner, batch.iter().map(String::as_str))
-                                    })
-                                    .await;
-                                if !this
-                                    .update(cx, |b, cx| {
-                                        if !b
-                                            .api
-                                            .as_ref()
-                                            .is_some_and(|current| Arc::ptr_eq(current, &api))
-                                        {
-                                            return false;
-                                        }
-                                        if !images.is_empty() {
-                                            b.avatars.extend(images);
-                                            cx.notify();
-                                        }
-                                        true
-                                    })
-                                    .unwrap_or(false)
-                                {
+                                if !avatar_batch(&this, cx, &api, chunk).await {
                                     break;
                                 }
                             }

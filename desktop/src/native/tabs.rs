@@ -966,7 +966,12 @@ impl Board {
         cx: &mut Context<Self>,
     ) {
         if let Some(page) = self.tabs.by_id(id) {
-            page.started = Some(Self::loading_started(cx));
+            page.started = Some(Self::loading_started_if(cx, move |b, start| {
+                b.tabs.pages.iter().any(|page| {
+                    page.id == id && page.started == Some(start)
+                        && page.review.as_ref().is_some_and(|review| !review.loaded)
+                })
+            }));
         }
         let client = api.clone();
         let pull = item.clone();
@@ -1082,7 +1087,11 @@ impl Board {
             return;
         }
         page.loading = true;
-        page.started = Some(Self::loading_started(cx));
+        page.started = Some(Self::loading_started_if(cx, move |b, start| {
+            b.tabs.pages.iter().any(|page| {
+                page.id == id && page.loading && page.started == Some(start)
+            })
+        }));
         page.error = None;
         let id = page.id;
         let target = page.target.clone();
@@ -1459,20 +1468,16 @@ impl Board {
                 .justify_center()
                 .rounded(px(7.))
                 .bg(motion::blend(
-                    if active { ACTIVE } else { BG },
-                    HOVER,
+                    if active { ACTIVE } else { SURFACE },
+                    if active { ACTIVE } else { HOVER },
                     frame.hover,
                 ))
                 .opacity(frame.appear)
                 .top(px(6. * (1. - frame.appear)))
                 .when(!paired && width >= 6., |el| {
                     el.border_1().border_color(motion::blend(
-                        if active { CONTROL_LINE } else { LINE },
-                        if active {
-                            self.accent.light
-                        } else {
-                            CONTROL_LINE
-                        },
+                        if active { LINE } else { SURFACE },
+                        CONTROL_LINE,
                         frame.hover,
                     ))
                 })
@@ -1567,6 +1572,8 @@ impl Board {
                     el.child(
                         dismiss()
                             .size(px(20.))
+                            .opacity(if active { 1. } else { frame.hover })
+                            .focus_visible(|s| s.opacity(1.))
                             .id(("close-tab", id))
                             .on_click(cx.listener(move |b, _, _, cx| {
                                 cx.stop_propagation();

@@ -42,7 +42,7 @@ pub(crate) fn loading_lines(lines: usize) -> Div {
     col().flex_none().w_full().child(motion::loading(list))
 }
 pub(crate) fn dashboard_placeholder() -> Div {
-    skeleton_rows(false, col().gap(px(GROUP_GAP)))
+    skeleton_rows(false, col().gap(px(DASHBOARD_GAP)))
 }
 pub(crate) fn skeleton(actions: bool) -> Div {
     let list = col().gap(px(GROUP_GAP)).child(
@@ -65,7 +65,6 @@ fn skeleton_rows(actions: bool, mut list: Div) -> Div {
                 row()
                     .h(px(ROW_HEIGHT))
                     .px(px(INSET))
-                    .bg(rgb(SURFACE))
                     .gap(px(10.))
                     .child(bone(12., 12.))
                     .child(bone(142., 13.))
@@ -99,7 +98,11 @@ fn skeleton_rows(actions: bool, mut list: Div) -> Div {
                             .when(actions, |el| el.child(bone(170., 10.))),
                     )
                     .child(div().flex_1())
-                    .child(bone(86., 20.).rounded_full())
+                    .when(actions, |el| el.child(bone(86., 20.).rounded_full()))
+                    .when(!actions, |el| {
+                        el.child(bone(12., 12.).rounded_full())
+                            .child(bone(56., 10.))
+                    })
                     .when(!actions, |el| el.child(bone(8., 8.).rounded_full()))
                     .child(bone(12., 12.)),
             )

@@ -215,7 +215,9 @@ impl Board {
         let login = text(&self.data.viewer, "login").to_owned();
         self.feed.menu = false;
         self.feed.loading = true;
-        self.feed.checked = Some(Self::loading_started(cx));
+        self.feed.checked = Some(Self::loading_started_if(cx, |b, start| {
+            b.feed.loading && b.feed.checked == Some(start)
+        }));
         if subset.is_none() {
             self.feed.last = Some(Instant::now());
             self.feed.error = None;

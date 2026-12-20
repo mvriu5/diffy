@@ -228,7 +228,8 @@ impl Board {
         #[cfg(windows)]
         if dirs::config_dir().is_some_and(|dir| dir.join("Gitboard/docker-ubuntu").is_file()) {
             self.docker.engine = Engine::Ubuntu;
-            self.docker.engine.keep_ubuntu_running();
+            cx.background_spawn(async { Engine::Ubuntu.keep_ubuntu_running() })
+                .detach();
         }
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {

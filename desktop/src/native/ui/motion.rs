@@ -2,10 +2,10 @@ use super::*;
 use gpui::{Animation, AnimationExt};
 use std::time::Duration;
 
-pub(crate) const HOVER_MS: u64 = 100;
+pub(crate) const HOVER_MS: u64 = 120;
 pub(crate) const COLOR_MS: u64 = 120;
 pub(crate) const FOLD_MS: u64 = 180;
-pub(crate) const DIALOG_MS: u64 = 200;
+pub(crate) const DIALOG_MS: u64 = 180;
 const POPUP_MS: u64 = 150;
 const TAB_MS: u64 = 150;
 fn ease(ms: u64) -> Animation {
@@ -265,7 +265,9 @@ pub(crate) fn emblem(symbol: &'static str, accent: settings::Accent) -> Div {
 
 pub(crate) fn page(view: Div, tab: usize) -> impl IntoElement {
     view.with_animation(("arrive", tab), ease(TAB_MS), |el, t| {
-        el.relative().top(px(5. * (1. - t))).opacity(t)
+        el.relative()
+            .top(px(2. * (1. - t)))
+            .opacity(0.65 + 0.35 * t)
     })
 }
 pub(crate) fn reveal(view: Div) -> impl IntoElement {
@@ -277,7 +279,7 @@ pub(crate) fn loading(view: Div) -> impl IntoElement {
         Animation::new(Duration::from_millis(1400))
             .repeat_synced()
             .with_max_fps(30.),
-        |el, t| el.opacity(0.78 + 0.22 * (t * std::f32::consts::TAU).cos()),
+        |el, t| el.opacity(0.72 + 0.14 * (t * std::f32::consts::TAU).cos()),
     )
 }
 pub(crate) fn file(view: Div, index: usize) -> impl IntoElement {

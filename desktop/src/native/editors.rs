@@ -299,6 +299,29 @@ pub(super) fn status_color(color: &str) -> u32 {
     }
 }
 
+fn status_symbol(name: &str, color: u32) -> (&'static str, u32) {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "todo" | "to do" => ("todo", MUTED),
+        "in progress" => ("appearance", GOLD),
+        "in review" | "review" => ("review-eye", 0xb589fa),
+        "done" | "completed" => ("check", color),
+        _ => ("todo", color),
+    }
+}
+
+fn status_mark(name: &str, color: u32) -> Div {
+    let (symbol, tint) = status_symbol(name, color);
+    row().flex_none().child(icon(symbol, tint).size(px(13.)))
+}
+
+#[test]
+fn status_symbols_preserve_custom_project_colors() {
+    assert_eq!(status_symbol("To Do", GREEN), ("todo", MUTED));
+    assert_eq!(status_symbol("in PROGRESS", GREEN), ("appearance", GOLD));
+    assert_eq!(status_symbol("In review", GREEN).0, "review-eye");
+    assert_eq!(status_symbol("Blocked", RED), ("todo", RED));
+}
+
 // ---------- state ----------
 
 #[derive(PartialEq, Clone, Copy)]
@@ -1144,12 +1167,12 @@ impl Board {
             row()
                 .w_full()
                 .h(px(20.))
-                .px(px(6.))
-                .justify_center()
+                .px(px(3.))
+                .gap(px(4.))
                 .rounded(px(SMALL_RADIUS))
-                .bg(tinted(color, 0x1c))
+                .child(status_mark(text(status, "name"), color))
                 .child(
-                    label(text(status, "name").to_owned(), color, BADGE)
+                    label(text(status, "name").to_owned(), MUTED, BADGE)
                         .min_w_0()
                         .truncate(),
                 )
@@ -1238,8 +1261,8 @@ impl Board {
                             .bg(rgb(SURFACE))
                             .border_1()
                             .border_color(rgb(CONTROL_LINE))
-                            .rounded(px(CARD_RADIUS))
-                            .shadow_lg()
+                            .rounded(px(DIALOG_RADIUS))
+                            .shadow_md()
                             .text_size(px(13.))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_mouse_down_out(cx.listener(|b, _, _, cx| {
@@ -1296,7 +1319,7 @@ impl Board {
                         Self::menu_row(
                             name.clone(),
                             ("status-option", i),
-                            Some(dot(status_color(color)).size(px(7.))),
+                            Some(status_mark(name, status_color(color))),
                         )
                         .when(lit, |el| el.bg(rgb(ACTIVE)))
                         .when(*name == current, |el| {
@@ -1345,7 +1368,7 @@ impl Board {
                             Self::menu_row(
                                 name.clone(),
                                 ("project-option", n),
-                                Some(dot(status_color(color)).size(px(7.))),
+                                Some(status_mark(name, status_color(color))),
                             )
                             .when(lit, |el| el.bg(rgb(ACTIVE)))
                             .when(!e.busy, |el| {

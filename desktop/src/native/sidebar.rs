@@ -2,6 +2,32 @@ use super::*;
 use gpui::{canvas, fill, point};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
+fn filled_icon(name: &str, color: u32) -> gpui::Svg {
+    let path = match name {
+        "home" => {
+            "M2 10.1 10.7 2.8a2 2 0 0 1 2.6 0L22 10.1a1.2 1.2 0 0 1-.8 2.1H20v7.3a2 2 0 0 1-2 2h-4V15a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v6.5H6a2 2 0 0 1-2-2v-7.3H2.8a1.2 1.2 0 0 1-.8-2.1Z"
+        }
+        "chat" => {
+            "M5 3h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z M6 8v2h12V8Z M6 12v2h8v-2Z"
+        }
+        "notes" => {
+            "M5 2h10l5 5v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm9 2v5h5ZM7 11v2h9v-2Zm0 4v2h7v-2Z"
+        }
+        "notifications" => {
+            "M12 1a2 2 0 0 1 2 2v.35A7 7 0 0 1 19 10v3.2l2.1 3.2A1.35 1.35 0 0 1 20 18.5H4a1.35 1.35 0 0 1-1.1-2.1L5 13.2V10a7 7 0 0 1 5-6.65V3a2 2 0 0 1 2-2ZM9 20a3 3 0 0 0 6 0Z"
+        }
+        "docker" => {
+            "M2 9h4v4H2zm5 0h4v4H7zm5 0h4v4h-4zM7 4h4v4H7zm5 0h4v4h-4zM1 14h16c2 0 2-2 2-4 2 .3 3 1.6 3 3h2c-.7 2-2 3-4 3-2 4-6 6-11 6-4 0-7-3-8-8Z"
+        }
+        "actions" => "M12 1.5a10.5 10.5 0 1 0 0 21 10.5 10.5 0 1 0 0-21Z M9.5 7v10l8-5Z",
+        "settings" => {
+            "M9.6 1.5h4.8l.7 2.7 2.2 1.3 2.7-.7 2.4 4.1-2 2v2.2l2 2-2.4 4.1-2.7-.7-2.2 1.3-.7 2.7H9.6l-.7-2.7-2.2-1.3-2.7.7-2.4-4.1 2-2v-2.2l-2-2L4 4.8l2.7.7 2.2-1.3Z M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8Z"
+        }
+        _ => unreachable!("unknown sidebar icon"),
+    };
+    svg().size(px(18.)).flex_none().text_color(rgb(color)).data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="black" fill-rule="evenodd" d="{path}"/></svg>"#).as_bytes())
+}
+
 #[derive(Clone, Copy)]
 struct Flight {
     page: usize,
@@ -12,7 +38,7 @@ struct Flight {
 
 impl Flight {
     fn position(self, now: Instant) -> (f32, f32) {
-        let t = (now.duration_since(self.start).as_secs_f32() / 0.20).min(1.);
+        let t = (now.duration_since(self.start).as_secs_f32() / 0.18).min(1.);
         let p = 1. - (1. - t).powi(4) * (1. + 4. * t);
         (self.from + (self.to - self.from) * p, t)
     }
@@ -53,20 +79,18 @@ impl Indicator {
                 // Keep the trailing end between the previous and current positions.
                 let limit = 26. * 4. * t * (1. - t);
                 let stretch = (flight.from - y).clamp(-limit, limit);
-                let x = bounds.origin.x - px(4.);
-                for (width, extra, alpha) in [(6., 2., 16), (4., 1., 38), (2.5, 0., 245)] {
-                    let half = 6. + extra + stretch.abs() * 0.5;
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(x - px(width * 0.5), px(y + stretch * 0.5 - half)),
-                                size(px(width), px(2. * half)),
-                            ),
-                            tinted(accent.light, alpha),
-                        )
-                        .corner_radii(px(width * 0.5)),
-                    );
-                }
+                let x = bounds.origin.x - px(2.);
+                let half = 7. + stretch.abs() * 0.5;
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            point(x - px(1.), px(y + stretch * 0.5 - half)),
+                            size(px(2.), px(2. * half)),
+                        ),
+                        rgb(accent.light),
+                    )
+                    .corner_radii(px(1.)),
+                );
             },
         )
         .absolute()
@@ -103,6 +127,7 @@ impl Board {
         if self.tabs.current().is_some() {
             self.navigation.0.set(None);
         }
+        let short = content_size(_window).height < px(420.);
         let mut rail = col()
             .absolute()
             .left_0()
@@ -111,8 +136,8 @@ impl Board {
             .h_full()
             .flex_none()
             .items_center()
-            .py(px(14.))
-            .gap(px(6.))
+            .py(px(if short { 4. } else { 14. }))
+            .gap(px(if short { 1. } else { 6. }))
             .bg(rgb(SURFACE));
         // Windows already shows Pip in its custom title bar.
         #[cfg(not(windows))]
@@ -131,6 +156,16 @@ impl Board {
             (7, "settings", "Settings"),
             (profile::PAGE, "profile", "Profile"),
         ] {
+            if !short && name == "actions" {
+                rail = rail.child(
+                    div()
+                        .flex_none()
+                        .my(px(3.))
+                        .w(px(16.))
+                        .h(px(1.))
+                        .bg(rgb(LINE)),
+                );
+            }
             if name == "notifications" {
                 rail = rail.child(div().flex_1());
                 for provider in ["codex", "claude"] {
@@ -151,7 +186,9 @@ impl Board {
             } else {
                 0.
             };
-            let control = row()
+            let control = button_base()
+                .px_0()
+                .when(!ready, |el| el.tab_stop(false).cursor_default())
                 .id(("sidebar", index))
                 .active(|s| s.top(px(1.)).opacity(0.8))
                 .when(index == 4, |el| {
@@ -162,13 +199,13 @@ impl Board {
                 })
                 .group(name)
                 .relative()
-                .size(px(32.))
+                .size(px(if short { 28. } else { 32. }))
                 .flex_none()
                 .justify_center()
                 .when(ready, |el| el.cursor_pointer())
                 .rounded(px(BUTTON_RADIUS))
                 .when(active && index != profile::PAGE, |el| {
-                    el.bg(rgb(self.accent.dark))
+                    el.bg(tinted(self.accent.light, 20))
                 })
                 .when(active && name != "notifications", |el| {
                     el.child(self.navigation.marker(index, self.accent))
@@ -177,10 +214,10 @@ impl Board {
                     el.hover(|s| s.bg(rgb(ACTIVE)))
                 })
                 .when(name == "profile", |el| {
-                    el.child(self.avatar(&self.data.viewer).size(px(21.)))
+                    el.child(self.avatar(&self.data.viewer).size(px(24.)))
                 })
                 .when(name != "profile", |el| {
-                    let image = sidebar_icon(name, if active { self.accent.light } else { MUTED })
+                    let image = filled_icon(name, if active { self.accent.light } else { MUTED })
                         .when(ready && !active, |icon| {
                             icon.relative().group_hover(name, move |s| {
                                 s.top(px(-1.5 * lift)).text_color(rgb(FG))
@@ -198,7 +235,7 @@ impl Board {
                 })
                 .when(
                     name == "actions" && self.runs.iter().any(workflows::needs_approval),
-                    |el| el.child(workflows::warning().absolute().top(px(-4.)).right(px(-5.))),
+                    |el| el.child(workflows::warning().absolute().top(px(-4.)).right(px(-3.))),
                 )
                 .when(name == "chat" && self.chat.has_running_agent(), |el| {
                     el.child(
@@ -222,7 +259,7 @@ impl Board {
                         )
                         .absolute()
                         .top(px(-5.))
-                        .right(px(-6.))
+                        .right(px(-3.))
                         .text_center()
                         .font_weight(FontWeight::SEMIBOLD)
                         .min_w(px(18.))

@@ -471,8 +471,11 @@ fn stream_overview(
         .inspect(|(viewer, rows)| publish(SearchPart::Assigned, viewer, rows));
         let (_, reviews) = reviews.join().map_err(|_| "GitHub search failed.")??;
         let (viewer, mut assigned) = assigned?;
+        // Linked PRs depend only on assignments and reviews. Overlap their
+        // fetch with any remaining pages of the authored issue search.
+        let linked = add_linked_pulls(request, &mut assigned, &reviews, &index);
         let (_, authored) = authored.join().map_err(|_| "GitHub search failed.")??;
-        add_linked_pulls(request, &mut assigned, &reviews, &index)?;
+        linked?;
         let mut data = Overview {
             viewer,
             assigned,
@@ -987,6 +990,29 @@ mod performance_tests {
             &json!({"number":1,"title":"Title","url":"https://github.com"}),
         );
         v
+    }
+
+    #[test]
+    fn linked_pulls_can_load_before_authored_search_finishes() {
+        let (sent, received) = std::sync::mpsc::channel();
+        let received = std::sync::Mutex::new(received);
+        let data = overview_with(&|req| {
+            let vars = &req["variables"];
+            if vars["ids"].is_array() {
+                assert_eq!(vars["ids"], json!(["P"]));
+                sent.send(()).unwrap();
+                return Ok(json!({"data":{"nodes":[{"id":"P","__typename":"PullRequest","state":"OPEN"}]}}));
+            }
+            let query = text(vars, "q");
+            if query.contains("author:@me") {
+                received.lock().unwrap().recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+            }
+            let rows = if query.contains("assignee:@me") {
+                json!([{"id":"I","__typename":"Issue","closedByPullRequestsReferences":{"nodes":[{"id":"P"}]}}])
+            } else { json!([]) };
+            Ok(json!({"data":{"search":{"nodes":rows}}}))
+        }, None).unwrap();
+        assert_eq!(data.assigned[1]["id"], "P");
     }
 
     #[test]

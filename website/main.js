@@ -31,7 +31,7 @@ import { mountAppearance } from "./appearance"
 import { mountMotion, mountStory, mountFinale } from "./motion"
 import "./motion.css"
 
-const repo = "https://github.com/mvriu5/gitboard"
+const repo = "https://github.com/mvriu5/diffy"
 const guide = repo + "/blob/HEAD/docs/guide.md"
 const mac =
     '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 1c.2 1.3-.5 2.8-1.3 3.8-.9 1-2.2 1.8-3.6 1.7-.2-1.3.5-2.8 1.4-3.8C14.3 1.8 15.9 1 17 1Zm4.4 16.3c-.5 1.4-1.1 2.5-2 3.7-1 1.4-2 2.3-3.5 2-1.2-.3-1.9-.9-3.6-.9-1.6 0-2.8 1-4 1C6 23.1 3 18.5 2.5 14.3 2 10.1 4.4 7 7.8 6.8c1.7-.1 3.1 1.1 4.4 1.1 1.2 0 3-1.3 4.9-1.2 1.7.1 3.2.7 4.2 2.2-3.8 2.3-3.2 6.9.1 8.4Z"/></svg>'
@@ -156,7 +156,11 @@ function downloads() {
 async function checkRelease() {
     const status = document.querySelector("[role=status]")
     try {
-        const response = await fetch("https://api.github.com/repos/mvriu5/gitboard/releases/latest", { signal: AbortSignal.timeout(6000) })
+        const api = "https://api.github.com/repos/mvriu5/diffy/releases"
+        const signal = AbortSignal.timeout(6000)
+        let response = await fetch(api + "/latest", { signal })
+        const preview = response.status === 404
+        if (preview) response = await fetch(api + "/tags/preview-0.1.0", { signal })
         if (response.status === 404) {
             status.textContent = "No public release available yet."
             return
@@ -167,10 +171,14 @@ async function checkRelease() {
         for (const button of document.querySelectorAll("[data-file]")) {
             if (!assets.some((a) => a.name === button.dataset.file && a.state === "uploaded")) continue
             button.href = repo + "/releases/download/" + encodeURIComponent(tag_name) + "/" + button.dataset.file
-            button.innerHTML = icon(ArrowDownToLine) + " Download for " + button.closest("article").querySelector("h3").textContent
+            button.innerHTML = icon(ArrowDownToLine) + (preview ? " Download preview for " : " Download for ") + button.closest("article").querySelector("h3").textContent
             found++
         }
-        status.textContent = found === 2 ? "Latest release · " + tag_name : "Some installers are not yet available. Check GitHub Releases for builds."
+        if (preview && found) {
+            status.textContent = "Preview 0.1.0 · These builds lack trusted publisher signatures. Windows or macOS may block installation."
+        } else {
+            status.textContent = found === 2 ? "Latest release · " + tag_name : "Some installers are not yet available. Check GitHub Releases for builds."
+        }
     } catch {
         status.textContent = "Couldn’t check the latest build. Visit GitHub Releases to check availability."
     }

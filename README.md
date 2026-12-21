@@ -4,7 +4,7 @@
 
 A native GitHub dashboard for **Windows and macOS**. See which pull requests need your review, which checks failed, and which issues already have a fix in progress.
 
-[Releases](https://github.com/mvriu5/gitboard/releases) · [Development builds](https://github.com/mvriu5/gitboard/actions/workflows/desktop.yml) · [Build from source](docs/guide.md#build-from-source) · [User guide](docs/guide.md)
+[Releases](https://github.com/mvriu5/diffy/releases) · [Development builds](https://github.com/mvriu5/diffy/actions/workflows/desktop.yml) · [Build from source](docs/guide.md#build-from-source) · [User guide](docs/guide.md)
 
 ![Diffy dashboard with two review requests, PR #248 nested under issue #241, and a failed check on PR #187](docs/images/dashboard.jpg)
 

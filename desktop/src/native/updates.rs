@@ -88,7 +88,7 @@ fn get(url: &str, seconds: u64) -> Result<reqwest::blocking::Response> {
 }
 fn latest() -> Result<Option<Release>> {
     let res = get(
-        "https://api.github.com/repos/mvriu5/gitboard/releases/latest",
+        "https://api.github.com/repos/mvriu5/diffy/releases/latest",
         15,
     )?;
     let v: V =
@@ -119,7 +119,7 @@ fn verify(mut input: impl Read, mut out: impl Write, release: &Release) -> Resul
 }
 fn download(r: Release) -> Result<std::path::PathBuf> {
     let url = format!(
-        "https://github.com/mvriu5/gitboard/releases/download/{}/{ASSET}",
+        "https://github.com/mvriu5/diffy/releases/download/{}/{ASSET}",
         r.tag
     );
     let dir = dirs::cache_dir()

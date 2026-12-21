@@ -17,7 +17,7 @@ The download page reads the latest public GitHub release. When a matching asset 
 - `Diffy-macOS-ARM64.pkg`
 - `Diffy-Windows-X64-Setup.exe`
 
-The GitHub repository still uses the original slug. If it moves, update the links in both HTML files, `main.js`, the desktop updater and the project README together.
+Until GitHub returns a stable release, the download page checks the pinned `preview-0.1.0` prerelease and labels its installers with a signing warning. The desktop updater only checks stable releases.
 
 ## Interactive examples
 

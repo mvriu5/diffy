@@ -39,7 +39,7 @@ export function stageCard(step, html) {
 export function footer(brand, guide, repo, download) {
     return `<footer><div class="foot-links">
     <div class="footer-brand">${brand}<a class="credit" href="https://ahsmus.com">by @mvriu5 ${icon(ArrowUpRight)}</a></div>
-    <div><b>Product</b><a href="/#features">Features</a><a href="/#workflow">Workflow</a><a href="/download/">Download</a></div>
+    <div><b>Product</b><a href="/#features">Features</a><a href="/#workflow">Workflow</a><a href="/#privacy">Privacy</a><a href="/download/">Download</a></div>
     <div><b>Resources</b><a href="${guide}">User guide ${icon(ArrowUpRight)}</a><a href="${repo}">GitHub ${icon(ArrowUpRight)}</a><a href="${repo}/releases">Releases ${icon(ArrowUpRight)}</a></div>
     <a class="to-top" href="#" aria-label="Back to top">${icon(ArrowUp)}</a></div>
  ${download ? `<div class="wordmark" aria-hidden="true">${[..."Diffy."].map((l, i) => `<span style="--i:${i}">${l}</span>`).join("")}</div>` : ""}</footer>`
@@ -98,7 +98,9 @@ export function mountSections() {
         { rootMargin: "0px 0px -3% 0px" }
     )
     document
-        .querySelectorAll(".block h2,.agent-copy button,.conversation,.features a,.flow [data-step],.stage,#faq details,.end>*,.foot-links>*,.wordmark")
+        .querySelectorAll(
+            ".block h2,.agent-copy button,.conversation,.features a,.flow [data-step],.stage,.privacy dl>div,.dataflow,#faq details,.end>*,.foot-links>*,.wordmark"
+        )
         .forEach((el) => {
             el.classList.add("reveal")
             observer.observe(el)

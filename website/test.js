@@ -23,6 +23,21 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement.tagName), "BODY")
     assert.equal(await page.locator(".traffic[aria-hidden=true] i").count(), 3)
     assert.equal(await page.locator(".winbuttons,.restore").count(), 0)
+    const status = page.locator(".tour [role=status]")
+    for (const [tour, clicks, outcome] of [
+        [0, 2, /Review submitted/],
+        [1, 2, /old permissions/],
+        [2, 1, /own worktree/],
+    ]) {
+        await page.click('[data-tour="' + tour + '"]')
+        for (let i = 0; i < clicks; i++) await page.click(".window .guide")
+        await status.filter({ hasText: outcome }).waitFor()
+        assert.equal(await page.locator(".window .guide, .tour [aria-pressed=true]").count(), 0)
+    }
+    await page.click('[data-tour="0"]')
+    await page.click('[data-do="page:Docker"]')
+    await status.filter({ hasText: /sample data/ }).waitFor()
+    await page.reload()
     const firstTab = page.locator(".strip .tab").first()
     await firstTab.hover()
     assert.equal(await page.locator(".window .peek, .strip [title]").count(), 0)
@@ -254,6 +269,8 @@ try {
         await page.setViewportSize({ width, height: 844 })
         await page.goto(base)
         assert.equal(await page.locator("main").evaluate((el) => el.scrollWidth > el.clientWidth), false)
+        await page.waitForSelector('.hero .windows:has-text("Download for Windows")')
+        assert.equal(await page.locator(".release-note").count(), 0)
         await page.click(".hero .windows")
         await page.waitForSelector('.selected a[href$=".exe"]')
         for (const file of files) assert.ok((await page.locator('[data-file="' + file + '"]').getAttribute("href")).endsWith("/v1.0.0/" + file))
@@ -268,7 +285,15 @@ try {
     await page.waitForTimeout(500)
     await page.route(api, (route) => route.fulfill({ status: 404 }))
     await page.reload()
-    await page.waitForSelector("text=No public release available yet.")
+    await page.waitForSelector("text=There’s no public release yet.")
+    assert.equal(await page.locator('article a[href*="/actions/workflows/desktop.yml"]').count(), 2)
+    assert.match(await page.locator('[data-os="mac"]').innerText(), /Installer-macOS/)
+    await page.goto(base)
+    assert.equal(await page.locator('.btn:has-text("preview")').count(), 4)
+    assert.equal(await page.locator(".release-note").count(), 2)
+    await page.route(api, (route) => route.fulfill({ status: 500 }))
+    await page.goto(base + "download/")
+    await page.waitForSelector("text=Couldn’t check the latest build.")
     assert.equal(await page.locator('article a[href$="/releases"]').count(), 2)
     assert.deepEqual(errors, [])
     console.log("Diffy website checks passed")

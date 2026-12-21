@@ -17,8 +17,12 @@ The download page reads the latest public GitHub release. When a matching asset 
 - `Diffy-macOS-ARM64.pkg`
 - `Diffy-Windows-X64-Setup.exe`
 
+Without a public release, the home page offers previews and the download page links to successful **Desktop** runs on `main`. Its instructions name the `Installer-macOS` and `Installer-Windows` artifacts, so update `main.js` if the workflow renames them. The buttons switch to downloads once a release contains the matching installer.
+
 The GitHub repository still uses the original slug. If it moves, update the links in both HTML files, `main.js`, the desktop updater and the project README together.
 
 ## Interactive examples
+
+The buttons above the preview start short tours defined in `tour.js`. Each stop selects a control inside the preview, so check the tours when you change it.
 
 The dashboard uses local examples. Search, navigation, reviews, Docker controls and issue creation never modify GitHub or local services. Notes and chat drafts live in the current page. The chat matches example prompts to local replies. Try “Compare build times in a chart” or “Split this across parallel agents”.

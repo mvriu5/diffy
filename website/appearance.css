@@ -195,6 +195,15 @@ html {
     font-size: 15px;
     line-height: 1.55;
 }
+.systems article .preview-steps {
+    margin-top: -12px;
+    font-size: 14px;
+    color: var(--quiet);
+}
+.preview-steps code {
+    font: 13px Mono;
+    color: var(--secondary);
+}
 .systems .btn {
     justify-content: center;
     width: 100%;

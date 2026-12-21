@@ -74,6 +74,7 @@ impl Board {
                                     t.base.clear();
                                 }
                                 t.project = list.first().cloned();
+                                t.project_from_folder = t.project.is_some();
                                 t.notice.clear();
                             }
                             Some(Err(e)) => t.notice = (*e).into(),

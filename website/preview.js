@@ -79,7 +79,17 @@ export function mountPreview() {
     const services = { "web-1": true, "postgres-1": true, "redis-1": false }
     const chats = {}
     function getChat(id) {
-        return (chats[id] ??= { mode: id === "agent" ? "Agent" : "Ask", model: "Codex", project: "orbit/web", context: "", prompt: "", log: {} })
+        return (chats[id] ??= {
+            mode: id === "agent" ? "Agent" : "Ask",
+            model: "Codex",
+            project: id === "Chat" ? "" : "orbit/web",
+            folder: "",
+            full: false,
+            effort: { Codex: 0, "Claude Code": 0 },
+            context: [],
+            prompt: "",
+            log: {},
+        })
     }
     let chart = "Heatmap"
     const options = {},
@@ -365,10 +375,10 @@ export function mountPreview() {
                 return views.profile(chart)
         }
     }
-    function notificationPanel(browsing = false) {
+    function notificationPanel() {
         overlay.className = "overlay floating"
         overlay.hidden = false
-        overlay.innerHTML = '<div class="inbox">' + views.inbox(items, unread, browsing) + "</div>"
+        overlay.innerHTML = '<div class="inbox">' + views.inbox(items, unread) + "</div>"
         win.querySelector("[title=Notifications]").setAttribute("aria-pressed", "true")
     }
     function configure(name) {
@@ -471,8 +481,6 @@ export function mountPreview() {
                     return
                 }
                 return configure("AI")
-            case "history":
-                return notificationPanel(!overlay.querySelector(".inbox").textContent.includes("Activity"))
             case "dismiss":
                 hide()
                 win.focus({ preventScroll: true })
@@ -491,7 +499,10 @@ export function mountPreview() {
             case "ask":
             case "build":
             case "runChat":
-                chat.context = item(id) ? "#" + id + " " + label(id) : label(id)
+                chat.context = [
+                    { kind: item(id) ? (item(id)[4] ? "pr" : "issue") : "source", name: item(id) ? "#" + id + " " + label(id) : label(id) },
+                ]
+                if (item(id) && !chat.folder) chat.project = "orbit/" + item(id)[3]
                 chat.mode = action === "build" ? "Agent" : "Ask"
                 chat.prompt =
                     action === "build"
@@ -502,22 +513,77 @@ export function mountPreview() {
                 show("Chat")
                 win.querySelector(".composer input").focus()
                 return
-            case "attach":
-                return modal("<h4>Attach context</h4>" + items.map((r) => act("context:" + r[0], "#" + r[0] + " " + escapeText(r[1]), "entry")).join(""))
-            case "context":
-                chat.context = "#" + id + " " + label(id)
+            case "attach": {
+                const input = document.createElement("input")
+                input.type = "file"
+                input.multiple = true
+                input.onchange = () => {
+                    for (const file of input.files) chat.context.push({ kind: "file", name: file.name })
+                    show(active, false)
+                }
+                input.click()
+                return
+            }
+            case "sources":
+                return modal(
+                    "<h4>" +
+                        (id === "pr" ? "Pull requests" : "Issues") +
+                        "</h4>" +
+                        items
+                            .filter((r) => Boolean(r[4]) === (id === "pr"))
+                            .map((r) => act("context:" + r[0], "#" + r[0] + " " + escapeText(r[1]), "entry"))
+                            .join("")
+                )
+            case "context": {
+                const name = "#" + id + " " + label(id)
+                if (!chat.context.some((c) => c.name === name)) chat.context.push({ kind: item(id)[4] ? "pr" : "issue", name })
+                if (!chat.project && !chat.folder) chat.project = "orbit/" + item(id)[3]
                 break
+            }
             case "detach":
-                chat.context = ""
+                chat.context.splice(Number(id), 1)
                 break
             case "mode":
-                chat.mode = chat.mode === "Ask" ? "Agent" : "Ask"
+                return modal(
+                    ["Ask", "Plan", "Agent"].map((m) => act("selectMode:" + m, m, "entry")).join("") +
+                        (chat.mode === "Agent" ? act("access", "Full access · " + (chat.full ? "On" : "Off"), "entry") : "")
+                )
+            case "selectMode":
+                chat.mode = id
+                break
+            case "access":
+                if (!chat.full)
+                    return modal(
+                        "<h4>Full access</h4><p>This setting applies only to the simulated agent in this preview.</p>" +
+                            act("allowAccess", "Enable full access", "primary") +
+                            act("dismiss", "Cancel", "mini")
+                    )
+                chat.full = false
+                break
+            case "allowAccess":
+                chat.full = true
                 break
             case "model":
-                chat.model = chat.model === "Codex" ? "Claude Code" : "Codex"
+                modal(views.modelMenu(chat))
+                overlay.classList.add("model-overlay")
+                return
+            case "selectModel":
+                chat.model = id
                 break
             case "project":
-                chat.project = chat.project === "orbit/web" ? "orbit/api" : "orbit/web"
+            case "folder":
+                return modal(
+                    "<h4>" +
+                        (action === "project" ? "Repository" : "Demo folder") +
+                        "</h4>" +
+                        ["web", "api"]
+                            .map((name) => act("workspace:" + action + ":" + name, (action === "project" ? "orbit/" : "~/Projects/") + name, "entry"))
+                            .join("") +
+                        (chat[action] ? act("workspace:clear", action === "project" ? "Clear repository" : "Clear folder", "entry") : "")
+                )
+            case "workspace":
+                chat.project = id === "project" ? "orbit/" + arg : ""
+                chat.folder = id === "folder" ? arg : ""
                 break
             case "prompt":
                 chat.mode = id === "Build" ? "Agent" : "Ask"
@@ -594,7 +660,9 @@ export function mountPreview() {
                         act("dismiss", "Close", "mini")
                 )
             case "signout":
-                return modal("<h3>Preview account</h3><p>This demo uses local examples. No GitHub account is signed in.</p>" + act("dismiss", "Close", "mini"))
+                return modal(
+                    "<h3>Preview account</h3><p>This demo uses local examples. No GitHub account is signed in.</p>" + act("dismiss", "Close", "mini")
+                )
             case "close":
                 return close(id)
             case "others":
@@ -655,7 +723,8 @@ export function mountPreview() {
                 break
             case "status":
                 return modal(
-                    "<h4>Project status</h4>" + ["Todo", "In progress", "In review", "Ready"].map((s) => act("change:" + id + ":" + s, s, "entry")).join("")
+                    "<h4>Project status</h4>" +
+                        ["Todo", "In progress", "In review", "Ready"].map((s) => act("change:" + id + ":" + s, s, "entry")).join("")
                 )
             case "change":
                 item(id)[2] = arg
@@ -710,6 +779,16 @@ export function mountPreview() {
     }
     win.oninput = (e) => {
         const { note, draft, title, task, option } = e.target.dataset
+        if (e.target.matches("[data-effort]")) {
+            const chat = getChat(active)
+            const n = e.target.valueAsNumber
+            chat.effort[chat.model] = n
+            const level = views.efforts[chat.model][n]
+            e.target.setAttribute("aria-valuetext", level)
+            e.target.parentElement.style.setProperty("--level", n / Number(e.target.max))
+            overlay.querySelector("output").textContent = level
+            panes.querySelector('.screen[data-id="' + active + '"] [data-current-effort]').textContent = level
+        }
         if (e.target.matches(".composer input")) getChat(e.target.closest(".screen").dataset.id).prompt = e.target.value
         if (task) done[task] = e.target.checked
         if (option) {
@@ -740,7 +819,7 @@ export function mountPreview() {
         if (form.dataset.form === "chat") {
             let key = form.closest(".screen").dataset.id
             const chat = getChat(key)
-            const q = (chat.context ? chat.context + " · " : "") + value
+            const q = [...chat.context.map((c) => c.name), value].join(" · ")
             const type = /chart|build time|diagram|graph/i.test(q)
                 ? "metrics"
                 : /parallel|agents|split|implement/i.test(q)
@@ -757,9 +836,9 @@ export function mountPreview() {
             if (key === "Chat") {
                 key = "conversation" + Object.keys(views.threads).length
                 views.threads[key] = [value.slice(0, 40), q, answer, type]
-                chats[key] = { ...chat, context: "", prompt: "", log: {} }
+                chats[key] = { ...chat, effort: { ...chat.effort }, context: [], prompt: "", log: {} }
             } else (chat.log[key] ??= []).push([q, answer, type])
-            chat.context = ""
+            chat.context = []
             chat.prompt = ""
             show(key)
             const list = win.querySelector('[data-id="' + key + '"].screen .chat-scroll')

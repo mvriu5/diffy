@@ -124,6 +124,8 @@ pub(super) struct Thread {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     needs_attention: bool,
     project: Option<Project>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    project_from_folder: bool,
     tree: Option<Tree>,
     generation: u64,
     mode: Mode,

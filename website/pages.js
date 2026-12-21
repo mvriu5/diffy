@@ -185,7 +185,9 @@ export function actions(items, current) {
     const statuses = { All: "", Running: "pending", Failed: "fail", Successful: "pass", Waiting: "wait" }
     const filtered = rows.filter((r) => current === "All" || r[4] === statuses[current])
     const nav = Object.entries(statuses)
-        .map(([name, value]) => act("runs:" + name, `${name}<b>${rows.filter((r) => !value || r[4] === value).length}</b>`, current === name ? "chosen" : ""))
+        .map(([name, value]) =>
+            act("runs:" + name, `${name}<b>${rows.filter((r) => !value || r[4] === value).length}</b>`, current === name ? "chosen" : "")
+        )
         .join("")
     return (
         heading("Workflow runs", refresh() + act("runMenu", "•••", "", "Workflow options")) +
@@ -211,7 +213,12 @@ export function docker(services, current) {
                 return fold(icon(Box) + img, `<p>Used by ${name} · linux/amd64 · Built yesterday</p>`, false, ["184 MB", "412 MB", "117 MB"][i])
             if (current === "Volumes")
                 return i
-                    ? fold(icon(Database) + "orbit_" + name.split("-")[0], `<p>Local volume · Attached to ${name}</p>`, false, i === 1 ? "1.2 GB" : "16 MB")
+                    ? fold(
+                          icon(Database) + "orbit_" + name.split("-")[0],
+                          `<p>Local volume · Attached to ${name}</p>`,
+                          false,
+                          i === 1 ? "1.2 GB" : "16 MB"
+                      )
                     : ""
             return `<div class="service"><div>${act("inspect:" + name, `<i class="ci ${on ? "pass" : "pending"}"></i><span>${name}<small>${img} · ${on ? "Up 2 hours" : "Exited"}</small></span>`)}<small>${on ? "0.2% CPU · " + [96, 172, 8][i] + " MB" : "Stopped"}</small>${act("service:" + name, icon(on ? Square : Play), "", on ? "Stop" : "Start")}</div><small>localhost:${port}</small></div>`
         })
@@ -282,7 +289,13 @@ function activity(kind) {
               bins
                   .map(
                       (n, i) =>
-                          '<div title="' + n + ' commits"><i style="height:' + (100 * n) / Math.max(...bins) + '%"></i><small>' + labels[i] + "</small></div>"
+                          '<div title="' +
+                          n +
+                          ' commits"><i style="height:' +
+                          (100 * n) / Math.max(...bins) +
+                          '%"></i><small>' +
+                          labels[i] +
+                          "</small></div>"
                   )
                   .join("") +
               "</div>"
@@ -309,14 +322,12 @@ export function profile(kind) {
  ${fold("My repositories", ["web", "api"].map((repo, i) => act("open:" + repo, symbol("repo") + `<span>orbit/${repo}<small>TypeScript · ${i ? "1h" : "12m"} ago</small></span>Private ${symbol("right")}`, "entry")).join(""), true, "2")}`
 }
 
-export function inbox(items, unread, browsing) {
+export function inbox(items, unread) {
     const recent = [items.find((r) => r[0] === 248), items.find((r) => r[0] === 187)]
     return (
-        heading(
-            (browsing ? "Activity" : "Notifications") + ` <small>${unread} unread</small>`,
-            act("history", browsing ? "Unread" : "History", "mini") + (unread && !browsing ? act("read", "Mark all read") : "")
-        ) +
-        ((browsing ? recent.concat(items.filter((r) => !recent.includes(r))) : recent.slice(0, unread))
+        heading("Notifications" + ` <small>${unread} unread</small>`, unread ? act("read", "Mark all read") : "") +
+        (recent
+            .slice(0, unread)
             .map((r) =>
                 act(
                     "open:" + r[0],
@@ -346,7 +357,9 @@ function themeCards(selected) {
 }
 export function settings(name, provider, win, options) {
     const links = ["Appearance", "Dashboard", "Notifications", "Repositories", "AI"]
-    const controls = links.map((v, i) => act("settings:" + v, icon([Palette, House, Bell, Book, Sparkles][i]) + v, v === name ? "chosen" : "")).join("")
+    const controls = links
+        .map((v, i) => act("settings:" + v, icon([Palette, House, Bell, Book, Sparkles][i]) + v, v === name ? "chosen" : ""))
+        .join("")
     const toggle = (label) =>
         `<label class="option">${label}<input type="checkbox" data-option="${label}" ${options[label] !== false ? "checked" : ""}></label>`
     const body = {
@@ -355,22 +368,57 @@ export function settings(name, provider, win, options) {
  <h4>Images</h4>${["Load GitHub images", "Load external images", "Play animated GIFs"].map(toggle).join("")}<h4>Keyboard shortcuts</h4>${act("search", icon(Search) + " Search and commands · Ctrl K", "mini")}`,
         Dashboard: () => ["Review requested", "Group dependency updates", "Show linked pull requests"].map(toggle).join(""),
         Notifications: () =>
-            ["Review requested alerts", "My pipeline failed", "Pull request approved", "Ready to merge", "New comment", "Mentions"].map(toggle).join(""),
+            ["Review requested alerts", "My pipeline failed", "Pull request approved", "Ready to merge", "New comment", "Mentions"]
+                .map(toggle)
+                .join(""),
         Repositories: () => ["orbit/web", "orbit/api"].map(toggle).join(""),
         AI: () =>
             `<div class="subscription">${act("usage:Codex", "ChatGPT · Codex", provider === "Codex" ? "primary" : "mini")}${act("usage:Claude", "Claude Code", provider === "Claude" ? "primary" : "mini")}${heading("Subscription usage", refresh())}${usagePanel(provider)}</div>`,
     }
     return `<div class="drawer-head">${icon(Settings)} Settings ${act("dismiss", symbol("close"), "", "Close settings")}</div><div class="drawer-body"><div>${controls}</div><div>${name === "Appearance" ? "" : "<h3>" + name + "</h3>"}${body[name]()}</div></div>`
 }
+export const efforts = {
+    Codex: ["Auto", "Low", "Medium", "High", "Extra high", "Max", "Ultra", "Persistent"],
+    "Claude Code": ["Auto", "Low", "Medium", "High", "Max"],
+}
+
+export function modelMenu({ model, effort }) {
+    const levels = efforts[model]
+    const n = effort[model]
+    return `<div class="model-menu">
+        ${Object.keys(efforts)
+            .map((name) => act("selectModel:" + name, name + (name === model ? icon(Check) : ""), "entry"))
+            .join("")}
+        <label>Reasoning effort <output>${levels[n]}</output></label>
+        <div class="effort" style="--level:${n / (levels.length - 1)}">
+            <div>${levels.map((level) => `<i title="${level}"></i>`).join("")}</div>
+            <input type="range" aria-label="Reasoning effort" aria-valuetext="${levels[n]}" min="0" max="${levels.length - 1}" step="1" value="${n}" data-effort>
+        </div>
+        <small>Auto<span>${levels.at(-1)}</span></small>
+    </div>`
+}
 export function chatPage(id, state) {
     const welcome = id === "Chat"
     const reply = (text, kind) =>
         `<div class="reply">${pip(kind === "agent" ? "build" : "idle")}<div>${esc(text)}${kind === "metrics" ? chart() : kind === "agent" ? team() : ""}${kind === "analysis" ? act("open:248", symbol("pr") + " #248 Keyboard shortcuts", "entry") : ""}</div></div>`
-    const { mode, model, project, prompt, context } = state
+    const { mode, model, project, folder, prompt, context, full, effort } = state
+    const dropdown = (action, text) => act(action, text + icon(ChevronDown))
+    const workspace = project
+        ? dropdown("project", icon(GitBranch) + project.split("/").pop())
+        : (folder ? "" : dropdown("project", icon(GitBranch) + "Repo")) + dropdown("folder", icon(Folder) + (folder || "Folder"))
+    const source = (kind, title) => {
+        const count = context.filter((c) => c.kind === kind).length
+        return dropdown("sources:" + kind, symbol(kind) + title + (count ? " (" + count + ")" : ""))
+    }
+    const access = mode === "Agent" ? icon(Shield) + "Agent · " + (full ? "Full access" : "Ask first") : mode
     const examples = ["Explore", "Build", "Review"].map((v, i) => act("prompt:" + v, icon([MessageSquare, PenLine, Shield][i]) + v, "mini")).join("")
     const recent = Object.entries(threads)
         .map(([key, [name]], i) =>
-            act("open:" + key, symbol("discussion") + `<span>${esc(name)}</span><small>${i === 0 ? "Agent · 2m" : "Ask · " + i * 15 + "m"}</small>`, "entry")
+            act(
+                "open:" + key,
+                symbol("discussion") + `<span>${esc(name)}</span><small>${i === 0 ? "Agent · 2m" : "Ask · " + i * 15 + "m"}</small>`,
+                "entry"
+            )
         )
         .join("")
     const body = welcome
@@ -378,6 +426,8 @@ export function chatPage(id, state) {
         : `<div class="bubble">${esc(threads[id][1])}</div>${reply(threads[id][2], threads[id][3] || id)}${(state.log[id] || []).map(([q, a, type]) => `<div class="bubble">${esc(q)}</div>${reply(a, type)}`).join("")}`
     return `<div class="chat"><div class="page-head">${symbol("discussion")}<b>${welcome ? "Chat" : esc(threads[id][0])}</b>${welcome ? "" : act("page:Chat", icon(Plus), "", "New chat")}</div>
  <div class="chat-scroll">${body}</div>
- <form data-form="chat" class="composer">${context ? act("detach", esc(context) + " ×", "mini") : ""}<input required maxlength="500" aria-label="Message" value="${esc(prompt)}" placeholder="${mode === "Agent" ? "Describe a task…" : "Ask a question…"}">
- <div>${act("attach", icon(Plus), "", "Attach context")}${act("mode", mode + icon(ChevronDown))}${act("project", icon(GitBranch) + project)}${act("model", model + icon(ChevronDown))}<button type="submit" class="primary" aria-label="Send message">${icon(ArrowUp)}</button></div></form></div>`
+ <div class="chat-dock">
+ <div class="chat-context">${workspace}${source("pr", "PR")}${source("issue", "Issue")}${dropdown("mode", access)}</div>
+ <form data-form="chat" class="composer">${context.map(({ name }, i) => act("detach:" + i, esc(name) + " ×", "mini")).join("")}<input required maxlength="500" aria-label="Message" value="${esc(prompt)}" placeholder="${mode === "Agent" ? "Describe a task…" : "Ask a question…"}">
+ <div>${act("attach", icon(Plus), "", "Attach files or images")}${dropdown("model", model + `<small data-current-effort>${efforts[model][effort[model]]}</small>`)}<button type="submit" class="primary" aria-label="Send message">${icon(ArrowUp)}</button></div></form></div></div>`
 }

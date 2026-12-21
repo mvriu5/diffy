@@ -1036,6 +1036,7 @@ impl Board {
                             t.base.clear();
                         }
                         t.project = Some(project.clone());
+                        t.project_from_folder = false;
                         t.menu = "";
                         b.save_chat();
                         cx.notify()
@@ -1056,15 +1057,32 @@ impl Board {
         col()
             .child(div().p(px(4.)).child(self.input(Field::ChatSearch)))
             .child(choices)
+            .when(t.project_from_folder, |el| {
+                el.child(
+                    select_option("change-folder", false)
+                        .child(icon("folder", MUTED))
+                        .child("Change folder…")
+                        .on_click(cx.listener(|b, _, _, cx| {
+                            b.chat_mut().menu = "";
+                            b.choose_chat_folder(cx);
+                            cx.notify();
+                        })),
+                )
+            })
             .when(t.project.is_some(), |el| {
                 el.child(div().p(px(4.)).child(self.input(Field::BaseBranch)))
                     .child(
                         select_option("no-project", false)
                             .child(icon("close", DIM))
-                            .child("Clear repository")
+                            .child(if t.project_from_folder {
+                                "Clear folder"
+                            } else {
+                                "Clear repository"
+                            })
                             .on_click(cx.listener(|b, _, _, cx| {
                                 let t = b.chat_mut();
                                 t.project = None;
+                                t.project_from_folder = false;
                                 t.mode = Mode::Ask;
                                 t.compare_model = None;
                                 t.base.clear();
@@ -1347,7 +1365,18 @@ impl Board {
             )
     }
     fn context_bar(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        let mut bar = row().flex_wrap().px(px(8.)).gap(px(2.));
+        // Tuck the bottom edge behind the composer, inset from its rounded corners.
+        let mut bar = row()
+            .flex_wrap()
+            .flex_none()
+            .mx(px(18.))
+            .rounded_t(px(17.))
+            .bg(rgb(HOVER))
+            .px(px(8.))
+            .pt(px(3.))
+            .pb(px(13.))
+            .mb(px(-10.))
+            .gap(px(2.));
         if let Some(tree) = &t.tree {
             bar = bar.child(
                 row()
@@ -1364,14 +1393,26 @@ impl Board {
                         .truncate(),
                     ),
             );
+        } else if let Some(project) = &t.project {
+            let (name, glyph) = if t.project_from_folder {
+                (
+                    project
+                        .path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&project.name),
+                    "folder",
+                )
+            } else {
+                (
+                    project.name.rsplit('/').next().unwrap_or(&project.name),
+                    "repo",
+                )
+            };
+            bar = bar.child(self.dropdown("project", name.into(), glyph, cx));
         } else {
-            let repo = t
-                .project
-                .as_ref()
-                .map(|p| p.name.rsplit('/').next().unwrap_or(&p.name))
-                .unwrap_or("Repo");
             bar = bar
-                .child(self.dropdown("project", repo.into(), "repo", cx))
+                .child(self.dropdown("project", "Repo".into(), "repo", cx))
                 .child(
                     ghost()
                         .id("chat-folder")
@@ -1387,7 +1428,6 @@ impl Board {
         for (name, title, glyph) in [
             ("chat-pr", "PR", "pr"),
             ("chat-issue", "Issue", "issue"),
-            ("context", "Context", "search"),
             ("attached", "Sources", "folder"),
         ] {
             let count = t
@@ -1687,7 +1727,6 @@ impl Board {
             .children(self.selection_prompt(t, cx))
             .child(
                 col()
-                    .gap(px(3.))
                     .when(!t.busy, |el| el.child(self.context_bar(t, cx)))
                     .child(compose),
             );

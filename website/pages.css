@@ -444,12 +444,41 @@
 .window .build-chart {
     max-width: 510px;
 }
-.window .chat .composer {
-    margin: auto auto 0;
+.chat-dock {
+    flex: none;
     width: min(100%, 820px);
+    margin: auto auto 0;
+}
+.chat-context {
+    margin: 0 18px -10px;
+    padding: 3px 8px 13px;
+    background: var(--raised);
+    border-radius: 17px 17px 0 0;
+    display: flex;
+    gap: 2px;
+    flex-wrap: wrap;
+}
+.window .chat-context button {
+    font-size: 13px;
+    color: var(--secondary);
+    padding: 0 8px;
+}
+.window .chat-context button:hover {
+    background: var(--hover);
+}
+.chat-context svg {
+    width: 14px;
+    height: 14px;
+}
+.chat-context svg:last-child {
+    width: 11px;
+    color: var(--quiet);
+}
+.window .chat .composer {
+    position: relative;
     border: 1px solid var(--border);
     background: var(--surface);
-    border-radius: 12px;
+    border-radius: 18px;
     padding: 10px;
     display: block;
 }
@@ -457,6 +486,7 @@
     border-color: var(--accent);
 }
 .composer > input {
+    margin: 0;
     border: none;
     background: none;
     outline: none;
@@ -475,8 +505,125 @@
     width: 14px;
     height: 14px;
 }
-.composer button[type="submit"] {
+.composer button[data-do="model"] {
     margin-left: auto;
+}
+.composer [data-current-effort] {
+    color: var(--quiet);
+    font-size: 12px;
+}
+.window .model-overlay {
+    display: flex;
+    align-items: end;
+    justify-content: center;
+    padding: 12px 12px min(82px, 14%);
+    background: transparent;
+}
+.model-overlay .popup {
+    width: min(100%, 360px);
+    margin: 0;
+    max-height: 100%;
+    overflow: auto;
+    padding: 10px;
+    box-shadow: 0 8px 30px #0003;
+}
+.model-menu label,
+.model-menu small {
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: 12px;
+}
+.model-menu label {
+    border-top: 1px solid var(--edge);
+    padding-top: 10px;
+    margin-top: 6px;
+}
+.model-menu output {
+    color: var(--highlight);
+}
+.effort {
+    position: relative;
+    height: 30px;
+    display: flex;
+    align-items: center;
+}
+.effort > div {
+    margin: 0 8px;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--border);
+    height: 4px;
+    position: relative;
+}
+.effort > div::before,
+.effort > div::after {
+    content: "";
+    position: absolute;
+    background: color-mix(in srgb, var(--highlight) calc(100% * var(--level)), var(--quiet));
+    border-radius: 10px;
+}
+.effort > div::before {
+    height: 100%;
+    width: calc(100% * var(--level));
+}
+.effort > div::after {
+    left: calc(100% * var(--level));
+    transform: translateX(-50%) scale(calc(0.8 + 0.2 * var(--level)));
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--ink);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .effort > div::before,
+    .effort > div::after {
+        transition:
+            left 0.15s ease-out,
+            width 0.15s ease-out,
+            transform 0.15s,
+            background 0.15s;
+    }
+}
+.effort i {
+    width: 7px;
+    height: 7px;
+    background: var(--quiet);
+    border-radius: 50%;
+}
+.effort i:first-child {
+    margin-left: -3.5px;
+}
+.effort i:last-child {
+    margin-right: -3.5px;
+}
+.effort input {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+}
+.effort:has(:focus-visible) {
+    outline: 2px solid var(--highlight);
+    border-radius: 6px;
+}
+@container (max-width: 490px) {
+    .chat-context {
+        margin-inline: 10px;
+        padding-inline: 4px;
+    }
+    .window .chat-context button {
+        font-size: 11px;
+        padding-inline: 4px;
+        gap: 3px;
+    }
+    .chat-context svg:last-child {
+        display: none;
+    }
 }
 .window .overlay {
     z-index: 6;

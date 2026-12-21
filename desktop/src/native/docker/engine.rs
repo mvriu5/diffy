@@ -42,10 +42,10 @@ mod tests {
 
     #[cfg(windows)]
     fn check_inventory(engine: Engine) {
-        for tab in [Tab::Containers, Tab::Images, Tab::Volumes] {
+        for tab in [Tab::Containers, Tab::Images, Tab::Volumes, Tab::Tools] {
             let data = engine.snapshot(tab, None).unwrap();
             if let Some(item) = data.items.first()
-                && tab != Tab::Containers
+                && matches!(tab, Tab::Images | Tab::Volumes)
             {
                 let key = if tab == Tab::Images { "ID" } else { "Name" };
                 let info = engine
@@ -63,6 +63,7 @@ mod tests {
             );
             for item in &data.items {
                 match tab {
+                    Tab::Tools => assert!(item["Name"].is_string()),
                     Tab::Containers => {
                         assert!(valid_id(text(item, "ID")));
                         assert!(item["Names"].is_string());
@@ -198,7 +199,7 @@ impl Engine {
         "Hatch · containerd"
     }
 
-    fn command(&self) -> Output<Command> {
+    pub(super) fn command(&self) -> Output<Command> {
         let path = binary().ok_or_else(|| "Hatch is not installed.".to_owned())?;
         #[cfg(windows)]
         {
@@ -210,8 +211,11 @@ impl Engine {
         Ok(Command::new(path))
     }
 
-    fn run(&self, args: &[&str], timeout: u64) -> Output<String> {
-        let mut cmd = self.command()?;
+    pub(super) fn run(&self, args: &[&str], timeout: u64) -> Output<String> {
+        Self::capture(self.command()?, args, timeout)
+    }
+
+    pub(super) fn capture(mut cmd: Command, args: &[&str], timeout: u64) -> Output<String> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -244,7 +248,11 @@ impl Engine {
         };
         let stdout = out.join().map_err(|_| "Cannot read Hatch output.")??;
         let stderr = err.join().map_err(|_| "Cannot read Hatch errors.")??;
+        let build = args.first() == Some(&"build") || args.contains(&"--build");
         if !status.success() {
+            if build {
+                return Err(tools::tail(&format!("{stdout}\n{stderr}"), 12000));
+            }
             let reason = if stderr.trim().is_empty() {
                 &stdout
             } else {
@@ -259,6 +267,9 @@ impl Engine {
             let mut lines: Vec<_> = stdout.lines().chain(stderr.lines()).collect();
             lines.sort_by_key(|line| line.split_whitespace().next().unwrap_or_default());
             return Ok(lines.join("\n"));
+        }
+        if build {
+            return Ok(tools::tail(&format!("{stdout}\n{stderr}"), 12000));
         }
         Ok(stdout)
     }
@@ -298,6 +309,16 @@ impl Engine {
             ..Default::default()
         };
         match tab {
+            Tab::Tools => {
+                data.services = tools::services(self);
+                match engine
+                    .run(&["network", "ls", "--format", "{{json .}}"], 15)
+                    .and_then(|s| rows(&s))
+                {
+                    Ok(v) => data.items = v,
+                    Err(e) => data.warning = Some(e),
+                }
+            }
             Tab::Containers => {
                 let format = r#"{{json .}}	{{json (.Label "com.docker.compose.project")}}	{{json (.Label "com.docker.compose.project.working_dir")}}	{{json (.Label "com.docker.compose.service")}}"#;
                 #[cfg(windows)]
@@ -409,6 +430,7 @@ impl Engine {
         mut run: impl FnMut(&[&str], u64) -> Output<String>,
     ) -> Output<String> {
         match action {
+            Action::Work(work) => return work.execute(self, run),
             Action::Containers(verb, ids) => {
                 if ids.is_empty() || !ids.iter().all(|id| valid_id(id)) {
                     return Err("Invalid container selection.".into());
@@ -428,7 +450,7 @@ impl Engine {
             }
             Action::Build(name, path) => {
                 let folder = self.build_path(path)?;
-                run(&["build", "--tag", name, "--", &folder], 1800)?;
+                return run(&["build", "--tag", name, "--", &folder], 1800);
             }
             Action::Inspect(Tab::Images, id) => {
                 return run(
@@ -462,6 +484,7 @@ Mount point: {{.Mountpoint}}"#,
                     15,
                 );
             }
+            Action::Inspect(Tab::Containers, id) => return tools::inspect(id, false, run),
             Action::Inspect(_, _) => return Err("Unsupported inspection.".into()),
             Action::Browse(name) => {
                 if !valid_volume(name) {
@@ -497,7 +520,7 @@ Mount point: {{.Mountpoint}}"#,
         Ok(String::new())
     }
 
-    fn build_path(&self, path: &str) -> Output<String> {
+    pub(super) fn build_path(&self, path: &str) -> Output<String> {
         #[cfg(windows)]
         {
             let path = path.replace('\\', "/");
@@ -561,11 +584,11 @@ fn read_pipe(mut pipe: impl Read) -> Output<String> {
     Ok(String::from_utf8_lossy(&data).into_owned())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     (12..=64).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-fn valid_volume(name: &str) -> bool {
+pub(super) fn valid_volume(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
             .bytes()

@@ -2,8 +2,10 @@ use super::*;
 use std::time::{Duration, Instant};
 mod charts;
 mod engine;
+mod tools;
 mod view;
 use engine::Engine;
+use tools::Work;
 
 pub(super) const PAGE: usize = 6;
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -12,6 +14,7 @@ enum Tab {
     Containers,
     Images,
     Volumes,
+    Tools,
 }
 
 #[derive(Clone, Copy)]
@@ -29,10 +32,12 @@ struct Snapshot {
     stats: HashMap<String, V>,
     mounts: HashMap<String, Vec<String>>,
     warning: Option<String>,
+    services: String,
 }
 
 #[derive(Clone)]
 enum Action {
+    Work(Work),
     Containers(&'static str, Vec<String>),
     Pull(String),
     Build(String, String),
@@ -46,6 +51,7 @@ enum Action {
 impl Action {
     fn title(&self) -> &'static str {
         match self {
+            Self::Work(work) => work.title(),
             Self::Containers("start", _) => "Start",
             Self::Containers("stop", _) => "Stop",
             Self::Containers("restart", _) => "Restart",
@@ -61,6 +67,7 @@ impl Action {
     }
     fn warning(&self) -> &'static str {
         match self {
+            Self::Work(work) => work.warning(),
             Self::RemoveVolume(_) => {
                 "All data in this volume will be permanently deleted. Hatch will refuse if it is in use."
             }
@@ -85,6 +92,9 @@ impl Action {
         }
     }
     fn destructive(&self) -> bool {
+        if let Self::Work(work) = self {
+            return work.destructive();
+        }
         matches!(
             self,
             Self::Containers("rm", _) | Self::RemoveVolume(_) | Self::RemoveImage(_)
@@ -135,7 +145,11 @@ pub(super) struct State {
     tab: Tab,
     engine: Engine,
     hatch_present: bool,
-    cache: [Cache; 3],
+    cache: [Cache; 4],
+    pub resource: String,
+    pub directory: String,
+    builds: Vec<String>,
+    detail: Option<ContainerDetail>,
     history: charts::History,
     sample: usize,
     details_collapsed: bool,
@@ -152,6 +166,12 @@ pub(super) struct State {
     pub filter: String,
 }
 
+struct ContainerDetail {
+    id: String,
+    directory: Option<String>,
+    content: String,
+}
+
 impl State {
     fn current(&self) -> &Cache {
         &self.cache[self.tab as usize]
@@ -159,6 +179,7 @@ impl State {
 
     fn switch(&mut self, tab: Tab) {
         self.tab = tab;
+        self.detail = None;
         self.expanded.clear();
         self.output = None;
         self.filter.clear();
@@ -263,6 +284,9 @@ impl Board {
             return;
         }
         self.docker.switch(tab);
+        if tab == Tab::Tools {
+            self.load_docker(tab, cx);
+        }
         self.scroll[PAGE].set_offset(Default::default());
         self.warm_docker(cx);
         cx.notify();
@@ -434,7 +458,10 @@ impl Board {
         if self.docker.busy.is_some() {
             return;
         }
-        let inspect = matches!(action, Action::Inspect(..));
+        let inspect = matches!(
+            action,
+            Action::Inspect(..) | Action::Work(Work::NetworkInfo(_) | Work::Usage)
+        );
         self.docker.pending = Some(Operation {
             action,
             target,
@@ -475,7 +502,7 @@ impl Board {
             entry.loading = false;
             if matches!(
                 action,
-                Action::Containers("rm", _) | Action::Build(..) | Action::Pull(_)
+                Action::Containers("rm", _) | Action::Build(..) | Action::Pull(_) | Action::Work(_)
             ) {
                 entry.last = None;
             }
@@ -486,7 +513,25 @@ impl Board {
         if d.tab != Tab::Containers {
             d.output = None;
         }
-        let browse = matches!(action, Action::Browse(_) | Action::Inspect(..));
+        let browse = matches!(
+            action,
+            Action::Browse(_)
+                | Action::Inspect(..)
+                | Action::Work(
+                    Work::NetworkInfo(_) | Work::Usage | Work::Files(..) | Work::Reveal(_)
+                )
+        );
+        let detail = match &action {
+            Action::Inspect(Tab::Containers, id) | Action::Work(Work::Reveal(id)) => {
+                Some((id.clone(), None))
+            }
+            Action::Work(Work::Files(id, path)) => Some((id.clone(), Some(path.clone()))),
+            _ => None,
+        };
+        let build = matches!(
+            action,
+            Action::Build(..) | Action::Work(Work::Compose("rebuild", _))
+        );
         let terminal = matches!(action, Action::Terminal(_));
         let title = action.title();
         let task = cx.background_spawn(async move { engine.execute(&action) });
@@ -503,10 +548,40 @@ impl Board {
                 let Some(Operation { target, .. }) = d.busy.take() else {
                     return;
                 };
+                if build {
+                    let (status, log) = match &result {
+                        Ok(s) => ("Succeeded", s),
+                        Err(s) => ("Failed", s),
+                    };
+                    d.builds.insert(
+                        0,
+                        format!(
+                            "{} · {status} · {target}\n{}",
+                            jiff::Zoned::now().strftime("%H:%M:%S"),
+                            tools::tail(log, 12000)
+                        ),
+                    );
+                    d.builds.truncate(12);
+                }
                 match result {
+                    Ok(s) if detail.is_some() => {
+                        d.detail =
+                            detail
+                                .filter(|(id, _)| *id == d.expanded)
+                                .map(|(id, directory)| {
+                                    if let Some(path) = &directory {
+                                        d.directory = path.clone();
+                                    }
+                                    ContainerDetail {
+                                        id,
+                                        directory,
+                                        content: s,
+                                    }
+                                });
+                    }
                     Ok(s) if browse => d.output = Some(s),
                     Ok(_) => d.notice = Some(Ok(format!("{title} · {target} · Done"))),
-                    Err(e) => d.notice = Some(Err(e)),
+                    Err(e) => d.notice = Some(Err(if build { tools::tail(&e, 550) } else { e })),
                 }
                 b.refresh_logs(cx);
                 if !browse && !terminal {

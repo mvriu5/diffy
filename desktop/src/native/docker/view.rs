@@ -272,6 +272,8 @@ impl Board {
         if self.docker.busy.is_none() {
             header = header.on_click(cx.listener(move |b, _, _, cx| {
                 b.docker.expanded = if open { String::new() } else { key.clone() };
+                b.docker.detail = None;
+                b.docker.directory.clear();
                 b.docker.output = None;
                 b.refresh_logs(cx);
                 cx.notify()
@@ -609,6 +611,12 @@ impl Board {
                                     cx,
                                 ))
                                 .child(self.docker_action(Action::Browse(name.into()), name, cx));
+                            let volume = name.to_owned();
+                            buttons = buttons.child(
+                                button("Export TAR…").id("export-tar").on_click(cx.listener(
+                                    move |b, _, _, cx| b.export_hatch(volume.clone(), cx),
+                                )),
+                            );
                             if mounts.is_none() && (item["Links"] == "0" || item["Links"] == 0) {
                                 buttons = buttons.child(self.docker_action(
                                     Action::RemoveVolume(name.into()),
@@ -633,7 +641,7 @@ impl Board {
                         }
                         entry
                     }
-                    Tab::Containers => unreachable!(),
+                    Tab::Containers | Tab::Tools => unreachable!(),
                 };
                 list = list.child(entry);
             }
@@ -664,6 +672,96 @@ impl Board {
             );
         }
         list
+    }
+
+    fn hatch_tools(&self, data: &Snapshot, cx: &mut Context<Self>) -> Div {
+        let d = &self.docker;
+        let controls = || row().flex_wrap().gap(px(7.));
+        let section = |title: &'static str| card().p(px(16.)).gap(px(10.)).child(heading(title));
+        let action = |work: Work, target: &str, cx: &mut Context<Self>| {
+            self.docker_action(Action::Work(work), target, cx)
+        };
+        let mut compose = controls();
+        for (op, title) in [("up", "Up…"), ("rebuild", "Rebuild…"), ("down", "Down…")] {
+            compose = compose.child(
+                button(title)
+                    .id(op)
+                    .when(op == "down", |el| el.text_color(rgb(RED)))
+                    .on_click(cx.listener(move |b, _, _, cx| b.choose_hatch_file(op, cx))),
+            );
+        }
+        let mut services =
+            section("Services").child(label(data.services.clone(), MUTED, 13.).whitespace_normal());
+        #[cfg(windows)]
+        {
+            let mut bar = controls();
+            for op in ["start", "stop", "restart"] {
+                bar = bar.child(action(Work::Service(op), "Hatch for Windows", cx));
+            }
+            services = services.child(bar);
+        }
+        let mut builder = controls();
+        for op in ["start", "stop", "restart"] {
+            builder = builder.child(action(Work::Builder(op), "Hatch BuildKit", cx));
+        }
+        services = services.child(builder);
+        let name = d.resource.trim();
+        let mut networks =
+            section("Networks and volume import")
+                .child(self.input(Field::HatchName))
+                .child(
+                    controls()
+                        .child(action(Work::Create(name.into()), name, cx))
+                        .child(button("Import TAR…").id("import-tar").on_click(
+                            cx.listener(|b, _, _, cx| b.choose_hatch_file("import", cx)),
+                        )),
+                );
+        for net in &data.items {
+            let n = text(net, "Name");
+            let mut line = controls()
+                .id(gpui::SharedString::from(format!("network-{n}")))
+                .child(label(n.to_owned(), FG, 13.).flex_1().truncate())
+                .child(action(Work::NetworkInfo(n.into()), n, cx));
+            if tools::custom(n) && !text(net, "Labels").contains("default-network=true") {
+                line = line.child(action(Work::Remove(n.into()), n, cx));
+            }
+            networks = networks.child(line);
+        }
+        let help = label(
+            "Select a Compose file for each action. Start BuildKit before rebuilding.",
+            MUTED,
+            13.,
+        )
+        .whitespace_normal();
+        let storage = controls()
+            .child(action(Work::Usage, "Hatch", cx))
+            .child(action(Work::CleanImages, "Hatch images", cx))
+            .child(action(Work::CleanCache, "Hatch BuildKit", cx));
+        let mut page = col()
+            .gap(px(14.))
+            .child(section("Compose").child(help).child(compose))
+            .child(services)
+            .child(networks)
+            .child(section("Storage").child(storage));
+        if let Some(s) = &d.output {
+            page = page.child(output(s));
+        }
+        if !d.builds.is_empty() {
+            page = page.child(
+                section("Builds this session").child(
+                    div()
+                        .id("build-history")
+                        .max_h(px(300.))
+                        .overflow_scroll()
+                        .child(
+                            label(d.builds.join("\n\n"), FG, 12.)
+                                .font_family("Geist Mono")
+                                .whitespace_normal(),
+                        ),
+                ),
+            );
+        }
+        page
     }
 
     pub(crate) fn docker_page(&self, cx: &mut Context<Self>) -> Div {
@@ -706,6 +804,7 @@ impl Board {
             (Tab::Containers, "Containers"),
             (Tab::Images, "Images"),
             (Tab::Volumes, "Volumes"),
+            (Tab::Tools, "Tools"),
         ] {
             tabs = tabs.child(
                 page_filter(name, tab == d.tab, self.accent)
@@ -768,6 +867,9 @@ impl Board {
         };
         if let Some(e) = &data.warning {
             page = page.child(label(e.clone(), GOLD, 12.).whitespace_normal());
+        }
+        if d.tab == Tab::Tools {
+            return page.child(self.hatch_tools(data, cx));
         }
         if d.tab == Tab::Containers {
             let active = data.items.iter().filter(|v| running(v)).count();
@@ -939,6 +1041,54 @@ fn docker_skeleton(tab: Tab) -> Div {
 }
 
 impl Board {
+    fn hatch_detail(&self, detail: &ContainerDetail, cx: &mut Context<Self>) -> Div {
+        let Some(dir) = &detail.directory else {
+            return output(&detail.content);
+        };
+        let base = dir.trim_end_matches('/');
+        let mut entries = col().gap(px(4.));
+        let folder = |index: usize, title: &str, path: String, cx: &mut Context<Self>| {
+            let id = detail.id.clone();
+            button(title.to_owned())
+                .id(("hatch-folder", index))
+                .on_click(cx.listener(move |b, _, _, cx| {
+                    b.ask_docker(
+                        Action::Work(Work::Files(id.clone(), path.clone())),
+                        format!("{} · {path}", &id[..12]),
+                        cx,
+                    )
+                }))
+        };
+        if !base.is_empty() {
+            let parent = base
+                .rsplit_once('/')
+                .map(|(p, _)| p)
+                .filter(|p| !p.is_empty())
+                .unwrap_or("/");
+            entries = entries.child(folder(0, "../", parent.into(), cx));
+        }
+        for (i, line) in detail.content.lines().enumerate() {
+            if let Some(name) = line.strip_suffix('/')
+                && !name.contains('/')
+                && !matches!(name, "" | "." | "..")
+            {
+                entries = entries.child(folder(i + 1, line, format!("{base}/{name}"), cx));
+            } else {
+                entries = entries.child(label(line.to_owned(), FG, 12.).truncate());
+            }
+        }
+        col()
+            .gap(px(6.))
+            .child(label(dir.clone(), MUTED, 12.).whitespace_normal())
+            .child(
+                div()
+                    .id(gpui::SharedString::from(format!("files-{dir}")))
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .child(entries),
+            )
+    }
+
     pub(crate) fn docker_inspector(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
         let d = &self.docker;
         if !d.hatch_present
@@ -960,6 +1110,11 @@ impl Board {
         let active = running(item);
         let mut buttons = row().gap(px(6.)).flex_wrap().child(self.docker_action(
             Action::Containers(if active { "restart" } else { "rm" }, vec![id.clone()]),
+            name,
+            cx,
+        ));
+        buttons = buttons.child(self.docker_action(
+            Action::Inspect(Tab::Containers, id.clone()),
             name,
             cx,
         ));
@@ -997,6 +1152,7 @@ impl Board {
                     .child(icon("close", MUTED))
                     .on_click(cx.listener(|b, _, _, cx| {
                         b.docker.expanded.clear();
+                        b.docker.detail = None;
                         b.docker.output = None;
                         cx.notify();
                     })),
@@ -1029,7 +1185,43 @@ impl Board {
                 },
             ))
             .child(self.docker_project(item, cx))
-            .child(buttons);
+            .child(buttons)
+            .when(active, |el| {
+                let path = match d.directory.trim() {
+                    "" => "/",
+                    s => s,
+                };
+                el.child(self.input(Field::HatchPath))
+                    .child(row().child(self.docker_action(
+                        Action::Work(Work::Files(id.clone(), path.into())),
+                        &format!("{name} · {path}"),
+                        cx,
+                    )))
+            })
+            .when_some(
+                d.detail.as_ref().filter(|detail| &detail.id == id),
+                |el, detail| {
+                    el.child(
+                        row()
+                            .gap(px(6.))
+                            .flex_wrap()
+                            .when(detail.directory.is_none(), |el| {
+                                el.child(self.docker_action(
+                                    Action::Work(Work::Reveal(id.clone())),
+                                    name,
+                                    cx,
+                                ))
+                            })
+                            .child(button("Close details").id("hide-inspect").on_click(
+                                cx.listener(|b, _, _, cx| {
+                                    b.docker.detail = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(self.hatch_detail(detail, cx))
+                },
+            );
         let logs = div()
             .id(gpui::SharedString::from(format!("container-logs-{id}")))
             .flex_1()

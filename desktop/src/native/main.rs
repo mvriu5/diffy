@@ -237,9 +237,11 @@ enum Field {
     RepoName,
     DockerImage,
     DockerFilter,
+    HatchName,
+    HatchPath,
     NotesSearch,
 }
-const FIELDS: [(Field, &str, bool); 20] = [
+const FIELDS: [(Field, &str, bool); 22] = [
     (Field::Palette, "Search work or type > for commands", false),
     (
         Field::Prompt,
@@ -257,6 +259,12 @@ const FIELDS: [(Field, &str, bool); 20] = [
     ),
     (Field::RepoName, "owner/repository", false),
     (Field::DockerImage, "Image name and tag", false),
+    (Field::HatchName, "New network or volume name", false),
+    (
+        Field::HatchPath,
+        "Directory inside container, e.g. /app",
+        false,
+    ),
     (
         Field::DockerFilter,
         "Filter by name, image or project",
@@ -1212,6 +1220,8 @@ impl Board {
                     | Field::RepoName
                     | Field::DockerImage
                     | Field::DockerFilter
+                    | Field::HatchName
+                    | Field::HatchPath
                     | Field::NotesSearch
             )
         ) && self.nav_key(&e.keystroke.key, cx)

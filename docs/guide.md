@@ -38,12 +38,16 @@ On Windows, follow the Hatch setup instructions for Ubuntu on WSL 2. Put
 native Hatch namespace exclusively. Docker Desktop and Ubuntu Docker
 containers remain separate. Existing Docker selection files are ignored.
 
-Diffy loads all three tabs together and keeps their data when switching tabs.
+Diffy preloads containers, images and volumes. Tools loads on demand.
 
 - **Containers** groups services by Compose project. Start or stop individual
   containers directly, a whole collapsed project, or all containers. Expand a
   row to restart, remove a stopped container or view recent logs. Terminal uses
   Windows Terminal or a Linux terminal emulator and requires /bin/sh in the container.
+  Inspect shows mounts, health information when reported by the runtime, and
+  masked environment variables. Reveal values displays secrets locally. Close
+  details to hide them. Enter an absolute directory and choose List files to
+  run `ls -1Ap` in a running container and browse the first 500 entries.
 - **Images** supports pulling by name, building from a selected folder and
   inspecting metadata and removing references. Start the Hatch builder before building an image.
 - **Volumes** shows disk usage, metadata and attached containers. Unused
@@ -51,6 +55,25 @@ Diffy loads all three tabs together and keeps their data when switching tabs.
   View files lists up to 300 root entries using a temporary, network-isolated
   BusyBox container with the volume mounted read-only. Hatch pulls the image
   if needed.
+  Stop writers before choosing Export TAR. Keep the unencrypted archive
+  private. To restore, enter a fresh volume name under Tools and choose
+  Import TAR. Use only trusted archives. A failed restore may leave a partial
+  volume. These operations use BusyBox 1.37 and never replace existing files
+  or volumes.
+- **Tools** lets you choose a trusted Compose YAML file for Up, Rebuild or
+  Down. Paths resolve from the file's directory. Up creates and starts the
+  project. Rebuild builds first. Down removes containers and networks and
+  keeps named volumes. Hatch runs as root in Ubuntu. Only open trusted files.
+  The last 12 build results from this session appear here with truncated logs.
+- The Windows service controls manage Hatch's optional background worker.
+  The native CLI still works while the worker is stopped. BuildKit controls
+  manage the separate Hatch builder. Start it before building or cleaning
+  its cache. Cache cleanup targets the Hatch 2.4.4 tool bundle and dedicated
+  BuildKit socket. Clean dangling images affects unused, untagged images.
+  Tools also lists networks and supports inspection, creation and removal.
+
+Before uninstalling Docker Desktop, back up its data separately. The Hatch
+inventory cannot verify backups of Docker Desktop or Ubuntu Docker volumes.
 
 ### Search and commands
 

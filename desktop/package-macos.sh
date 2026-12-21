@@ -5,7 +5,7 @@ pkg=Diffy-macOS-ARM64.pkg
 zip=Diffy-macOS.zip
 test "$(uname -m)" = arm64
 plutil -lint "$app/Contents/Info.plist"
-lipo -verify_arch arm64 "$app/Contents/MacOS/diffy"
+lipo "$app/Contents/MacOS/diffy" -verify_arch arm64
 if [[ "$GITHUB_REF_TYPE" == tag ]]; then
   : "${MAC_CERTIFICATES_P12:?Developer ID certificates required}" "${MAC_CERTIFICATES_PASSWORD:?Password required}"
   : "${APPLE_TEAM_ID:?Team required}" "${APPLE_ID:?Account required}" "${APPLE_APP_PASSWORD:?App password required}"

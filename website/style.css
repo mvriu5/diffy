@@ -173,7 +173,7 @@ footer svg,
     text-align: center;
 }
 .hero {
-    padding: clamp(72px, 10vh, 126px) 20px 76px;
+    padding: clamp(60px, 9vh, 126px) 20px 52px;
     animation: enter 0.72s both;
 }
 h1,
@@ -209,6 +209,16 @@ p {
 }
 .buttons {
     gap: 14px;
+}
+.hero .release-note,
+.end .release-note {
+    margin: 14px auto 0;
+    font-size: 14px;
+    letter-spacing: 0;
+    color: var(--muted);
+}
+.try {
+    scroll-margin-top: 4px;
 }
 .btn {
     justify-content: center;

@@ -5,6 +5,7 @@ import { icon, act, escapeText } from "./ui"
 import { RefreshCw, GitBranch, Columns2, ArrowLeftRight, FileText, Search } from "lucide"
 import { glyphs, rings, symbol, usagePanel } from "./rail"
 import { pip, reduced } from "./pip"
+import { tourBar, mountTour } from "./tour"
 import "./preview.css"
 const groups = [
     [
@@ -47,12 +48,12 @@ const rail = pages
     )
     .join("")
 export function preview() {
-    return `<section class="frame" aria-label="Interactive Diffy preview with sample data">
+    return `<section class="try" aria-label="Interactive Diffy preview with sample data">${tourBar()}<div class="frame">
  <div class="window" tabindex="0">
  <div class="bar"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><div class="strip"></div>${pip()}</div>
  <div class="workspace"><aside>${rail}<i class="marker"></i></aside><div class="panes"></div></div>
  <div class="overlay" hidden></div></div>
- </section>`
+ </div></section>`
 }
 
 export function mountPreview() {
@@ -931,4 +932,8 @@ export function mountPreview() {
         for (const n of strip.querySelectorAll(".drop,.pair")) n.classList.remove("drop", "pair")
     }
     show("Home", false)
+    mountTour(win, (id, section) => {
+        if (section) sections[id] = section
+        show(id)
+    })
 }

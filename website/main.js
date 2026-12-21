@@ -24,6 +24,7 @@ import {
 import { preview, mountPreview } from "./preview"
 import { icon } from "./ui"
 import { agentSection, mountAgents } from "./agents"
+import { privacySection } from "./privacy"
 import { animateWave } from "./wave"
 import "./cinema.css"
 import "./appearance.css"
@@ -50,7 +51,8 @@ const systems = [
 ]
 const brand = `<a class="brand" href="/"><img src="/pip.png" alt="">Diffy</a>`
 const header = `<header>${brand}<nav id="nav"><a href="/#features">Features</a><a href="/#workflow">Workflow</a><a href="/#agents">Agents</a><a href="/#faq">FAQ</a><a href="${repo}">GitHub ${icon(ArrowUpRight)}</a></nav><a class="get" href="/download/">Download ${icon(ArrowDownToLine)}</a><button class="menu" aria-label="Toggle navigation" aria-expanded="false" aria-controls="nav">${icon(Menu)}</button></header>`
-const buttons = `<div class="buttons">${systems.map(([id, name, logo]) => `<a class="btn ${id}" href="/download/?os=${id}">${logo} Download for ${name}</a>`).join("")}</div>`
+const buttons = `<div class="buttons">${systems.map(([id, name, logo, , file]) => `<a class="btn ${id}" href="/download/?os=${id}" data-cta="${file}">${logo} <span data-name="${name}">Get ${name} preview</span></a>`).join("")}</div>
+    <p class="release-note">Diffy is in preview. The first stable release is still to come.</p>`
 const features = [
     [CircleDot, "Issues & projects", "Create issues in batches, update sprints and blockers, and see linked pull requests under each issue.", "todos"],
     [GitPullRequest, "Code review", "Jump to your next review, comment on individual lines and track which files changed since you last looked.", "review"],
@@ -126,13 +128,14 @@ const faq = [
 ]
 function home() {
     return `<section class="hero"><h1>GitHub, in focus<span>.</span></h1>
-    <p>One native app for your pull requests, issues, and CI.<br> Review code, run agents, and ship from your desktop.</p>${buttons}</section>
+    <p>See which pull requests need you, why CI failed,<br> and what your agents are building. In one native app.</p>${buttons}</section>
     ${preview()}
     ${featureSection(features, guide)}
     <section class="block" id="workflow"><div class="story"><h2>From issue to merge<span>.</span></h2><div class="flow">
     <div>${steps.map(([glyph, title, text], i) => `<button data-step="${i}">${icon(glyph)}<span>${title}<span>${text}</span></span>${icon(ChevronRight)}</button>`).join("")}</div>
     <div class="stage"><div class="scene" aria-live="polite"></div><div class="timeline" aria-hidden="true">${steps.map(() => "<i></i>").join("")}</div></div></div></div></section>
     ${agentSection()}
+    ${privacySection(guide)}
     ${featureSection(features, guide, true)}
     <section class="block" id="faq"><h2>Questions<span>?</span></h2>${faq.map(([q, a]) => `<details><summary>${q}${icon(Plus)}</summary><p>${a}</p></details>`).join("")}</section>
     <section class="end"><h2>Get Diffy<span>.</span></h2><div class="constellation"><canvas aria-hidden="true"></canvas>${pip("coffee")}</div>${buttons}</section>`
@@ -153,14 +156,28 @@ function downloads() {
     <div class="install">After installation, open Diffy and sign in with GitHub.<br><a href="${guide}#build-from-source">Build from source ${icon(ArrowUpRight)}</a></div>`
 }
 
+const releases = "https://api.github.com/repos/mvriu5/diffy/releases"
+// The page offers previews until a stable release contains the installer.
+async function labelButtons() {
+    const response = await fetch(releases + "/latest", { signal: AbortSignal.timeout(6000) }).catch(() => null)
+    if (!response?.ok) return
+    const { assets } = await response.json()
+    let found = 0
+    for (const button of document.querySelectorAll("[data-cta]")) {
+        if (!assets.some((a) => a.name === button.dataset.cta && a.state === "uploaded")) continue
+        const label = button.querySelector("span")
+        label.textContent = "Download for " + label.dataset.name
+        found++
+    }
+    if (found) document.querySelectorAll(".release-note").forEach((note) => note.remove())
+}
 async function checkRelease() {
     const status = document.querySelector("[role=status]")
     try {
-        const api = "https://api.github.com/repos/mvriu5/diffy/releases"
         const signal = AbortSignal.timeout(6000)
-        let response = await fetch(api + "/latest", { signal })
+        let response = await fetch(releases + "/latest", { signal })
         const preview = response.status === 404
-        if (preview) response = await fetch(api + "/tags/preview-0.1.0", { signal })
+        if (preview) response = await fetch(releases + "/tags/preview-0.1.0", { signal })
         if (response.status === 404) {
             status.textContent = "No public release available yet."
             return
@@ -171,7 +188,8 @@ async function checkRelease() {
         for (const button of document.querySelectorAll("[data-file]")) {
             if (!assets.some((a) => a.name === button.dataset.file && a.state === "uploaded")) continue
             button.href = repo + "/releases/download/" + encodeURIComponent(tag_name) + "/" + button.dataset.file
-            button.innerHTML = icon(ArrowDownToLine) + (preview ? " Download preview for " : " Download for ") + button.closest("article").querySelector("h3").textContent
+            button.innerHTML =
+                icon(ArrowDownToLine) + (preview ? " Download preview for " : " Download for ") + button.closest("article").querySelector("h3").textContent
             found++
         }
         if (preview && found) {
@@ -204,6 +222,7 @@ document.querySelector("nav").onclick = () => {
 if (download) checkRelease()
 else {
     mountPreview()
+    labelButtons()
     mountAgents()
     mountStory((index) => stageCard(index, steps[index][3]))
     mountFinale()

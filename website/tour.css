@@ -1,0 +1,96 @@
+.tour {
+    width: min(1060px, 90%);
+    margin: 0 auto 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px 28px;
+    animation: resolve 1s 0.48s var(--settle) backwards;
+}
+.tour p {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--secondary);
+    text-shadow:
+        0 0 6px var(--background),
+        0 0 14px var(--background);
+}
+.tour b {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 550;
+    color: var(--ink);
+}
+.tour b:before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--highlight);
+    animation: pulse 2.4s infinite;
+}
+.tour > div {
+    display: flex;
+    flex: none;
+    gap: 8px;
+}
+.tour button {
+    padding: 0 13px;
+    height: 36px;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--panel) 80%, transparent);
+}
+.tour button svg {
+    width: 15px;
+    height: 15px;
+    color: var(--highlight);
+}
+.tour button:hover {
+    color: var(--ink);
+    background: var(--raised);
+}
+.tour button[aria-pressed="true"] {
+    background: var(--soft);
+    border-color: var(--tinted-edge);
+}
+.window .guide {
+    outline: 2px solid var(--highlight);
+    outline-offset: 3px;
+    animation: guide 1.5s ease-in-out infinite;
+}
+/* The agent list clips anything outside its rows. */
+.window summary.guide {
+    border-radius: 11px;
+    outline-offset: -3px;
+    animation: none;
+}
+@keyframes guide {
+    50% {
+        outline-offset: 6px;
+        outline-color: color-mix(in srgb, var(--highlight) 45%, transparent);
+    }
+}
+@media (max-width: 940px) {
+    .tour {
+        display: block;
+    }
+    .tour p {
+        min-height: 63px;
+    }
+    .tour > div {
+        margin-top: 10px;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+}
+@media (max-width: 700px) {
+    .tour {
+        width: 92%;
+        margin-bottom: 14px;
+    }
+}

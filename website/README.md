@@ -19,6 +19,10 @@ The download page reads the latest public GitHub release. When a matching asset 
 
 Until GitHub returns a stable release, the download page checks the pinned `preview-0.1.0` prerelease and labels its installers with a signing warning. The desktop updater only checks stable releases.
 
+The home page buttons say “Get … preview” until a stable release contains the matching installer.
+
 ## Interactive examples
+
+The buttons above the preview start short tours defined in `tour.js`. Each stop selects a control inside the preview, so check the tours when you change it.
 
 The dashboard uses local examples. Search, navigation, reviews, Docker controls and issue creation never modify GitHub or local services. Notes and chat drafts live in the current page. The chat matches example prompts to local replies. Try “Compare build times in a chart” or “Split this across parallel agents”.

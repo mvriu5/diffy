@@ -28,6 +28,8 @@ import { animateWave } from "./wave"
 import "./cinema.css"
 import "./appearance.css"
 import { mountAppearance } from "./appearance"
+import { mountMotion, mountStory, mountFinale } from "./motion"
+import "./motion.css"
 
 const repo = "https://github.com/mvriu5/gitboard"
 const guide = repo + "/blob/HEAD/docs/guide.md"
@@ -127,13 +129,13 @@ function home() {
     <p>One native app for your pull requests, issues, and CI.<br> Review code, run agents, and ship from your desktop.</p>${buttons}</section>
     ${preview()}
     ${featureSection(features, guide)}
-    <section class="block" id="workflow"><h2>From issue to merge<span>.</span></h2><div class="flow">
+    <section class="block" id="workflow"><div class="story"><h2>From issue to merge<span>.</span></h2><div class="flow">
     <div>${steps.map(([glyph, title, text], i) => `<button data-step="${i}">${icon(glyph)}<span>${title}<span>${text}</span></span>${icon(ChevronRight)}</button>`).join("")}</div>
-    <div class="stage"><div class="scene" aria-live="polite"></div></div></div></section>
+    <div class="stage"><div class="scene" aria-live="polite"></div><div class="timeline" aria-hidden="true">${steps.map(() => "<i></i>").join("")}</div></div></div></div></section>
     ${agentSection()}
     ${featureSection(features, guide, true)}
     <section class="block" id="faq"><h2>Questions<span>?</span></h2>${faq.map(([q, a]) => `<details><summary>${q}${icon(Plus)}</summary><p>${a}</p></details>`).join("")}</section>
-    <section class="end">${pip("coffee")}<h2>Get Diffy<span>.</span></h2>${buttons}</section>`
+    <section class="end"><h2>Get Diffy<span>.</span></h2><div class="constellation"><canvas aria-hidden="true"></canvas>${pip("coffee")}</div>${buttons}</section>`
 }
 function downloads() {
     const requested = new URLSearchParams(location.search).get("os")
@@ -176,7 +178,7 @@ async function checkRelease() {
 const main = document.querySelector("main")
 mountAppearance()
 const download = main.id === "download"
-main.innerHTML = `<canvas aria-hidden="true"></canvas>${header}${download ? downloads() : home()}${footer(brand, guide, repo)}`
+main.innerHTML = `<canvas class="waves" aria-hidden="true"></canvas>${header}${download ? downloads() : home()}${footer(brand, guide, repo, download)}`
 mountSections()
 const navigation = document.querySelector("header")
 function updateHeader() {
@@ -184,7 +186,8 @@ function updateHeader() {
 }
 updateHeader()
 window.addEventListener("scroll", updateHeader, { passive: true })
-animateWave(document.querySelector("canvas"))
+animateWave(document.querySelector(".waves"))
+mountMotion()
 const menu = document.querySelector(".menu")
 menu.onclick = () => menu.setAttribute("aria-expanded", document.querySelector("nav").classList.toggle("open"))
 document.querySelector("nav").onclick = () => {
@@ -194,12 +197,7 @@ if (download) checkRelease()
 else {
     mountPreview()
     mountAgents()
-    const triggers = document.querySelectorAll("[data-step]")
-    for (const button of triggers)
-        button.onclick = () => {
-            triggers.forEach((b) => b.setAttribute("aria-pressed", String(b === button)))
-            document.querySelector(".scene").innerHTML = stageCard(+button.dataset.step, steps[button.dataset.step][3])
-        }
-    triggers[0].click()
+    mountStory((index) => stageCard(index, steps[index][3]))
+    mountFinale()
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView()
 }

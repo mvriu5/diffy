@@ -18,12 +18,14 @@ export function animateWave(canvas) {
     }
     palette()
     document.addEventListener("appearancechange", palette)
+    const opening = performance.now()
     function draw(time) {
+        const scatter = reduced.matches ? 0 : Math.max(0, 1 - Math.max(0, time - opening / 1000) / 1.65) ** 3
         ctx.clearRect(0, 0, w, h)
         ctx.fillStyle = ink
         for (const [x, y, a] of stars) {
             ctx.globalAlpha = a * 0.55 * (0.7 + 0.3 * Math.sin(time + x * 40))
-            ctx.fillRect(x * w, y * h, 1 + a, 1 + a)
+            ctx.fillRect(x * w + (x - 0.5) * scatter * w, y * h + (y - 0.5) * scatter * h, 1 + a, 1 + a)
         }
         const edge = Math.min(w * 0.49, 880)
         for (const side of [-1, 1]) {
@@ -46,7 +48,7 @@ export function animateWave(canvas) {
                 ctx.beginPath()
                 ctx.moveTo(0, crest + k * h * 0.18)
                 ctx.bezierCurveTo(edge * 0.4, crest + h * (0.27 - k * 0.25), edge * 0.45, h * (0.48 + k * 0.23 - 0.09 * drift), edge, h * 0.84)
-                ctx.globalAlpha = (w < 640 ? 0.35 : 1) * (0.025 + 0.42 * Math.exp(-Math.abs(i) / 3))
+                ctx.globalAlpha = (1 - scatter) * (w < 640 ? 0.35 : 1) * (0.025 + 0.42 * Math.exp(-Math.abs(i) / 3))
                 ctx.lineWidth = i === 0 ? 1.5 : 0.75
                 ctx.stroke()
                 if (!i) {
@@ -69,7 +71,8 @@ export function animateWave(canvas) {
                     const y = base + k * bend + Math.sin(k * 3 + phase) * h * 0.082
                     const a = Math.sin(v * Math.PI) * (1 - u ** 1.5)
                     ctx.globalAlpha = a * (0.38 + 0.28 * Math.sin(i * 0.22 + phase))
-                    ctx.fillRect(side < 0 ? x : w - x, y, 1.45, 1.45)
+                    const offset = scatter ? scatter * Math.sin(i * 377 + x * 4.71) : 0
+                    ctx.fillRect((side < 0 ? x : w - x) + offset * edge * 0.3, y + offset * h * 0.62, 1.45, 1.45)
                 }
             }
         }

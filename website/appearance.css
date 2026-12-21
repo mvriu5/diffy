@@ -74,7 +74,7 @@
     color-scheme: light;
     --soft: color-mix(in srgb, var(--glow) 16%, white);
 }
-:root[data-scheme="light"] canvas {
+:root[data-scheme="light"] .waves {
     opacity: 0.68;
 }
 :root[data-scheme="light"] main:before {
@@ -94,27 +94,6 @@
 }
 :root[data-scheme="light"] .end:before {
     border-color: var(--tinted-edge);
-}
-header {
-    position: sticky;
-    top: 0;
-    z-index: 5;
-}
-header:before {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    inset: 0 calc(50% - 50vw);
-    background: color-mix(in srgb, var(--background) 78%, transparent);
-    backdrop-filter: blur(22px) saturate(150%);
-    border-bottom: 1px solid var(--line);
-    opacity: 0;
-    transition: opacity 0.34s ease;
-    pointer-events: none;
-}
-header.scrolled:before,
-header:has(nav.open):before {
-    opacity: 1;
 }
 html {
     scroll-padding-top: 88px;

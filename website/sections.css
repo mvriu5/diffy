@@ -363,16 +363,24 @@
 }
 footer {
     display: block;
-    padding: 52px 0 0;
 }
 .foot-links {
     display: flex;
+    padding-block: 52px;
     gap: 10%;
     align-items: start;
 }
 .foot-links div {
     display: grid;
     gap: 12px;
+}
+.foot-links .footer-brand {
+    margin-right: auto;
+    justify-items: start;
+    gap: 8px;
+}
+.footer-brand .credit {
+    margin-left: 42px;
 }
 .foot-links b {
     color: var(--ink);
@@ -392,7 +400,6 @@ footer {
     font-weight: 700;
     letter-spacing: -0.08em;
     overflow: hidden;
-    margin-top: 45px;
     padding-right: 0.08em;
     mask-image: linear-gradient(#fff 10%, transparent 99%);
 }
@@ -448,7 +455,7 @@ footer {
         gap: 22px;
         flex-wrap: wrap;
     }
-    .foot-links .brand {
+    .foot-links .footer-brand {
         width: 100%;
     }
     .to-top {

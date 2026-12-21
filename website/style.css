@@ -31,7 +31,7 @@ main {
     min-height: 100vh;
 }
 main:before,
-canvas {
+.waves {
     position: absolute;
     top: 78px;
     left: 0;
@@ -451,14 +451,10 @@ ins {
     margin: 20px 0 34px;
 }
 footer {
-    padding: 32px 0;
     gap: 25px;
     border-top: 1px solid var(--line);
     font-size: 14px;
     color: var(--muted);
-}
-footer .brand {
-    margin-right: auto;
 }
 .systems {
     display: grid;
@@ -589,11 +585,11 @@ article.selected {
         width: 100%;
         height: 46px;
     }
-    canvas,
+    .waves,
     main:before {
         height: 480px;
     }
-    canvas {
+    .waves {
         mask-image: linear-gradient(transparent, #0003 40%, #000 68%, transparent);
     }
     .frame {

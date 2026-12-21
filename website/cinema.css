@@ -4,6 +4,7 @@
 }
 h1,
 .feature-title h2,
+.story h2,
 .block > h2,
 .end h2 {
     background: linear-gradient(170deg, var(--ink) 34%, light-dark(#282c33, #e5ebea) 60%, light-dark(#58606a, #a8b4b1) 90%);
@@ -30,7 +31,7 @@ h1 span {
     }
 }
 .frame {
-    animation: liftWindow 1.25s 0.28s cubic-bezier(0.17, 0.78, 0.16, 1) backwards;
+    animation: liftWindow 1.45s 0.36s cubic-bezier(0.17, 0.78, 0.16, 1) backwards;
     box-shadow:
         0 -20px 110px color-mix(in srgb, var(--glow) 8%, transparent),
         0 45px 90px light-dark(#1c203022, #0009),
@@ -45,7 +46,7 @@ h1 span {
 @keyframes liftWindow {
     from {
         opacity: 0;
-        transform: perspective(1400px) translateY(68px) rotateX(7deg) scale(0.97);
+        transform: perspective(1400px) translateY(90px) rotateX(14deg) scale(0.94);
     }
 }
 .frame:before {

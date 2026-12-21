@@ -21,27 +21,6 @@
     min-width: 0;
     height: 622px;
 }
-.frame.maximized .window {
-    position: fixed;
-    inset: 2vh 2vw;
-    height: 96vh;
-    z-index: 20;
-    box-shadow: 0 0 0 100vmax light-dark(#1c203033, #000c);
-}
-.frame.maximized {
-    z-index: 10;
-    animation: none;
-}
-.frame .restore {
-    display: none;
-}
-.frame.minimized .restore {
-    display: inline-flex;
-    place-self: center;
-}
-.frame.minimized .window {
-    display: none;
-}
 .window button {
     transition:
         background 0.12s,
@@ -58,7 +37,7 @@
 .window button:active {
     transform: translateY(1px);
 }
-.window button:hover,
+.window button:not(:where(.strip *)):hover,
 .line:hover,
 .grouphead:hover {
     background: var(--raised);
@@ -77,7 +56,7 @@
     filter: brightness(1.12);
 }
 .bar,
-.winbuttons,
+.traffic,
 .strip,
 .workspace,
 .panes,
@@ -100,28 +79,28 @@
     margin: 8px 9px 0;
     flex: none;
 }
-.winbuttons {
-    margin-left: auto;
+.traffic {
+    gap: 7px;
+    margin: 4px 9px 0 15px;
+    pointer-events: none;
 }
-.winbuttons button {
-    width: 46px;
-    height: 42px;
-    border-radius: 0;
+.traffic i {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #ff5f57;
+    box-shadow: inset 0 0 0 1px #0001;
 }
-.winbuttons svg {
-    width: 13px;
-    height: 13px;
+.traffic i:nth-child(2) {
+    background: #febc2e;
 }
-.winbuttons button:hover {
-    background: var(--border);
-}
-.winbuttons button:last-child:hover {
-    background: #c42b1c;
+.traffic i:last-child {
+    background: #28c840;
 }
 .strip {
     flex: 1;
     min-width: 0;
-    padding: 8px 48px 0 8px;
+    padding: 8px 8px 0;
     gap: 3px;
     color: var(--muted);
 }
@@ -167,15 +146,6 @@
 .tab .close {
     flex: none;
     width: 23px;
-    opacity: 0;
-}
-.tab:hover .close,
-.tab:focus-within .close,
-.tab.active .close {
-    opacity: 1;
-}
-.tab:hover {
-    border-color: var(--border);
 }
 .tab.active {
     background: var(--hover);
@@ -310,8 +280,7 @@ aside .unread:after {
     flex: 1;
     min-width: 0;
     overflow: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border) transparent;
+
     background: var(--canvas);
     border: 1px solid var(--edge);
     border-radius: 10px;
@@ -675,8 +644,13 @@ aside .unread:after {
     .content {
         padding: 13px 0;
     }
-    .winbuttons {
-        display: none;
+    .traffic {
+        gap: 5px;
+        margin-inline: 11px 2px;
+    }
+    .traffic i {
+        width: 10px;
+        height: 10px;
     }
     .strip {
         padding-right: 7px;
@@ -684,9 +658,6 @@ aside .unread:after {
     }
     .tab {
         min-width: 85px;
-    }
-    .tab .close {
-        opacity: 1;
     }
     .panes {
         flex-direction: column;
@@ -1074,32 +1045,6 @@ aside .unread:after {
     }
 }
 
-.peek {
-    position: absolute;
-    z-index: 5;
-    pointer-events: none;
-    top: 44px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    display: grid;
-    gap: 5px;
-    width: min(298px, 95%);
-    padding: 12px;
-    animation: slideIn 0.15s 0.32s backwards;
-    box-shadow: 0 12px 30px light-dark(#1c203022, #0007);
-}
-.peek b,
-.peek small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 400;
-}
-.peek small {
-    white-space: normal;
-    overflow-wrap: anywhere;
-}
 @media (max-width: 760px) {
     .paired .tab {
         min-width: 0;
@@ -1118,8 +1063,40 @@ aside .unread:after {
     }
 }
 @media (hover: none) {
-    .peek,
     .usage-tip {
         display: none !important;
+    }
+}
+
+.window:focus {
+    outline: none;
+}
+.window * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+    .window * {
+        scrollbar-width: auto;
+        scrollbar-color: auto;
+    }
+    .window *::-webkit-scrollbar {
+        width: 9px;
+        height: 9px;
+    }
+    .window *::-webkit-scrollbar-track,
+    .window *::-webkit-scrollbar-corner {
+        background: transparent;
+    }
+    .window *::-webkit-scrollbar-thumb {
+        border: 2px solid transparent;
+        border-radius: 20px;
+        background: color-mix(in srgb, var(--quiet) 40%, transparent) padding-box;
+    }
+    .window *::-webkit-scrollbar-thumb:hover {
+        background-color: var(--quiet);
+    }
+    .window .strip::-webkit-scrollbar {
+        display: none;
     }
 }

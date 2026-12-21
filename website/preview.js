@@ -2,7 +2,7 @@ import * as views from "./pages"
 import { setAppearance } from "./appearance"
 import { updateAnswer } from "./agents"
 import { icon, act, escapeText } from "./ui"
-import { X, RefreshCw, GitBranch, Minus, Square, Columns2, ArrowLeftRight, FileText, Search } from "lucide"
+import { RefreshCw, GitBranch, Columns2, ArrowLeftRight, FileText, Search } from "lucide"
 import { glyphs, rings, symbol, usagePanel } from "./rail"
 import { pip, reduced } from "./pip"
 import "./preview.css"
@@ -47,17 +47,16 @@ const rail = pages
     )
     .join("")
 export function preview() {
-    return `<section class="frame" aria-label="Interactive Windows preview with sample data">
+    return `<section class="frame" aria-label="Interactive Diffy preview with sample data">
  <div class="window" tabindex="0">
- <div class="bar">${pip()}<div class="strip"></div><div class="winbuttons">${act("min", icon(Minus), "", "Minimize preview")}${act("max", icon(Square), "", "Maximize preview")}${act("reset", icon(X), "", "Close preview")}</div></div>
+ <div class="bar"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><div class="strip"></div>${pip()}</div>
  <div class="workspace"><aside>${rail}<i class="marker"></i></aside><div class="panes"></div></div>
  <div class="overlay" hidden></div></div>
- ${act("restore", "Open Diffy", "restore")}</section>`
+ </section>`
 }
 
 export function mountPreview() {
-    const frame = document.querySelector(".frame"),
-        win = frame.querySelector(".window")
+    const win = document.querySelector(".window")
     const strip = win.querySelector(".strip"),
         panes = win.querySelector(".panes"),
         overlay = win.querySelector(".overlay")
@@ -171,31 +170,13 @@ export function mountPreview() {
         pane.scrollTop = scroll[pane.dataset.id] || 0
     }
     function bar() {
-        win.querySelector(".peek")?.remove()
         const old = new Map([...strip.querySelectorAll(".tab")].map((t) => [t.dataset.id, t.getBoundingClientRect()]))
         strip.innerHTML = tabs.length ? act("back", symbol("left"), "", "Back") + act("forward", symbol("right"), "", "Forward") + tabList() : ""
         if (tabs.length) {
             strip.firstElementChild.disabled = history.length < 2
             strip.children[1].disabled = !future.length
-            for (const t of strip.querySelectorAll(".tab")) {
-                t.onmouseenter = () => {
-                    const id = t.dataset.id,
-                        r = item(id),
-                        tip = document.createElement("div")
-                    const rect = t.getBoundingClientRect(),
-                        root = win.getBoundingClientRect()
-                    tip.className = "peek"
-                    tip.setAttribute("role", "tooltip")
-                    tip.style.left = Math.max(6, Math.min(rect.left - root.left, root.width - 305)) + "px"
-                    tip.innerHTML = "<b>" + escapeText(label(id)) + "</b>"
-                    if (r?.[4])
-                        tip.innerHTML += `<small>Checks · ${{ pass: "SUCCESS", fail: "FAILURE", pending: "PENDING" }[r[4]]}</small><small>Review · ${r[2] === "Ready" ? "APPROVED" : "REVIEW_REQUIRED"}</small><small>Merge · ${r[4] === "pass" ? "CLEAN" : "BLOCKED"}</small>`
-                    if (id in notes) tip.innerHTML += "<small>" + escapeText(notes[id].slice(0, 120)) + "</small>"
-                    if (id === "agent") tip.innerHTML += "<small>" + escapeText(views.threads[id][2]) + "</small>"
-                    win.append(tip)
-                    t.onmouseleave = () => tip.remove()
-                }
-            }
+            // Keep the accessible labels without native hover tooltips.
+            for (const button of strip.querySelectorAll("[title]")) button.removeAttribute("title")
             for (const t of strip.querySelectorAll(".tab")) {
                 const prev = old.get(t.dataset.id),
                     rect = t.getBoundingClientRect()
@@ -231,6 +212,7 @@ export function mountPreview() {
         rail.querySelector(".marker").hidden = !pages.includes(active)
     }
     function show(id, record = true, pair = false) {
+        const hadFocus = win.contains(document.activeElement)
         const changed = active !== id
         saveScroll()
         if (!pages.includes(id) && !tabs.includes(id)) tabs.push(id)
@@ -250,7 +232,7 @@ export function mountPreview() {
             .map((key) => `<div class="screen" data-id="${key}"><div class="content">${content(key)}</div></div>`)
             .join("")
         for (const pane of panes.children) restorePane(pane)
-        if (!win.contains(document.activeElement)) win.focus({ preventScroll: true })
+        if (hadFocus && !win.contains(document.activeElement)) win.focus({ preventScroll: true })
         if (changed && !reduced.matches) {
             const page = [...panes.children].find((p) => p.dataset.id === id)
             page.classList.add("wave")
@@ -645,16 +627,6 @@ export function mountPreview() {
             case "ungroup":
                 split = []
                 break
-            case "min":
-            case "reset":
-                frame.classList.remove("maximized")
-                frame.classList.add("minimized")
-                if (action === "reset") show("Home")
-                return
-            case "max":
-                frame.classList.toggle("maximized")
-                bar()
-                return
             case "search":
                 return command()
             case "filter":
@@ -808,8 +780,7 @@ export function mountPreview() {
             if (!overlay.hidden) {
                 hide()
                 win.focus({ preventScroll: true })
-            } else if (frame.classList.contains("maximized")) frame.classList.remove("maximized")
-            else if (tabs.includes(active)) strip.querySelector("[data-do=back]")?.click()
+            } else if (tabs.includes(active)) strip.querySelector("[data-do=back]")?.click()
             return
         }
         if (mod && e.key === "k") {
@@ -843,7 +814,6 @@ export function mountPreview() {
         )
     }
     strip.ondragstart = (e) => {
-        win.querySelector(".peek")?.remove()
         drag = e.target.closest(".tab").dataset.id
         e.dataTransfer.setData("text/plain", drag)
     }
@@ -880,10 +850,6 @@ export function mountPreview() {
     strip.ondragend = () => {
         drag = ""
         for (const n of strip.querySelectorAll(".drop,.pair")) n.classList.remove("drop", "pair")
-    }
-    frame.querySelector(".restore").onclick = () => {
-        frame.classList.remove("minimized")
-        bar()
     }
     show("Home", false)
 }

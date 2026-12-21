@@ -1,13 +1,13 @@
-import { CircleDot, GitPullRequest, GitBranch, GitMerge, Check, FileText, ArrowRight, ArrowUp, ArrowUpRight, MessagesSquare } from "lucide"
+import { CircleDot, GitPullRequest, GitBranch, GitMerge, Check, FileText, ArrowRight, ArrowUp, ArrowUpRight, MessagesSquare, MousePointer2 } from "lucide"
 import { icon } from "./ui"
 import { pip, playPip, trackPip, reduced } from "./pip"
 import "./sections.css"
 
 const demos = [
-    `<div class="tree"><small>${icon(GitBranch)} orbit / web</small><div>${icon(CircleDot)} <span>#241</span> Project settings</div><div>${icon(GitPullRequest)} <span>#252</span> Navigation</div><div>${icon(GitMerge)} Merged into main</div></div>`,
-    `<div class="review"><small>${icon(FileText)} session.ts</small><pre>  const session = get()
+    `<div class="tree"><small>${icon(GitBranch)} orbit / web<em>Closed</em></small><div>${icon(CircleDot)} <span>#241</span> Project settings</div><div>${icon(GitPullRequest)} <span>#252</span> Navigation</div><div>${icon(GitMerge)} Merged into main<b class="demo-pointer">${icon(MousePointer2)}</b></div></div>`,
+    `<div class="review"><small>${icon(FileText)} session.ts<em>Approved</em></small><pre>  const session = get()
 <del>− const ttl = 0</del><ins>+ const ttl = 3600</ins>  return session</pre><div>${icon(MessagesSquare)} Looks good to me ${icon(Check)}</div></div>`,
-    `<div class="ci-demo"><small>${icon(GitBranch)} main · #252</small><div>${["Lint", "Test", "Build"].map((stage) => `<span>${icon(Check)}${stage}</span>`).join("")}</div><div>${icon(Check)} All checks passed <span>1m 12s</span></div></div>`,
+    `<div class="ci-demo"><small>${icon(GitBranch)} main · #252<em>Passed</em></small><div>${["Lint", "Test", "Build"].map((stage) => `<span>${icon(Check)}${stage}</span>`).join("")}</div><div>${icon(Check)} All checks passed <span>1m 12s</span></div></div>`,
 ]
 function miniature(glyph, index) {
     const effect = ["signal", "containers", "checklist", "keys", "alerts", "commits"][index]
@@ -36,9 +36,13 @@ export function stageCard(step, html) {
     ]
     return `<div class="workflow-card"><div class="card-top">${pip(["idle", "build", "idle", "coffee"][step])}<span class="badge ${step === 0 ? "progress" : step === 3 ? "Ready" : ""}">${status}</span></div>${html}${extra[step]}</div>`
 }
-export function footer(brand, guide, repo) {
-    return `<footer><div class="foot-links">${brand}<div><b>Product</b><a href="/#features">Features</a><a href="/#workflow">Workflow</a><a href="/download/">Download</a></div><div><b>Resources</b><a href="${guide}">User guide ${icon(ArrowUpRight)}</a><a href="${repo}">GitHub ${icon(ArrowUpRight)}</a><a href="${repo}/releases">Releases ${icon(ArrowUpRight)}</a></div><a class="to-top" href="#" aria-label="Back to top">${icon(ArrowUp)}</a></div>
- <div class="wordmark" aria-hidden="true">${[..."Diffy."].map((l, i) => `<span style="--i:${i}">${l}</span>`).join("")}</div></footer>`
+export function footer(brand, guide, repo, download) {
+    return `<footer><div class="foot-links">
+    <div class="footer-brand">${brand}<a class="credit" href="https://ahsmus.com">by @mvriu5 ${icon(ArrowUpRight)}</a></div>
+    <div><b>Product</b><a href="/#features">Features</a><a href="/#workflow">Workflow</a><a href="/download/">Download</a></div>
+    <div><b>Resources</b><a href="${guide}">User guide ${icon(ArrowUpRight)}</a><a href="${repo}">GitHub ${icon(ArrowUpRight)}</a><a href="${repo}/releases">Releases ${icon(ArrowUpRight)}</a></div>
+    <a class="to-top" href="#" aria-label="Back to top">${icon(ArrowUp)}</a></div>
+ ${download ? `<div class="wordmark" aria-hidden="true">${[..."Diffy."].map((l, i) => `<span style="--i:${i}">${l}</span>`).join("")}</div>` : ""}</footer>`
 }
 function accordion(details) {
     const summary = details.querySelector("summary")

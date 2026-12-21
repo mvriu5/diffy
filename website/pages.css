@@ -403,9 +403,7 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
-    scrollbar-width: thin;
     padding: 12px 4px;
-    scrollbar-color: var(--border) transparent;
     width: min(100%, 820px);
     margin: auto;
 }

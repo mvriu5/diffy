@@ -12,6 +12,27 @@ try {
     page.setDefaultTimeout(5000)
     const base = server.resolvedUrls.local[0]
     await page.goto(base)
+    const credit = page.getByRole("link", { name: "by @mvriu5" })
+    assert.equal(await credit.getAttribute("href"), "https://ahsmus.com")
+    assert.ok(
+        await page.locator(".foot-links").evaluate((el) => {
+            const style = getComputedStyle(el)
+            return style.paddingTop === style.paddingBottom && parseFloat(style.paddingBottom) > 0
+        })
+    )
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), "BODY")
+    assert.equal(await page.locator(".traffic[aria-hidden=true] i").count(), 3)
+    assert.equal(await page.locator(".winbuttons,.restore").count(), 0)
+    const firstTab = page.locator(".strip .tab").first()
+    await firstTab.hover()
+    assert.equal(await page.locator(".window .peek, .strip [title]").count(), 0)
+    assert.equal(
+        await firstTab
+            .locator("button")
+            .first()
+            .evaluate((button) => getComputedStyle(button).backgroundColor),
+        "rgba(0, 0, 0, 0)"
+    )
     await page.locator(".window").focus()
     await page.keyboard.press("Control+k")
     await page.fill(".overlay input", "token")
@@ -112,6 +133,20 @@ try {
     await page.click("#faq summary")
     await page.waitForSelector("#faq details[open] p")
     await page.emulateMedia({ reducedMotion: "no-preference" })
+    await page.setViewportSize({ width: 1280, height: 720 })
+    for (const step of [0, 1, 2, 3, 1]) {
+        await page.locator(".story").evaluate((story, index) => {
+            const section = story.parentElement
+            const distance = section.offsetHeight - story.offsetHeight
+            window.scrollBy({
+                top: section.getBoundingClientRect().top - parseFloat(getComputedStyle(story).top) + (distance * (index + 0.5)) / 4,
+                behavior: "instant",
+            })
+        }, step)
+        await page.waitForSelector(`.story[data-shot="${step}"] button[data-step="${step}"][aria-pressed="true"]`)
+        const bounds = await page.locator(".story").boundingBox()
+        assert.ok(bounds.y >= 82 && bounds.y + bounds.height <= 720)
+    }
     for (const section of ["#features", "#more"]) {
         await page.locator(section).evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }))
         await page.waitForFunction(
@@ -170,6 +205,7 @@ try {
     assert.ok((await page.locator("#features").boundingBox()).y >= 82)
     await page.click("header .get")
     await page.waitForSelector("#download")
+    assert.equal(await credit.getAttribute("href"), "https://ahsmus.com")
     assert.equal(await page.locator("html").getAttribute("data-color"), "Pink")
     assert.equal(await page.locator("html").getAttribute("data-scheme"), "light")
     assert.equal(await background("body"), "rgb(250, 251, 252)")
@@ -192,6 +228,13 @@ try {
         for (const file of files) assert.ok((await page.locator('[data-file="' + file + '"]').getAttribute("href")).endsWith("/v1.0.0/" + file))
     }
     await page.unroute(api)
+    await page.emulateMedia({ reducedMotion: "no-preference" })
+    await page.goto(base)
+    await page.locator(".end").evaluate((el) => el.scrollIntoView({ behavior: "instant" }))
+    await page.waitForSelector(".constellation.landed")
+    await page.click(".end .mac")
+    await page.waitForSelector("#download .selected")
+    await page.waitForTimeout(500)
     await page.route(api, (route) => route.fulfill({ status: 404 }))
     await page.reload()
     await page.waitForSelector("text=No public release available yet.")

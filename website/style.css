@@ -1,0 +1,649 @@
+@font-face {
+    font-family: Geist;
+    src: url(./fonts/Geist.ttf);
+    font-display: swap;
+}
+@font-face {
+    font-family: Mono;
+    src: url(./fonts/GeistMono400.ttf);
+    font-display: swap;
+}
+* {
+    box-sizing: border-box;
+}
+:root {
+    color-scheme: dark;
+    scroll-behavior: smooth;
+}
+body {
+    margin: 0;
+    background: var(--background);
+    color: var(--ink);
+    font:
+        16px Geist,
+        Arial,
+        sans-serif;
+}
+main {
+    position: relative;
+    isolation: isolate;
+    overflow: clip;
+    min-height: 100vh;
+}
+main:before,
+canvas {
+    position: absolute;
+    top: 78px;
+    left: 0;
+    width: 100%;
+    height: 620px;
+    z-index: -1;
+    pointer-events: none;
+    mask-image: linear-gradient(transparent, #000 22%, #000 77%, transparent);
+}
+main:before {
+    content: "";
+    background:
+        radial-gradient(ellipse 66% 45% at 50% 77%, color-mix(in srgb, var(--base) 22%, transparent), transparent),
+        radial-gradient(ellipse 33% 48% at 0% 57%, color-mix(in srgb, var(--base) 15%, transparent), transparent),
+        radial-gradient(ellipse 35% 44% at 100% 55%, color-mix(in srgb, var(--base) 14%, transparent), transparent);
+}
+button,
+a,
+summary {
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+        background 0.2s,
+        color 0.2s,
+        transform 0.25s,
+        border-color 0.2s;
+}
+button {
+    border: none;
+    background: none;
+    padding: 0;
+    font: inherit;
+}
+svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    vertical-align: middle;
+}
+a,
+button,
+.mini,
+.brand,
+.tab,
+.sync,
+.lights,
+.ci,
+summary,
+.tools,
+.badge,
+.bar,
+footer,
+header,
+nav,
+.buttons {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+a:hover,
+nav a:hover,
+footer a:hover,
+.menu:hover {
+    color: var(--highlight);
+}
+header,
+footer,
+.block,
+.frame {
+    width: min(1110px, 90%);
+    margin: auto;
+    display: flex;
+}
+header {
+    height: 82px;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 500;
+    position: relative;
+    z-index: 2;
+}
+.brand {
+    font-size: 26px;
+    font-weight: 650;
+    letter-spacing: -1.35px;
+    color: var(--ink);
+}
+.brand img {
+    width: 39px;
+    transition: transform 0.35s;
+}
+.brand:hover img {
+    transform: rotate(-14deg) scale(1.13);
+}
+nav {
+    gap: 34px;
+    color: var(--secondary);
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+}
+nav a,
+footer a,
+.install a {
+    gap: 3px;
+}
+nav svg,
+footer svg,
+.install svg {
+    width: 14px;
+    height: 14px;
+}
+.get,
+.mini,
+.quick,
+.tab {
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--ink) 13%, transparent);
+    background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.get {
+    padding: 9px 15px;
+}
+.get svg {
+    width: 16px;
+}
+.get:hover,
+.mini:hover,
+.quick:hover {
+    background: color-mix(in srgb, var(--ink) 9%, transparent);
+    color: var(--ink);
+}
+.menu {
+    display: none;
+}
+.hero,
+.end {
+    text-align: center;
+}
+.hero {
+    padding: clamp(72px, 10vh, 126px) 20px 76px;
+    animation: enter 0.72s both;
+}
+h1,
+h2,
+h3,
+p,
+h4 {
+    margin: 0;
+}
+h1,
+h2 {
+    font-weight: 600;
+    line-height: 1.04;
+    letter-spacing: -0.05em;
+}
+h1 {
+    font-size: clamp(60px, 7vw, 106px);
+}
+h1 span,
+h2 span {
+    color: var(--highlight);
+}
+p {
+    color: var(--muted);
+    line-height: 1.6;
+}
+.hero p {
+    font-size: clamp(17px, 1.5vw, 21px);
+    line-height: 1.5;
+    letter-spacing: -0.025em;
+    margin: 23px auto 32px;
+    color: var(--secondary);
+}
+.buttons {
+    gap: 14px;
+}
+.btn {
+    justify-content: center;
+    gap: 11px;
+    padding: 0 23px;
+    height: 51px;
+    background: var(--raised);
+    border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+    border-radius: 11px;
+    font-size: 15px;
+    letter-spacing: -0.025em;
+    font-weight: 550;
+    box-shadow:
+        inset 0 1px color-mix(in srgb, var(--ink) 4%, transparent),
+        0 6px 16px light-dark(#1c20300c, #0003);
+}
+.btn svg {
+    width: 20px;
+    height: 20px;
+}
+.mac,
+.selected .btn {
+    background: var(--ink);
+    color: var(--background);
+}
+.mac svg {
+    margin-top: -3px;
+}
+.btn:hover {
+    transform: translateY(-3px);
+    color: var(--ink);
+    background: var(--hover);
+}
+.mac:hover,
+.selected .btn:hover {
+    background: light-dark(var(--base), var(--beam));
+    color: var(--background);
+}
+.frame {
+    max-width: 1060px;
+    background: linear-gradient(color-mix(in srgb, var(--glow) 9%, transparent), color-mix(in srgb, var(--ink) 2%, transparent));
+    border: 1px solid color-mix(in srgb, var(--glow) 18%, transparent);
+    padding: 7px;
+    border-radius: 23px;
+    box-shadow: 0 30px 80px light-dark(#1c203022, #0008);
+    animation: enter 0.86s 0.13s backwards;
+}
+input {
+    margin: 16px 0;
+}
+input {
+    width: 100%;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    padding: 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+}
+.spin {
+    animation: spin 0.7s;
+}
+.block {
+    display: block;
+    margin-top: 155px;
+    scroll-margin-top: 20px;
+    max-width: 1060px;
+}
+h2 {
+    font-size: clamp(42px, 5vw, 70px);
+    margin-bottom: 48px;
+}
+h3 {
+    font-size: 21px;
+    font-weight: 550;
+    letter-spacing: -0.04em;
+}
+.features {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1px;
+    background: var(--line);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    overflow: hidden;
+}
+.features a {
+    display: block;
+    padding: 34px;
+    background: var(--panel);
+}
+.features a > svg {
+    color: var(--highlight);
+    width: 24px;
+    height: 24px;
+    margin-bottom: 26px;
+}
+.features a:hover {
+    background: var(--film);
+}
+.features h3 svg {
+    opacity: 0;
+    transition: 0.3s;
+}
+.features a:hover h3 svg {
+    opacity: 1;
+    transform: translate(4px, -4px);
+}
+.features p,
+.scene p,
+article p {
+    font-size: 15px;
+    margin-top: 10px;
+}
+.flow {
+    display: grid;
+    grid-template-columns: 4fr 6fr;
+    gap: 6%;
+    align-items: center;
+}
+.flow > div:first-child button {
+    display: flex;
+    width: 100%;
+    text-align: left;
+    gap: 15px;
+    border-bottom: 1px solid var(--line);
+    padding: 23px 0;
+    color: var(--quiet);
+    font-size: 19px;
+    letter-spacing: -0.03em;
+    align-items: start;
+}
+.flow > div:first-child button > svg {
+    margin-top: 4px;
+}
+.flow > div:first-child button > svg:last-child {
+    margin-left: auto;
+}
+.flow > div:first-child button span span {
+    display: none;
+    font-size: 15px;
+    line-height: 1.55;
+    letter-spacing: 0;
+    color: var(--secondary);
+    margin-top: 12px;
+}
+.flow > div:first-child button[aria-pressed="true"],
+.flow > div:first-child button:hover {
+    color: var(--ink);
+}
+.flow > div:first-child button[aria-pressed="true"] span span {
+    display: block;
+    animation: enter 0.4s;
+}
+.flow > div:first-child button[aria-pressed="true"] svg,
+.scene svg {
+    color: var(--highlight);
+}
+.stage {
+    display: grid;
+    place-items: center;
+    min-height: 410px;
+    background:
+        radial-gradient(color-mix(in srgb, var(--ink) 8%, transparent) 1px, transparent 1px) 0 0/14px 14px,
+        radial-gradient(ellipse at bottom, var(--soft), var(--panel) 80%);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+}
+.scene {
+    width: min(85%, 410px);
+}
+.scene > div,
+article {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    padding: 28px;
+    border-radius: 16px;
+    box-shadow: 0 16px 44px light-dark(#1c203011, #0005);
+    animation: enter 0.45s;
+}
+.scene b {
+    display: block;
+    font: 13px Mono;
+    color: var(--muted);
+    margin-bottom: 20px;
+}
+.scene svg {
+    margin-right: 5px;
+}
+.scene .mini {
+    margin-top: 16px;
+    cursor: default;
+}
+pre {
+    font: 13px/1.9 Mono;
+}
+del,
+ins {
+    display: block;
+    text-decoration: none;
+}
+del {
+    color: light-dark(#ae2638, #ff9797);
+    background: light-dark(#ffe4ea, #381d23);
+}
+ins {
+    color: light-dark(#176c35, #79e399);
+    background: light-dark(#def7e6, #122e21);
+}
+#faq,
+.install {
+    max-width: 760px;
+}
+#faq details {
+    border-bottom: 1px solid var(--line);
+}
+#faq summary {
+    height: auto;
+    justify-content: space-between;
+    padding: 24px 0;
+    font-size: 19px;
+    letter-spacing: -0.025em;
+}
+#faq details[open] svg {
+    transform: rotate(45deg);
+    color: var(--highlight);
+}
+#faq p {
+    padding: 0 28px 24px 0;
+}
+.end {
+    margin: 120px auto 0;
+    padding-bottom: 110px;
+    background: radial-gradient(ellipse at bottom, var(--soft), transparent 65%);
+}
+.end .pip {
+    width: 90px;
+}
+.end h2 {
+    margin: 20px 0 34px;
+}
+footer {
+    padding: 32px 0;
+    gap: 25px;
+    border-top: 1px solid var(--line);
+    font-size: 14px;
+    color: var(--muted);
+}
+footer .brand {
+    margin-right: auto;
+}
+.systems {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    width: min(820px, 90%);
+    margin: auto;
+}
+article {
+    display: flex;
+    flex-direction: column;
+    padding: 36px;
+}
+article h3 {
+    font-size: 29px;
+}
+article p {
+    margin: 20px 0 28px;
+}
+article p a,
+.install a {
+    color: var(--highlight);
+}
+article .btn {
+    margin-top: auto;
+}
+article.selected {
+    border-color: color-mix(in srgb, var(--glow) 60%, transparent);
+}
+.install {
+    text-align: center;
+    font-size: 14px;
+    color: var(--muted);
+    margin: 38px auto 90px;
+    padding: 0 20px;
+    line-height: 1.65;
+}
+.install a {
+    margin-top: 14px;
+}
+#download .hero {
+    padding-bottom: 22px;
+}
+#download h1 {
+    font-size: clamp(44px, 6vw, 80px);
+}
+@keyframes enter {
+    from {
+        opacity: 0;
+        transform: translateY(17px);
+    }
+}
+@keyframes pulse {
+    50% {
+        box-shadow:
+            0 0 0 5px color-mix(in srgb, var(--glow) 10%, transparent),
+            0 0 12px var(--highlight);
+    }
+}
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+@media (max-width: 850px) {
+    .features {
+        grid-template-columns: repeat(2, 1fr);
+    }
+    .flow {
+        grid-template-columns: 1fr;
+        gap: 32px;
+    }
+    nav {
+        gap: 16px;
+    }
+}
+@media (max-width: 700px) {
+    header {
+        height: 68px;
+        gap: 14px;
+    }
+    .brand {
+        font-size: 23px;
+    }
+    .brand img {
+        width: 34px;
+    }
+    .get {
+        margin-left: auto;
+        padding: 7px 11px;
+        font-size: 13px;
+    }
+    .menu {
+        display: flex;
+    }
+    nav {
+        display: none;
+        top: 65px;
+        width: 100%;
+        padding: 22px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+    }
+    nav.open {
+        display: grid;
+    }
+    .hero {
+        padding: 65px 12px 55px;
+    }
+    h1 {
+        font-size: 12vw;
+    }
+    .hero p {
+        font-size: 16px;
+        max-width: 330px;
+        margin: 20px auto 26px;
+        text-wrap: balance;
+    }
+    .hero br {
+        display: none;
+    }
+    .buttons {
+        flex-direction: column;
+        gap: 10px;
+    }
+    .btn {
+        width: 100%;
+        height: 46px;
+    }
+    canvas,
+    main:before {
+        height: 480px;
+    }
+    canvas {
+        mask-image: linear-gradient(transparent, #0003 40%, #000 68%, transparent);
+    }
+    .frame {
+        width: 96%;
+        padding: 4px;
+        border-radius: 17px;
+    }
+    .features,
+    .systems {
+        grid-template-columns: 1fr;
+    }
+    .features a {
+        padding: 26px;
+    }
+    .features a > svg {
+        margin-bottom: 14px;
+    }
+    .block {
+        margin-top: 95px;
+    }
+    h2 {
+        margin-bottom: 28px;
+    }
+    .stage {
+        min-height: 325px;
+    }
+    .scene {
+        width: 92%;
+    }
+    .scene > div,
+    article {
+        padding: 22px;
+    }
+    #faq summary {
+        font-size: 17px;
+    }
+    footer {
+        font-size: 12px;
+        gap: 12px;
+    }
+    #download .selected {
+        order: -1;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *:before,
+    *:after {
+        animation: none !important;
+        transition: none !important;
+        scroll-behavior: auto !important;
+    }
+}

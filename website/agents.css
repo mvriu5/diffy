@@ -1,0 +1,357 @@
+.agent-grid {
+    display: grid;
+    grid-template-columns: 36% minmax(0, 1fr);
+    gap: 6%;
+    align-items: center;
+}
+.agent-copy {
+    display: grid;
+    gap: 12px;
+}
+.agent-copy button {
+    display: flex;
+    align-items: flex-start;
+    text-align: left;
+    border: 1px solid transparent;
+    padding: 19px;
+    border-radius: 14px;
+    gap: 15px;
+}
+.agent-copy button:hover {
+    background: color-mix(in srgb, var(--ink) 2%, transparent);
+}
+.agent-copy button[aria-pressed="true"] {
+    background: linear-gradient(115deg, var(--soft), var(--film));
+    border-color: var(--tinted-edge);
+}
+.agent-copy button svg {
+    margin-top: 3px;
+    color: var(--quiet);
+}
+.agent-copy button[aria-pressed="true"] svg {
+    color: var(--highlight);
+}
+.agent-copy b {
+    font-size: 19px;
+    letter-spacing: -0.03em;
+    font-weight: 550;
+}
+.agent-copy button span span {
+    display: block;
+    color: var(--muted);
+    line-height: 1.55;
+    font-size: 15px;
+    margin-top: 8px;
+}
+.conversation {
+    background: radial-gradient(ellipse at top right, color-mix(in srgb, var(--base) 17%, transparent), transparent 58%), var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    box-shadow: 0 30px 90px light-dark(#1c203011, #0005);
+    font-size: 15px;
+    overflow: hidden;
+}
+.conversation-head {
+    padding: 14px 24px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 500;
+}
+.conversation-head > svg {
+    color: var(--highlight);
+}
+.conversation-head small {
+    color: var(--quiet);
+    margin-left: auto;
+    font: 12px Mono;
+}
+.conversation-head button {
+    color: var(--muted);
+    padding: 6px;
+    border-radius: 6px;
+}
+.conversation-head button:hover {
+    background: var(--hover);
+    color: var(--ink);
+}
+.thread {
+    min-height: 450px;
+    padding: 26px 26px 30px;
+    line-height: 1.55;
+}
+.bubble {
+    margin-left: auto;
+    background: var(--raised);
+    width: fit-content;
+    max-width: 85%;
+    border: 1px solid color-mix(in srgb, var(--ink) 4%, transparent);
+    border-radius: 16px 16px 4px 16px;
+    padding: 10px 15px;
+    animation: slideIn 0.3s;
+}
+.reply {
+    display: flex;
+    align-items: start;
+    gap: 12px;
+    margin: 26px 0 0;
+    animation: enter 0.42s 0.17s backwards;
+}
+.reply > .pip {
+    width: 34px;
+}
+.reply > div {
+    flex: 1;
+    min-width: 0;
+}
+.team,
+.chat-links,
+.build-chart {
+    font: 13px/1.5 Geist;
+    color: var(--ink);
+    border: 1px solid var(--hover);
+    border-radius: 12px;
+    background: var(--panel);
+    overflow: hidden;
+    text-align: left;
+}
+.team,
+.chat-links {
+    margin-top: 18px;
+}
+.team details + details,
+.chat-links details + details {
+    border-top: 1px solid var(--hover);
+}
+.team summary,
+.chat-links summary {
+    list-style: none;
+    padding: 15px;
+    display: flex;
+    cursor: pointer;
+    gap: 10px;
+    font-weight: 550;
+}
+.team summary:hover,
+.chat-links summary:hover {
+    background: color-mix(in srgb, var(--ink) 2%, transparent);
+}
+.team details > div,
+.chat-links details > div {
+    padding: 0 16px 14px;
+    color: var(--secondary);
+    animation: slideIn 0.3s;
+}
+.team small {
+    display: block;
+    color: var(--quiet);
+    font-size: 11px;
+    font-weight: 400;
+    margin-top: 4px;
+}
+.team summary svg:first-child,
+.chat-links svg {
+    color: var(--highlight);
+}
+.team summary i {
+    width: 24%;
+    height: 4px;
+    border-radius: 4px;
+    background: var(--line);
+    margin-left: auto;
+    overflow: hidden;
+}
+.team summary i:after {
+    display: block;
+    content: "";
+    background: var(--highlight);
+    height: 100%;
+    transform-origin: left;
+    animation: runJob calc(1.6s + var(--n) * 0.57s) 0.55s both;
+}
+.team summary i + svg {
+    color: var(--highlight);
+    animation: slideIn 0.3s calc(2.15s + var(--n) * 0.57s) backwards;
+}
+.team summary svg:last-child,
+.chat-links summary svg:last-child {
+    width: 14px;
+    color: var(--quiet);
+    transition: rotate 0.2s;
+}
+.chat-links summary svg:last-child {
+    margin-left: auto;
+}
+.team details[open] summary svg:last-child,
+.chat-links details[open] summary svg:last-child {
+    rotate: 180deg;
+}
+.team code {
+    display: flex;
+    gap: 10px;
+    margin-top: 8px;
+    font: 12px Mono;
+}
+.team ins,
+.team del {
+    background: none;
+}
+@keyframes runJob {
+    from {
+        transform: scaleX(0);
+    }
+    40% {
+        transform: scaleX(0.5);
+    }
+    68% {
+        transform: scaleX(0.65);
+    }
+    to {
+        transform: scaleX(1);
+    }
+}
+.build-chart {
+    padding: 14px;
+}
+.chart-head,
+.bench,
+.choices {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.chart-head b {
+    margin-right: auto;
+}
+.chart-head label {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    gap: 4px;
+    cursor: pointer;
+}
+.build-chart input {
+    width: auto;
+    margin: 0;
+    accent-color: var(--info);
+}
+.chart-head label:last-child input {
+    accent-color: var(--highlight);
+}
+.build-chart > svg {
+    width: 100%;
+    height: auto;
+    margin: 13px 0;
+    font: 10px Mono;
+    fill: var(--muted);
+}
+.build-chart .cold {
+    color: var(--info);
+}
+.build-chart .cached {
+    color: var(--highlight);
+}
+.build-chart g {
+    animation: draw 1.1s 0.4s backwards;
+}
+.bench {
+    padding: 10px 0;
+    margin-bottom: 12px;
+    border-block: 1px solid color-mix(in srgb, var(--ink) 5%, transparent);
+    color: var(--secondary);
+}
+.bench strong {
+    margin-left: auto;
+    color: var(--ink);
+    font: 12px Mono;
+}
+.bench em {
+    font: 12px Mono;
+    color: var(--highlight);
+}
+.choices {
+    gap: 6px;
+    margin-top: 7px;
+}
+.choices button {
+    font-size: 12px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    background: var(--raised);
+}
+.choices button[aria-pressed="true"] {
+    background: var(--soft);
+    color: var(--highlight);
+}
+.answer:not(:empty) {
+    padding: 12px 0 0;
+    color: var(--secondary);
+    animation: slideIn 0.2s;
+}
+@media (max-width: 850px) {
+    .agent-grid {
+        grid-template-columns: 1fr;
+        gap: 18px;
+    }
+    .agent-copy {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+    }
+    .agent-copy button {
+        padding: 12px;
+        display: grid;
+        gap: 6px;
+    }
+    .agent-copy b {
+        font-size: 16px;
+    }
+    .agent-copy button span span {
+        font-size: 13px;
+    }
+    .thread {
+        min-height: 390px;
+    }
+}
+@media (max-width: 610px) {
+    .agent-copy {
+        grid-template-columns: 1fr;
+    }
+    .agent-copy button {
+        display: flex;
+        gap: 12px;
+    }
+    .agent-copy button:not([aria-pressed="true"]) span span {
+        display: none;
+    }
+    .thread {
+        padding: 17px 12px;
+        min-height: 0;
+        font-size: 14px;
+    }
+    .reply {
+        display: block;
+        margin-top: 16px;
+    }
+    .reply > .pip {
+        width: 28px;
+        margin-bottom: 7px;
+    }
+    .team summary {
+        padding: 12px;
+        gap: 6px;
+    }
+    .team summary i {
+        width: 15%;
+    }
+    .build-chart {
+        padding: 10px;
+    }
+    .conversation-head {
+        padding: 12px;
+    }
+    .agent-grid {
+        align-items: start;
+    }
+}

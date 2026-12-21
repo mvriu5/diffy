@@ -1,0 +1,19 @@
+{
+    "name": "diffy-website",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "vite",
+        "build": "vite build",
+        "preview": "vite preview",
+        "test": "npm run build && node test.js"
+    },
+    "dependencies": {
+        "lucide": "^1.94.0"
+    },
+    "devDependencies": {
+        "playwright-core": "^1.66.1",
+        "prettier": "^3.10.3",
+        "vite": "^8.4.5"
+    }
+}

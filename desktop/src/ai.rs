@@ -385,7 +385,8 @@ enum Request {
 pub fn handle(body: &str) -> Result<String, &'static str> {
     let request = serde_json::from_str::<Request>(body).map_err(|_| INVALID)?;
     // Separate from the legacy API profiles. Never load their secrets.
-    let entry = Entry::new("Diffy.AI", "subscription").map_err(|_| STORAGE)?;
+    // Keep the subscription key stable across the Diffy rename.
+    let entry = Entry::new("Gitboard.AI", "subscription").map_err(|_| STORAGE)?;
     let mut settings = match entry.get_password() {
         Ok(value) => Settings::parse(&value)?,
         Err(Error::NoEntry) => Settings::default(),

@@ -57,8 +57,17 @@ fn install_dir(exe: &Path) -> Option<&Path> {
     Some(dir)
 }
 fn select(install: Option<&Path>, local: Option<&Path>) -> Option<PathBuf> {
-    let portable = install.map(|dir| dir.join(NAME));
-    let fallback = local.map(|dir| dir.join(NAME));
+    let settings = |dir: &Path| {
+        let current = dir.join(NAME);
+        let legacy = dir.join("gitboard-settings.json");
+        if !current.exists() && legacy.is_file() {
+            legacy
+        } else {
+            current
+        }
+    };
+    let portable = install.map(settings);
+    let fallback = local.map(settings);
     for path in [&portable, &fallback].into_iter().flatten() {
         if path
             .try_exists()
@@ -142,6 +151,16 @@ mod tests {
             install_dir(Path::new("Apps/Diffy.app/Contents/MacOS/diffy")),
             Some(Path::new("Apps"))
         );
+    }
+    #[test]
+    fn rename_preserves_settings_and_prefers_diffy_when_both_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("gitboard-settings.json");
+        File::default().write(&legacy).unwrap();
+        assert_eq!(select(Some(dir.path()), None), Some(legacy));
+        let current = dir.path().join(NAME);
+        File::default().write(&current).unwrap();
+        assert_eq!(select(Some(dir.path()), None), Some(current));
     }
     #[test]
     fn protected_install_and_invalid_files() {

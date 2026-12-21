@@ -678,8 +678,7 @@ Turn off automatic checks or select **Check for updates** in Appearance.
 against GitHub's release metadata and opens it after saving your work.
 Existing Windows setup installations upgrade silently after confirmation.
 Portable copies launch the setup wizard and remain in place. On macOS,
-complete the package installer. The packages are unsigned and macOS builds
-are not notarized. MSIX installations use their distribution channel.
+complete the package installer. Published installers require Authenticode on Windows and Developer ID signing and notarization on macOS. MSIX installations use their distribution channel.
 
 ### Publishing a desktop release
 
@@ -688,7 +687,21 @@ push a matching stable tag such as `v0.1.0` on the intended commit. The
 Desktop workflow checks the tag against the package version and builds both
 platforms. Only a tag push publishes the installers, portable ZIPs and
 `SHA256SUMS.txt` to GitHub Releases. Branch and manual builds produce
-development artifacts.
+development artifacts. CI signs Windows executables with temporary test
+certificates and applies an ad hoc signature to the macOS app. The preview
+PKG and MSIX are unsigned. CI installs and verifies the macOS package and
+tests Windows setup, upgrade, settings retention and uninstall.
+
+Tag builds fail before publication unless both platforms pass signing and
+verification. Set these GitHub Actions secrets in the release repository.
+
+- `WINDOWS_PFX_BASE64` and `WINDOWS_PFX_PASSWORD` for an exportable,
+  trusted Authenticode signing identity with its private key.
+- `MAC_CERTIFICATES_P12` (base64) and `MAC_CERTIFICATES_PASSWORD` for a
+  PKCS#12 containing both Developer ID Application and Developer ID
+  Installer identities with private keys.
+- `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_APP_PASSWORD` (app-specific)
+  for notarization of the app and package.
 
 ## Desktop for macOS and Windows
 

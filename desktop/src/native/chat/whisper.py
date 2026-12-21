@@ -1,4 +1,4 @@
-"""Gitboard offline Whisper worker. Closing stdin ends capture."""
+"""Diffy offline Whisper worker. Closing stdin ends capture."""
 import os
 import queue
 import sys

@@ -53,8 +53,8 @@ fn git(dir: &Path, args: &[&str], auth: Option<&str>) -> Result<Output> {
             "gc.auto=0",
         ]);
     if let Some(auth) = auth {
-        cmd.env("GITBOARD_AUTH", auth)
-            .arg("--config-env=http.https://github.com/.extraHeader=GITBOARD_AUTH");
+        cmd.env("DIFFY_AUTH", auth)
+            .arg("--config-env=http.https://github.com/.extraHeader=DIFFY_AUTH");
     }
     let out = cmd
         .args(args)

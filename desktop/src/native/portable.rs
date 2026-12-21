@@ -7,7 +7,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-const NAME: &str = "gitboard-settings.json";
+const NAME: &str = "diffy-settings.json";
 static LOCATION: OnceLock<Option<PathBuf>> = OnceLock::new();
 static WRITER: Mutex<()> = Mutex::new(());
 
@@ -85,7 +85,7 @@ pub(super) fn path() -> Option<&'static Path> {
     LOCATION
         .get_or_init(|| {
             let exe = std::env::current_exe().ok();
-            let local = dirs::config_dir().map(|d| d.join("Gitboard"));
+            let local = crate::config_root();
             select(exe.as_deref().and_then(install_dir), local.as_deref())
         })
         .as_deref()
@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(file.ai.unwrap().models[&Provider::Codex], "example");
         assert!(!file.preferences.chat_sound);
         assert_eq!(
-            install_dir(Path::new("Apps/Gitboard.app/Contents/MacOS/gitboard")),
+            install_dir(Path::new("Apps/Diffy.app/Contents/MacOS/diffy")),
             Some(Path::new("Apps"))
         );
     }

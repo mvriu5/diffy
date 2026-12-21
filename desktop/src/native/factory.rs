@@ -201,21 +201,21 @@ fn demo_agents() -> Vec<Agent> {
     use Action::*;
     [
         (
-            "gitboard",
+            "diffy",
             "Implement tab groups",
             Write,
             "Editing tabs.rs",
             None,
         ),
         (
-            "gitboard",
+            "diffy",
             "Review tab history",
             Read,
             "Reading split.rs",
             Some("0"),
         ),
         (
-            "gitboard",
+            "diffy",
             "Add regression tests",
             Test,
             "Running cargo test",
@@ -229,14 +229,14 @@ fn demo_agents() -> Vec<Agent> {
             None,
         ),
         (
-            "gitboard",
+            "diffy",
             "Refactor sidebar",
             Wait,
             "Waiting for approval",
             None,
         ),
         (
-            "gitboard",
+            "diffy",
             "Polish notifications",
             Run,
             "Running cargo check",

@@ -177,7 +177,7 @@ pub(super) fn render(title: &str, markdown: &str) -> Result<Vec<u8>, &'static st
             fonts[0].0.clone(),
             9.,
             &format!(
-                "Gitboard   /   Notes                                      {}",
+                "Diffy   /   Notes                                      {}",
                 i + 1
             ),
             false,
@@ -197,7 +197,7 @@ fn renders_multipage_pdf() {
     )
     .unwrap();
     assert!(bytes.starts_with(b"%PDF-"));
-    if let Some(path) = std::env::var_os("GITBOARD_TEST_PDF") {
+    if let Some(path) = std::env::var_os("DIFFY_TEST_PDF") {
         std::fs::write(path, bytes).unwrap();
     }
 }

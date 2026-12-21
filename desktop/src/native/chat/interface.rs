@@ -581,7 +581,7 @@ impl Board {
                 Event::Text(s) if in_code => code.push_str(&s),
                 Event::End(TagEnd::CodeBlock) => {
                     offset = span.end;
-                    if lang == "gitboard"
+                    if lang == "diffy"
                         && let Some(view) = doc.inline(
                             base + span.start,
                             self,
@@ -595,7 +595,7 @@ impl Board {
                         continue;
                     }
                     if streaming
-                        && lang == "gitboard"
+                        && lang == "diffy"
                         && !body[span.clone()].trim_end().ends_with("\x60\x60\x60")
                     {
                         answer = answer.child(motion::activity("Building preview…"));
@@ -1681,7 +1681,7 @@ impl Board {
                 .font_family("Geist Mono").text_size(px(13.)).line_height(px(19.))
                 .child(code))
             .when(!options.is_empty(), |el| el.child(muted(json!(options).to_string())))
-            .child(muted("Command approval covers these exact options here until Gitboard closes. Full access allows all commands immediately, including access to files outside the worktree, credentials, network and Git publishing. It stays on until you turn it off with the shield.").whitespace_normal())
+            .child(muted("Command approval covers these exact options here until Diffy closes. Full access allows all commands immediately, including access to files outside the worktree, credentials, network and Git publishing. It stays on until you turn it off with the shield.").whitespace_normal())
             .child(actions)
     }
 
@@ -1888,7 +1888,7 @@ impl Board {
             ))
             .when_some(t.tree.as_ref().filter(|tree| !tree.direct()), |el, tree| {
                 el.child(muted(format!(
-                    "Gitboard will remove the worktree if clean and backed up. The local branch stays. Worktree: {}",
+                    "Diffy will remove the worktree if clean and backed up. The local branch stays. Worktree: {}",
                     tree.path.display()
                 )))
             })

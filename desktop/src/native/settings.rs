@@ -566,13 +566,14 @@ impl Board {
             .when_some(portable::path(), |el,path|el.child(button("Show in folder").id("settings-location")
                 .on_click(move |_,_,cx|cx.reveal_path(path)))))
             .child(hint(portable::location()))
-            .child(hint("To move settings, close Gitboard on both devices and copy this file to the other installation. Only use trusted files. They include agent permissions."));
+            .child(hint("To move settings, close Diffy on both devices and copy this file to the other installation. Only use trusted files. They include agent permissions."));
         col()
             .flex_none()
             .p(px(22.))
             .gap(px(16.))
             .child(col().gap(px(10.)).child(heading("Theme")).child(themes))
             .child(group().child(caption("Accent color")).child(choices))
+            .child(self.update_settings(cx))
             .child(images)
             .child(file)
     }
@@ -1076,7 +1077,7 @@ impl Board {
                 .child(hint(disconnect_hint));
         } else {
             let login_hint = format!(
-                "Gitboard uses your local {service} sign-in. If you’re already signed in, choose Check and enable."
+                "Diffy uses your local {service} sign-in. If you’re already signed in, choose Check and enable."
             );
             let sharing = "AI actions send relevant drafts, filtered changes or log excerpts to the provider. Filters can miss secrets. Your subscription limits apply.";
             details = details.child(hint(login_hint)).child(hint(sharing));

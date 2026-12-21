@@ -270,6 +270,9 @@ impl Board {
             .cloned()
             .collect();
         items.sort_by(|a, b| text(b, "updated_at").cmp(text(a, "updated_at")));
+        if menu.history.record(&items).is_err() {
+            self.error = Some("Could not save activity history.");
+        }
         menu.items = V::Array(items);
     }
 }
@@ -280,6 +283,8 @@ pub(super) struct Menu {
     over_list: bool,
     close_timer: Option<gpui::Task<()>>,
     pub items: V,
+    pub history: History,
+    browsing: bool,
     remote: Vec<V>,
     local: Vec<V>,
     previous: Option<Overview>,
@@ -419,6 +424,7 @@ impl Board {
     pub(super) fn close_notifications(&mut self, cx: &mut Context<Self>) {
         let menu = &mut self.notifications;
         menu.open = false;
+        menu.browsing = false;
         menu.over_bell = false;
         menu.over_list = false;
         menu.close_timer = None;
@@ -475,14 +481,42 @@ impl Board {
 
     fn notification_content(&self, cx: &mut Context<Self>) -> Div {
         let menu = &self.notifications;
-        let items = nodes(&menu.items);
+        let browsing = menu.browsing;
+        let items = if browsing {
+            menu.history.rows.as_slice()
+        } else {
+            nodes(&menu.items)
+        };
         let mut head = row()
             .flex_none()
             .gap(px(10.))
-            .child(label("Notifications", FG, 15.).font_weight(FontWeight::SEMIBOLD))
-            .child(label(format!("{} unread", items.len()), MUTED, 12.))
-            .child(div().flex_1());
-        if !items.is_empty() {
+            .child(
+                label(
+                    if browsing {
+                        "Activity"
+                    } else {
+                        "Notifications"
+                    },
+                    FG,
+                    15.,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(label(
+                format!("{} unread", nodes(&menu.items).len()),
+                MUTED,
+                12.,
+            ))
+            .child(div().flex_1())
+            .child(
+                button(if browsing { "Unread" } else { "History" })
+                    .id("activity-history")
+                    .on_click(cx.listener(|b, _, _, cx| {
+                        b.notifications.browsing = !b.notifications.browsing;
+                        cx.notify()
+                    })),
+            );
+        if !browsing && !items.is_empty() {
             head = head.child(
                 label("Mark all read", MUTED, 12.)
                     .line_height(px(18.))
@@ -505,7 +539,18 @@ impl Board {
                     .py(px(24.))
                     .gap(px(4.))
                     .child(motion::check(self.accent.base))
-                    .child(label("All caught up", FG, 14.).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        label(
+                            if browsing {
+                                "No activity yet"
+                            } else {
+                                "All caught up"
+                            },
+                            FG,
+                            14.,
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .child(label("New notifications show up here.", MUTED, 12.)),
             );
         }
@@ -582,7 +627,9 @@ impl Board {
                 .on_click(cx.listener(move |b, _, _, cx| {
                     b.close_notifications(cx);
                     b.open_target(&target, TabMode::Foreground, cx);
-                    b.mark_notification(Some(thread.clone()), cx)
+                    if !browsing {
+                        b.mark_notification(Some(thread.clone()), cx)
+                    }
                 }));
             list = list.child(
                 row()
@@ -591,24 +638,26 @@ impl Board {
                     .rounded(px(BUTTON_RADIUS))
                     .hover(|s| s.bg(rgb(HOVER)))
                     .child(link)
-                    .child(
-                        row()
-                            .id(("read", idx))
-                            .mr(px(4.))
-                            .size(px(26.))
-                            .rounded(px(SMALL_RADIUS))
-                            .justify_center()
-                            .invisible()
-                            .group_hover("notice-row", |s| s.visible())
-                            .child(icon("check", MUTED))
-                            .when(!menu.saving, |el| {
-                                el.cursor_pointer().hover(|s| s.bg(rgb(LINE))).on_click(
-                                    cx.listener(move |b, _, _, cx| {
-                                        b.mark_notification(Some(id.clone()), cx)
-                                    }),
-                                )
-                            }),
-                    ),
+                    .when(!browsing, |row_el| {
+                        row_el.child(
+                            row()
+                                .id(("read", idx))
+                                .mr(px(4.))
+                                .size(px(26.))
+                                .rounded(px(SMALL_RADIUS))
+                                .justify_center()
+                                .invisible()
+                                .group_hover("notice-row", |s| s.visible())
+                                .child(icon("check", MUTED))
+                                .when(!menu.saving, |el| {
+                                    el.cursor_pointer().hover(|s| s.bg(rgb(LINE))).on_click(
+                                        cx.listener(move |b, _, _, cx| {
+                                            b.mark_notification(Some(id.clone()), cx)
+                                        }),
+                                    )
+                                }),
+                        )
+                    }),
             );
         }
         page.child(list)
@@ -633,4 +682,66 @@ fn cues_are_complete_pcm_waves() {
         u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize,
         data.len() - 44
     );
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    path: Option<std::path::PathBuf>,
+    rows: Vec<V>,
+    dirty: bool,
+}
+impl History {
+    pub(super) fn load(path: std::path::PathBuf) -> Self {
+        let rows = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Self {
+            path: Some(path),
+            rows,
+            dirty: false,
+        }
+    }
+    fn record(&mut self, items: &[V]) -> std::io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        for n in items {
+            if self.rows.iter().any(|r| {
+                r["id"] == n["id"]
+                    && r["updated_at"] == n["updated_at"]
+                    && r["reason"] == n["reason"]
+            }) {
+                continue;
+            }
+            self.rows.push(json!({"id":n["id"],"updated_at":n["updated_at"],"reason":n["reason"],
+ "repository":{"full_name":n["repository"]["full_name"],"html_url":n["repository"]["html_url"]},
+ "subject":{"title":n["subject"]["title"],"type":n["subject"]["type"],"url":n["subject"]["url"],"latest_comment_url":n["subject"]["latest_comment_url"]},"target":n["target"]}));
+            self.dirty = true;
+        }
+        if self.dirty {
+            self.rows
+                .sort_by(|a, b| text(b, "updated_at").cmp(text(a, "updated_at")));
+            self.rows.truncate(250);
+            let dir = path.parent().unwrap();
+            std::fs::create_dir_all(dir)?;
+            let tmp = tempfile::NamedTempFile::new_in(dir)?;
+            serde_json::to_writer(tmp.as_file(), &self.rows)?;
+            tmp.persist(path)?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+}
+#[test]
+fn history_survives_read_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("activity.json");
+    let mut h = History::load(path.clone());
+    let n = json!({"id":"42","updated_at":"2026","reason":"mention","private":"secret"});
+    h.record(&[n.clone(), n]).unwrap();
+    h.record(&[]).unwrap();
+    let h = History::load(path);
+    assert_eq!(h.rows.len(), 1);
+    assert!(h.rows[0].get("private").is_none());
 }

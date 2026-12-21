@@ -16,7 +16,7 @@ impl Board {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        label("Welcome to Gitboard", FG, if small { 24. } else { 28. })
+                        label("Welcome to Diffy", FG, if small { 24. } else { 28. })
                             .line_height(px(36.))
                             .font_weight(FontWeight::SEMIBOLD),
                     )

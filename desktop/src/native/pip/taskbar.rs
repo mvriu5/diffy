@@ -53,7 +53,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 // Keep debug and portable installs separate, but keep the ID stable across colors.
 fn app_id(exe: &HSTRING) -> String {
     let hash = format!("{:x}", Sha256::digest(exe.to_string_lossy().to_lowercase()));
-    format!("Gitboard.Desktop.{}", &hash[..16])
+    format!("Diffy.Desktop.{}", &hash[..16])
 }
 
 fn set_string(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> windows::core::Result<()> {
@@ -84,7 +84,7 @@ fn window_properties(
     set_string(
         store,
         &PKEY_AppUserModel_RelaunchDisplayNameResource,
-        "Gitboard",
+        "Diffy",
     )?;
     set_string(
         store,
@@ -168,7 +168,7 @@ fn refresh(link: &Path, exe: &HSTRING, icon: &HSTRING) -> windows::core::Result<
 static LATEST: Mutex<Option<PathBuf>> = Mutex::new(None);
 static WAKE: OnceLock<Option<OwnedHandle>> = OnceLock::new();
 
-fn unpackaged() -> bool {
+pub(crate) fn unpackaged() -> bool {
     // SAFETY: query only the required name length, without an output buffer.
     unsafe { GetCurrentPackageFullName(&mut 0, None) == APPMODEL_ERROR_NO_PACKAGE }
 }
@@ -249,10 +249,10 @@ fn taskbar_group_keeps_identity_when_icon_changes() -> Result<()> {
 #[test]
 fn shortcut_tracks_color_only_for_this_install() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let link = temp.path().join("Gitboard.lnk");
+    let link = temp.path().join("Diffy.lnk");
     let target = std::env::current_exe()?;
     let exe = HSTRING::from(target.as_path());
-    let other = HSTRING::from(temp.path().join("gitboard.exe").as_path());
+    let other = HSTRING::from(temp.path().join("diffy.exe").as_path());
     let make = |name| {
         save_icon(
             temp.path(),
@@ -295,10 +295,10 @@ pub(super) fn update(hwnd: isize, png: &[u8]) -> Result<()> {
     }
     let cache = dirs::data_local_dir()
         .ok_or("Missing LocalAppData")?
-        .join(r"Gitboard\Icons");
+        .join(r"Diffy\Icons");
     let icon = save_icon(&cache, png)?;
     let exe = HSTRING::from(std::env::current_exe()?.as_path());
-    // SAFETY: this is Gitboard's live window on its owning GPUI thread.
+    // SAFETY: this is Diffy's live window on its owning GPUI thread.
     let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(HWND(hwnd as _))? };
     window_properties(&store, &exe, &icon)?;
     let Some(wake) = WAKE.get_or_init(|| {
@@ -310,7 +310,7 @@ pub(super) fn update(hwnd: isize, png: &[u8]) -> Result<()> {
         let event = unsafe { OwnedHandle::from_raw_handle(raw) };
         let worker = event.try_clone().ok()?;
         std::thread::Builder::new()
-            .name("gitboard-icon".into())
+            .name("diffy-icon".into())
             .spawn(move || {
                 if let Err(e) = watch(worker) {
                     eprintln!("Taskbar icon: {e}");

@@ -1,0 +1,316 @@
+use super::*;
+impl Board {
+    pub(super) fn detail_displayed(&self, key: &str) -> bool {
+        self.open_row
+            .as_ref()
+            .is_some_and(|row| row.splitn(3, '-').nth(2) == Some(key))
+            || self.tabs.items().any(|item| text(item, "id") == key)
+    }
+
+    pub(super) fn warm_candidates<'a>(
+        &self,
+        visible: impl Iterator<Item = &'a Arc<V>>,
+    ) -> Vec<Arc<V>> {
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        for item in visible {
+            let id = text(item, "id");
+            if id.is_empty() || !seen.insert(id) {
+                continue;
+            }
+            let detail = self.details.get(id);
+            if detail.is_some_and(|d| {
+                d.version == text(item, "updatedAt")
+                    && d.sha == text(item, "headRefOid")
+                    && d.state == text(checks(item), "state")
+            }) {
+                continue;
+            }
+            let visits = detail.map_or(0, |d| d.visits);
+            let position = candidates.partition_point(|(count, _)| *count >= visits);
+            if position < 2 {
+                candidates.insert(position, (visits, item));
+                candidates.truncate(2);
+            }
+        }
+        candidates
+            .into_iter()
+            .map(|(_, item)| item.clone())
+            .collect()
+    }
+
+    pub(crate) fn warm_visible(&mut self, cx: &mut Context<Self>) {
+        if self.busy
+            || self.tab != 0
+            || self.tabs.current().is_some()
+            || !self.panel.is_empty()
+            || self.details.values().any(|d| d.loading || d.loading_files)
+        {
+            return;
+        }
+        let view = self.scroll[0].bounds();
+        let candidates = {
+            let bounds = self.row_bounds.borrow();
+            let rows = self.rows.borrow();
+            self.warm_candidates(
+                rows.0
+                    .iter()
+                    .filter(|(key, _)| bounds.get(key).is_some_and(|b| b.intersects(&view)))
+                    .map(|(_, item)| item),
+            )
+        };
+        for item in candidates {
+            self.refresh_detail(&item, cx);
+        }
+    }
+
+    pub(crate) fn prefetch_detail(&mut self, item: Arc<V>, cx: &mut Context<Self>) {
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(220));
+        self.hover_task = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |b, cx| {
+                if b.tab == 0
+                    && b.panel.is_empty()
+                    && !b.busy
+                    && b.data
+                        .assigned
+                        .iter()
+                        .chain(&b.data.reviews)
+                        .chain(b.tabs.items())
+                        .any(|v| Arc::ptr_eq(v, &item))
+                {
+                    b.refresh_detail(&item, cx);
+                }
+            });
+        }));
+    }
+
+    pub(crate) fn load_detail(&mut self, item: &V, cx: &mut Context<Self>) {
+        let key = text(item, "id").to_string();
+        let detail = self.details.entry(key.clone()).or_default();
+        detail.visits += 1;
+        if self.tabs.current().is_none() {
+            detail.tab = initial_tab(item);
+            detail.full_description = false;
+        }
+        self.refresh_detail(item, cx)
+    }
+    pub(crate) fn refresh_detail(&mut self, item: &V, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let key = text(item, "id").to_owned();
+        let detail = self.details.entry(key.clone()).or_default();
+        let version = text(item, "updatedAt");
+        let state = text(checks(item), "state");
+        if detail.sha == text(item, "headRefOid")
+            && detail.version == version
+            && detail.state == state
+            && (detail.loading || detail.requested.is_some_and(|t| t.elapsed().as_secs() < 20))
+        {
+            return;
+        }
+        detail.version = version.to_owned();
+        detail.state = state.to_owned();
+        detail.loading = true;
+        detail.refresh_error = None;
+        let pending_key = key.clone();
+        detail.requested = Some(Self::loading_started_if(cx, move |b, start| {
+            b.details
+                .get(&pending_key)
+                .is_some_and(|d| d.loading && d.requested == Some(start))
+                && b.detail_displayed(&pending_key)
+        }));
+        detail.generation += 1;
+        let generation = detail.generation;
+        if detail.sha != text(item, "headRefOid") {
+            detail.extra = None;
+            detail.files = None;
+            detail.sha = text(item, "headRefOid").to_string();
+            detail.open.clear();
+            detail.previews.get_mut().clear();
+            detail.loading_files = false
+        }
+        let owner = api.clone();
+        let data = item.clone();
+        let task = cx.background_spawn(async move { conversation(&api, &data) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |b, cx| {
+                if !b.api.as_ref().is_some_and(|api| Arc::ptr_eq(api, &owner)) {
+                    return;
+                }
+                let Some(detail) = b.details.get_mut(&key) else {
+                    return;
+                };
+                if detail.generation != generation {
+                    return;
+                }
+                detail.loading = false;
+                if result.is_err() {
+                    detail.requested = None;
+                }
+                let result = result.map(|(extra, comments)| {
+                    detail.extra = Some(extra);
+                    comments
+                });
+                if let Ok(comments) = &result {
+                    let urls: HashSet<String> = comments
+                        .iter()
+                        .flat_map(|row| {
+                            std::iter::once(row).chain(
+                                nodes(&row["threads"])
+                                    .iter()
+                                    .flat_map(|t| nodes(&t["comments"]["nodes"])),
+                            )
+                        })
+                        .map(|c| avatar_url(&c["author"]))
+                        .filter(|url| !url.is_empty())
+                        .filter(|u| !b.avatars.contains_key(*u))
+                        .map(str::to_owned)
+                        .collect();
+                    if !urls.is_empty() {
+                        let urls: Vec<_> = urls.into_iter().collect();
+                        cx.spawn(async move |this, cx| {
+                            avatar_batch(&this, cx, &owner, &urls).await;
+                        })
+                        .detach();
+                    }
+                }
+                if let Err(err) = &result
+                    && matches!(detail.comments, Some(Ok(_)))
+                    && detail.extra.is_some()
+                {
+                    detail.refresh_error = Some(*err);
+                } else {
+                    detail.comments = Some(result);
+                }
+                if std::mem::take(&mut detail.pipeline_waiting) || b.detail_displayed(&key) {
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn sync_details(&mut self, cx: &mut Context<Self>) {
+        if self.details.is_empty() {
+            return;
+        }
+        let data = self.data.clone();
+        let mut reload = vec![];
+        let mut active = None;
+        // Keep the first match, just like the dashboard's assigned/reviews/tab lookup.
+        let mut items = HashMap::new();
+        for item in data
+            .assigned
+            .iter()
+            .chain(&data.reviews)
+            .chain(self.tabs.items())
+        {
+            let id = text(item, "id");
+            if self.details.contains_key(id) {
+                items.entry(id).or_insert(item);
+            }
+        }
+        self.details.retain(|id, d| {
+            let Some(&item) = items.get(id.as_str()) else {
+                return d.outgoing.is_some();
+            };
+            if self
+                .open_row
+                .as_ref()
+                .is_some_and(|key| key.splitn(3, '-').nth(2) == Some(id.as_str()))
+                && (d.version != text(item, "updatedAt")
+                    || d.state != text(checks(item), "state")
+                    || d.sha != text(item, "headRefOid")
+                    || matches!(d.state.as_str(), "PENDING" | "EXPECTED")
+                    || d.tab == 3
+                    || d.extra.is_none())
+            {
+                active = Some(item.clone());
+            }
+            if d.sha != text(item, "headRefOid") {
+                d.extra = None;
+                d.generation += 1;
+                d.requested = None;
+                d.loading = false;
+                d.sha = text(item, "headRefOid").into();
+                d.files = None;
+                d.open.clear();
+                d.previews.get_mut().clear();
+                d.loading_files = false;
+                if d.tab == 2 && self.open_row.as_ref().is_some_and(|k| k.ends_with(id)) {
+                    reload.push(id.clone())
+                }
+            }
+            true
+        });
+        if let Some(item) = active {
+            self.refresh_detail(&item, cx);
+        }
+        for id in reload {
+            self.load_changed_files(&id, cx)
+        }
+    }
+    pub(super) fn select_detail(&mut self, key: &str, tab: usize, cx: &mut Context<Self>) {
+        let Some(detail) = self.details.get_mut(key) else {
+            return;
+        };
+        if let Some(page) = self.tabs.current_mut() {
+            page.section = Some(tab);
+        } else {
+            detail.tab = tab;
+        }
+        cx.notify();
+        if tab == 2 {
+            self.load_changed_files(key, cx);
+        }
+    }
+    pub(crate) fn load_changed_files(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(detail) = self.details.get_mut(key) else {
+            return;
+        };
+        if detail.loading_files || matches!(detail.files, Some(Ok(_))) {
+            return;
+        }
+        let Some(api) = self.api.clone() else { return };
+        let Some(item) = self
+            .tabs
+            .items()
+            .chain(&self.data.assigned)
+            .chain(&self.data.reviews)
+            .find(|v| text(v, "id") == key)
+            .cloned()
+        else {
+            return;
+        };
+        let sha = text(&item, "headRefOid").to_string();
+        detail.sha = sha.clone();
+        detail.loading_files = true;
+        let pending_key = key.to_owned();
+        detail.files_started = Some(Self::loading_started_if(cx, move |b, start| {
+            b.details
+                .get(&pending_key)
+                .is_some_and(|d| d.loading_files && d.files_started == Some(start))
+                && b.detail_displayed(&pending_key)
+        }));
+        detail.files = None;
+        let id = key.to_string();
+        let owner = api.clone();
+        let task = cx.background_spawn(async move { pull_files(&api, &item) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |b, cx| {
+                if b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner))
+                    && let Some(d) = b.details.get_mut(&id)
+                    && d.sha == sha
+                {
+                    d.files = Some(result);
+                    d.loading_files = false;
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
+}

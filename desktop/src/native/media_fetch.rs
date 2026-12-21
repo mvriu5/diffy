@@ -179,7 +179,7 @@ fn client(url: &Url) -> Result<Client, &'static str> {
         return Err(BLOCKED);
     }
     Client::builder()
-        .user_agent("Gitboard-Desktop")
+        .user_agent("Diffy-Desktop")
         .https_only(true)
         .no_proxy()
         .resolve_to_addrs(host, &addrs)
@@ -270,7 +270,7 @@ impl Backend {
 }
 
 fn db() -> Option<Connection> {
-    let dir = dirs::cache_dir()?.join("Gitboard");
+    let dir = dirs::cache_dir()?.join("Diffy");
     std::fs::create_dir_all(&dir).ok()?;
     let c = Connection::open(dir.join("images.sqlite3")).ok()?;
     c.execute_batch("PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS images(id BLOB PRIMARY KEY,stamp INTEGER,data BLOB);DELETE FROM images WHERE stamp<unixepoch()-86400;").ok()?;
@@ -336,7 +336,12 @@ fn public_image() {
         cache: None,
         token: String::new(),
     };
-    let source=Source::parse("https://raw.githubusercontent.com/github/explore/main/topics/rust/rust.png?gitboard=preview","","").unwrap();
+    let source = Source::parse(
+        "https://raw.githubusercontent.com/github/explore/main/topics/rust/rust.png?diffy=preview",
+        "",
+        "",
+    )
+    .unwrap();
     let (bytes, cache) = backend.image_bytes(&source).unwrap();
     assert!(!cache);
     assert_eq!(

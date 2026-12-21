@@ -4,13 +4,11 @@ impl Thread {
     fn cleanup_candidate(&self) -> Option<&Tree> {
         let tree = self.tree.as_ref()?;
         let key = format!("{}-{}", self.id, self.generation);
-        let path = dirs::data_local_dir()?
-            .join("Gitboard/worktrees")
-            .join(&key);
+        let path = dirs::data_local_dir()?.join("Diffy/worktrees").join(&key);
         (!self.busy
             && !tree.direct()
             && tree.path == path
-            && (tree.branch == format!("codex/gitboard-{key}")
+            && (tree.branch == format!("codex/diffy-{key}")
                 || tree
                     .issue
                     .is_some_and(|number| self.issue_number(&tree.project.name) == Some(number))))
@@ -123,10 +121,15 @@ impl Board {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |b, cx| {
-                if b.chat.file != owner { return; }
+                if b.chat.file != owner {
+                    return;
+                }
                 if deleted {
                     if result.is_err() {
-                        b.show_cleanup_alert("Chat deleted. Worktree kept because Gitboard could not safely remove it.", cx);
+                        b.show_cleanup_alert(
+                            "Chat deleted. Worktree kept because Diffy could not safely remove it.",
+                            cx,
+                        );
                     }
                 } else if let Some(t) = b.chat.get_mut(id) {
                     t.busy = false;
@@ -141,11 +144,12 @@ impl Board {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     // Dashboard searches omit closed PRs. Verify merges explicitly, including
-    // PRs merged outside Gitboard while the app was offline.
+    // PRs merged outside Diffy while the app was offline.
     pub(crate) fn check_chat_merges(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         if self
@@ -223,10 +227,8 @@ mod tests {
             tree: Some(Tree {
                 issue: None,
                 project,
-                path: dirs::data_local_dir()
-                    .unwrap()
-                    .join("Gitboard/worktrees/17-0"),
-                branch: "codex/gitboard-17-0".into(),
+                path: dirs::data_local_dir().unwrap().join("Diffy/worktrees/17-0"),
+                branch: "codex/diffy-17-0".into(),
                 base: "main".into(),
                 start: "sha".into(),
                 merge: None,

@@ -133,7 +133,7 @@ impl Backend {
 
     pub fn new(token: String) -> Result<Self, &'static str> {
         let client = Client::builder()
-            .user_agent("Gitboard-Desktop")
+            .user_agent("Diffy-Desktop")
             .https_only(true)
             .timeout(Duration::from_secs(30))
             .build()
@@ -170,7 +170,7 @@ impl Backend {
     }
 
     fn request(&self, call: Call) -> Result<Reply, &'static str> {
-        if call.path == "/gitboard/ai" && call.method == "POST" {
+        if call.path == "/diffy/ai" && call.method == "POST" {
             let body = crate::ai::handle(call.body.as_deref().unwrap_or_default())?;
             return Ok(Reply { status: 200, body });
         }

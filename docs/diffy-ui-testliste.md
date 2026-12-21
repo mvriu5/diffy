@@ -1,6 +1,6 @@
-# Gitboard · Testliste für das UI-Update
+# Diffy · Testliste für das UI-Update
 
-Starte den neuen Windows-Build in `desktop/target/release/gitboard.exe`. Zum Prüfen der Bewegungen müssen die Windows-Animationen eingeschaltet sein. Nutze für Agenten, CI und Merge ein Test-Repository. Der Modellvergleich verbraucht zwei Modellaufrufe und kann weitere Tool-Aufrufe auslösen.
+Starte den neuen Windows-Build in `desktop/target/release/diffy.exe`. Zum Prüfen der Bewegungen müssen die Windows-Animationen eingeschaltet sein. Nutze für Agenten, CI und Merge ein Test-Repository. Der Modellvergleich verbraucht zwei Modellaufrufe und kann weitere Tool-Aufrufe auslösen.
 
 ## Chat · Eingabe und Pip
 
@@ -36,7 +36,7 @@ Starte den neuen Windows-Build in `desktop/target/release/gitboard.exe`. Zum Pr�
 ## Chat · Ergebnisse und Interaktionen
 
 - [ ] Im Test-Repo nach einer Änderung die Live-Vorschau mit dem tatsächlichen Diff vergleichen.
-- [ ] Native Gitboard-Komponenten für einen Dateibaum, Diff, Testlauf und Terminal anfordern. Verzeichnisse, Fehlerdetails und Ausgaben ein- und ausklappen.
+- [ ] Native Diffy-Komponenten für einen Dateibaum, Diff, Testlauf und Terminal anfordern. Verzeichnisse, Fehlerdetails und Ausgaben ein- und ausklappen.
 - [ ] Entscheidungskarten mit einer Empfehlung anfordern. „Choose“ schreibt die Antwort als Entwurf.
 - [ ] Tabelle und Liniendiagramm anfordern. Zeilen erscheinen versetzt, das Diagramm baut sich auf.
 - [ ] Code kopieren und den Bestätigungshaken prüfen. Den Block an seiner Kopfzeile in die Eingabe ziehen.
@@ -49,7 +49,7 @@ Starte den neuen Windows-Build in `desktop/target/release/gitboard.exe`. Zum Pr�
 
 - [ ] Auf den Avatar unten links klicken. Das Profil öffnet sich als eigene Seite. Die Anzahl offener Tabs bleibt gleich.
 - [ ] Der Avatar bleibt ohne farbige Hintergrundfläche. Links ist der schmale Aktivitätsindikator sichtbar.
-- [ ] „Weekdays“ und „Weekly trend“ einmal vollständig laden lassen, Gitboard neu starten und direkt zum Profil wechseln. Gespeicherte Werte sind beim Umschalten sichtbar, während Gitboard ältere Daten im Hintergrund aktualisiert.
+- [ ] „Weekdays“ und „Weekly trend“ einmal vollständig laden lassen, Diffy neu starten und direkt zum Profil wechseln. Gespeicherte Werte sind beim Umschalten sichtbar, während Diffy ältere Daten im Hintergrund aktualisiert.
 - [ ] Eigene Repositories und die Gruppen der einzelnen Organisationen unabhängig voneinander ein- und ausklappen. Repositories anderer Benutzer stehen unter „Shared with me“.
 - [ ] Avatar, Anzeigename und GitHub-Login oben links prüfen. „Sign out“ steht rechts und warnt bei offenen Review-Entwürfen.
 - [ ] Nur der unterstrichene @Nutzername öffnet beim Klick das GitHub-Profil. Avatar, Anzeigename und freie Fläche bleiben ohne Aktion.
@@ -68,7 +68,7 @@ Starte den neuen Windows-Build in `desktop/target/release/gitboard.exe`. Zum Pr�
 
 ## 1 · Pip
 
-- [ ] Gitboard starten. Pip oben links öffnet die Augen und blinzelt zweimal.
+- [ ] Diffy starten. Pip oben links öffnet die Augen und blinzelt zweimal.
 - [ ] Über Pip streichen. Seine Augen folgen der Maus.
 - [ ] Einmal klicken. Pip macht einen Salto.
 - [ ] Fünfmal schnell klicken, jeweils innerhalb von 600 ms. Der fünfte Salto geht rückwärts.
@@ -194,15 +194,15 @@ Ziehe die Quellen auf die Eingabe, einen offenen Chat-Tab oder das Chat-Symbol l
 - [ ] „Build passed“ einschalten und einen bereits sichtbaren laufenden Build erfolgreich beenden lassen.
 - [ ] „Merge completed“ beim nächsten Test-Merge prüfen.
 - [ ] „Agent needs a decision“ mit einer Freigabe testen.
-- [ ] Jeden Ton einzeln ausschalten und Gitboard neu starten. Die Auswahl bleibt gespeichert.
+- [ ] Jeden Ton einzeln ausschalten und Diffy neu starten. Die Auswahl bleibt gespeichert.
 
 ## 10 · While you were away
 
-Gitboard einmal angemeldet öffnen und die Synchronisierung abwarten. Anschließend mindestens fünf Minuten in einer anderen Anwendung arbeiten. Währenddessen müssen neue Ereignisse eintreten.
+Diffy einmal angemeldet öffnen und die Synchronisierung abwarten. Anschließend mindestens fünf Minuten in einer anderen Anwendung arbeiten. Währenddessen müssen neue Ereignisse eintreten.
 
 - [ ] Zum Dashboard zurückkehren. Die Karte erscheint bei erfassten Änderungen.
 - [ ] Erfolgreiche und fehlgeschlagene Builds prüfen. Fehlgeschlagene Workflows mit „deploy“ im Namen werden gesondert angezeigt.
-- [ ] Neue PR-Kommentare anhand der GitHub-Benachrichtigungen prüfen. Gitboard zählt betroffene Threads.
+- [ ] Neue PR-Kommentare anhand der GitHub-Benachrichtigungen prüfen. Diffy zählt betroffene Threads.
 - [ ] Einen Agenten im Hintergrund fertig werden lassen und den Eintrag öffnen.
 - [ ] Eine offene Agentenentscheidung über „Needs input“ anspringen.
 - [ ] „Show changes“ wählen. Die einzelnen Ziele lassen sich direkt öffnen.

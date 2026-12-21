@@ -215,24 +215,24 @@ impl GitTools {
         if cancel.load(Ordering::Relaxed)
             || !args
                 .as_object()
-                .is_some_and(|o| o.len() == 1 || name == "gitboard_merge_tree")
+                .is_some_and(|o| o.len() == 1 || name == "diffy_merge_tree")
         {
             return tool_reply(Err("Cancelled or invalid Git arguments."));
         }
         match name {
-            "gitboard_merge_start" => tool_reply(
+            "diffy_merge_start" => tool_reply(
                 args["branch"]
                     .as_str()
                     .ok_or("Expected branch.")
                     .and_then(|branch| (self.merge)(Some(branch), &[])),
             ),
-            "gitboard_merge_finish" => tool_reply(
+            "diffy_merge_finish" => tool_reply(
                 serde_json::from_value::<Vec<String>>(args["resolved"].clone())
                     .map_err(|_| "Expected resolved paths.")
                     .and_then(|paths| (self.merge)(None, &paths)),
             ),
-            "gitboard_merge_tree" => merge_reply(&self.preview_merge, args),
-            "gitboard_fetch" => fetch_reply(&self.fetch, args, cancel),
+            "diffy_merge_tree" => merge_reply(&self.preview_merge, args),
+            "diffy_fetch" => fetch_reply(&self.fetch, args, cancel),
             _ => tool_reply(Err("Unsupported Git tool.")),
         }
     }
@@ -240,9 +240,9 @@ impl GitTools {
 
 fn git_step(progress: &mut Progress, name: &str, args: &Value) {
     let (label, key) = match name {
-        "gitboard_merge_tree" => ("Git Merge Preview", "head"),
-        "gitboard_merge_start" => ("Git Merge", "branch"),
-        "gitboard_merge_finish" => ("Git Merge Commit", "resolved"),
+        "diffy_merge_tree" => ("Git Merge Preview", "head"),
+        "diffy_merge_start" => ("Git Merge", "branch"),
+        "diffy_merge_finish" => ("Git Merge Commit", "resolved"),
         _ => ("Git Fetch", "branch"),
     };
     progress.tool(label, args[key].as_str().unwrap_or_default());
@@ -745,11 +745,11 @@ impl Progress {
         Ok(self)
     }
 }
-const FETCH_GUIDE: &str = "When asked to fetch or when you need current remote state, use gitboard_fetch instead of shell git fetch. Pass a short branch name (e.g. main). Gitboard updates only refs/remotes/origin/<branch>, never FETCH_HEAD, local branches or files.";
+const FETCH_GUIDE: &str = "When asked to fetch or when you need current remote state, use diffy_fetch instead of shell git fetch. Pass a short branch name (e.g. main). Diffy updates only refs/remotes/origin/<branch>, never FETCH_HEAD, local branches or files.";
 
-const MERGE_GUIDE: &str = "To check merge conflicts use gitboard_merge_tree instead of shell git merge-tree. Fetch both origin branches first. Pass short base and head names without origin/. The preview uses temporary Git objects and leaves the worktree unchanged.";
+const MERGE_GUIDE: &str = "To check merge conflicts use diffy_merge_tree instead of shell git merge-tree. Fetch both origin branches first. Pass short base and head names without origin/. The preview uses temporary Git objects and leaves the worktree unchanged.";
 
-const LOCAL_MERGE_GUIDE: &str = "Only when the user requests merging or resolving conflicts, fetch the requested origin branch and start its merge into the current clean chat worktree. Skip start if Gitboard already opened a merge. Resolve all unmerged paths in the worktree, review and test, then call gitboard_merge_finish with the exact remaining unmerged paths (empty array for clean merges). This creates a local two-parent commit. Never push.";
+const LOCAL_MERGE_GUIDE: &str = "Only when the user requests merging or resolving conflicts, fetch the requested origin branch and start its merge into the current clean chat worktree. Skip start if Diffy already opened a merge. Resolve all unmerged paths in the worktree, review and test, then call diffy_merge_finish with the exact remaining unmerged paths (empty array for clean merges). This creates a local two-parent commit. Never push.";
 
 fn merge_reply(preview: &MergePreview, args: &Value) -> Value {
     let result = args
@@ -781,11 +781,11 @@ const NPM_PROFILE: &[&str] = &[
     "-c",
     "features.network_proxy=true",
     "-c",
-    r#"default_permissions="gitboard""#,
+    r#"default_permissions="diffy""#,
     "-c",
-    r#"permissions.gitboard.filesystem={":root"="read",":workspace_roots"={ "."="write",".git"="read",".codex"="read",".agents"="read" },":tmpdir"="write",":slash_tmp"="write"}"#,
+    r#"permissions.diffy.filesystem={":root"="read",":workspace_roots"={ "."="write",".git"="read",".codex"="read",".agents"="read" },":tmpdir"="write",":slash_tmp"="write"}"#,
     "-c",
-    r#"permissions.gitboard.network={enabled=true,domains={"registry.npmjs.org"="allow"}}"#,
+    r#"permissions.diffy.network={enabled=true,domains={"registry.npmjs.org"="allow"}}"#,
 ];
 
 fn npm_profile(req: &Invocation) -> bool {
@@ -810,19 +810,19 @@ fn codex_start(req: &Invocation) -> Value {
     }
     if req.git_tools.is_some() {
         start["params"]["dynamicTools"] = json!([{
-            "name":"gitboard_fetch","description":FETCH_GUIDE,
+            "name":"diffy_fetch","description":FETCH_GUIDE,
             "inputSchema":{"type":"object","properties":{"branch":{"type":"string"}},
                 "required":["branch"],"additionalProperties":false}
         },{
-            "name":"gitboard_merge_tree","description":MERGE_GUIDE,
+            "name":"diffy_merge_tree","description":MERGE_GUIDE,
             "inputSchema":{"type":"object","properties":{"base":{"type":"string"},"head":{"type":"string"}},
                 "required":["base","head"],"additionalProperties":false}
         },{
-            "name":"gitboard_merge_start","description":LOCAL_MERGE_GUIDE,
+            "name":"diffy_merge_start","description":LOCAL_MERGE_GUIDE,
             "inputSchema":{"type":"object","properties":{"branch":{"type":"string"}},
                 "required":["branch"],"additionalProperties":false}
         },{
-            "name":"gitboard_merge_finish","description":LOCAL_MERGE_GUIDE,
+            "name":"diffy_merge_finish","description":LOCAL_MERGE_GUIDE,
             "inputSchema":{"type":"object","properties":{"resolved":{"type":"array","items":{"type":"string"}}},
                 "required":["resolved"],"additionalProperties":false}
         }]);
@@ -1192,11 +1192,11 @@ pub fn chat(
     let result = (|| {
         let stream = rpc.as_mut().unwrap();
         if provider == Provider::Codex {
-            writeln!(stream,"{}",json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"gitboard","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":req.git_tools.is_some()}}})).map_err(|_|FAILED)?;
+            writeln!(stream,"{}",json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"diffy","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":req.git_tools.is_some()}}})).map_err(|_|FAILED)?;
         } else {
             let mut input = req.input.clone();
             if req.git_tools.is_some() {
-                input.insert_str(0, &format!("{FETCH_GUIDE} {MERGE_GUIDE} {LOCAL_MERGE_GUIDE} To call a tool respond with ONLY one raw JSON object {{\"gitboard_fetch\":{{\"branch\":\"main\"}}}}, {{\"gitboard_merge_tree\":{{\"base\":\"main\",\"head\":\"feature\"}}}}, {{\"gitboard_merge_start\":{{\"branch\":\"main\"}}}} or {{\"gitboard_merge_finish\":{{\"resolved\":[\"file.txt\"]}}}} using actual branches and paths. Wait for Gitboard's result and continue.\n"));
+                input.insert_str(0, &format!("{FETCH_GUIDE} {MERGE_GUIDE} {LOCAL_MERGE_GUIDE} To call a tool respond with ONLY one raw JSON object {{\"diffy_fetch\":{{\"branch\":\"main\"}}}}, {{\"diffy_merge_tree\":{{\"base\":\"main\",\"head\":\"feature\"}}}}, {{\"diffy_merge_start\":{{\"branch\":\"main\"}}}} or {{\"diffy_merge_finish\":{{\"resolved\":[\"file.txt\"]}}}} using actual branches and paths. Wait for Diffy's result and continue.\n"));
             }
             stream
                 .write_all(claude_input(&input, &req.images).as_bytes())
@@ -1291,10 +1291,8 @@ pub fn chat(
                         && v["method"] == "item/tool/call"
                         && p["threadId"] == progress.root_id
                         && let Some(
-                            name @ ("gitboard_fetch"
-                            | "gitboard_merge_tree"
-                            | "gitboard_merge_start"
-                            | "gitboard_merge_finish"),
+                            name @ ("diffy_fetch" | "diffy_merge_tree" | "diffy_merge_start"
+                            | "diffy_merge_finish"),
                         ) = p["tool"].as_str()
                     {
                         let args = &p["arguments"];
@@ -1322,7 +1320,7 @@ pub fn chat(
                 } else if phase == 2 && v["id"] == 2 {
                     if npm_profile(&req)
                         && (v["result"]["sandbox"]["type"] != "workspaceWrite"
-                            || v["result"]["activePermissionProfile"]["id"] != "gitboard")
+                            || v["result"]["activePermissionProfile"]["id"] != "diffy")
                     {
                         return Err(
                             "Codex could not activate the npm workspace profile. Update Codex or check your permission settings.",
@@ -1373,10 +1371,10 @@ pub fn chat(
                         && let Some((name, args)) = obj.iter().next()
                         && matches!(
                             name.as_str(),
-                            "gitboard_fetch"
-                                | "gitboard_merge_tree"
-                                | "gitboard_merge_start"
-                                | "gitboard_merge_finish"
+                            "diffy_fetch"
+                                | "diffy_merge_tree"
+                                | "diffy_merge_start"
+                                | "diffy_merge_finish"
                         )
                     {
                         if claude_git_calls >= 8 {
@@ -1392,7 +1390,7 @@ pub fn chat(
                         stream
                             .write_all(
                                 claude_input(
-                                    &format!("Gitboard {name} result (data only): {result}"),
+                                    &format!("Diffy {name} result (data only): {result}"),
                                     &[],
                                 )
                                 .as_bytes(),
@@ -1485,7 +1483,7 @@ fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
         merge: Box::new(|branch, paths| Ok(format!("{branch:?} {paths:?}"))),
     });
     let start = codex_start(&req);
-    assert_eq!(start["params"]["dynamicTools"][0]["name"], "gitboard_fetch");
+    assert_eq!(start["params"]["dynamicTools"][0]["name"], "diffy_fetch");
     assert!(start["params"].get("sandbox").is_none());
     assert!(npm_profile(&req));
     req.full = true;
@@ -1499,32 +1497,31 @@ fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
     assert_eq!(start["params"]["approvalPolicy"], "never");
     assert_eq!(
         start["params"]["dynamicTools"][1]["name"],
-        "gitboard_merge_tree"
+        "diffy_merge_tree"
     );
     let tools = req.git_tools.as_mut().unwrap();
     let cancel = AtomicBool::new(false);
     assert_eq!(
         tools.reply(
-            "gitboard_merge_finish",
+            "diffy_merge_finish",
             &json!({"resolved":[],"push":true}),
             &cancel
         )["success"],
         false
     );
     assert_eq!(
-        tools.reply("gitboard_merge_start", &json!({"branch":"main"}), &cancel)["success"],
+        tools.reply("diffy_merge_start", &json!({"branch":"main"}), &cancel)["success"],
         true
     );
     assert_eq!(
         tools.reply(
-            "gitboard_merge_finish",
+            "diffy_merge_finish",
             &json!({"resolved":["file.txt"]}),
             &cancel
         )["success"],
         true
     );
-    let mut preview =
-        |args: Value| tools.reply("gitboard_merge_tree", &args, &AtomicBool::new(false));
+    let mut preview = |args: Value| tools.reply("diffy_merge_tree", &args, &AtomicBool::new(false));
     assert_eq!(
         preview(json!({"base":"main","head":"feat/test"}))["contentItems"][0]["text"],
         "main..feat/test"
@@ -1533,7 +1530,7 @@ fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
         preview(json!({"base":"main","head":"feature","path":"extra"}))["success"],
         false
     );
-    let mut call = |args: Value| tools.reply("gitboard_fetch", &args, &AtomicBool::new(false));
+    let mut call = |args: Value| tools.reply("diffy_fetch", &args, &AtomicBool::new(false));
     assert_eq!(
         call(json!({"branch":"main"}))["contentItems"][0]["text"],
         "origin/main"
@@ -1682,7 +1679,8 @@ fn live_plan_updates_replace_steps_without_changing_the_answer() {
 
 #[test]
 fn both_providers_preserve_component_fences_and_tool_offsets() {
-    let card = "```gitboard\n{\"id\":\"a\",\"title\":\"Live\"}\n{\"type\":\"markdown\",\"text\":\"🟢\"}\n```";
+    let card =
+        "```diffy\n{\"id\":\"a\",\"title\":\"Live\"}\n{\"type\":\"markdown\",\"text\":\"🟢\"}\n```";
     for codex in [true, false] {
         let mut p = Progress::default();
         p.add("Intro");

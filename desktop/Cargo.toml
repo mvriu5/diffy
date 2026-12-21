@@ -1,12 +1,12 @@
 [package]
-name = "gitboard"
+name = "diffy"
 version = "0.1.0"
 edition = "2024"
 publish = false
 autobins = false
 
 [[bin]]
-name = "gitboard"
+name = "diffy"
 path = "src/native/main.rs"
 
 [dependencies]
@@ -42,3 +42,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Media_Audio", "Win32_UI_S
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.21", default-features = false }

@@ -1174,7 +1174,7 @@ fn older_branch_links_are_scoped_and_explicit_references_win() {
         branch_issue("feat/#446-require-current-password"),
         Some(446)
     );
-    assert_eq!(branch_issue("codex/gitboard-452-0"), None);
+    assert_eq!(branch_issue("codex/diffy-452-0"), None);
     assert_eq!(branch_issue("fix/452x-something"), None);
     assert_eq!(branch_issue("feature/0-test"), None);
 }

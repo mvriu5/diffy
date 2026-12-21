@@ -337,11 +337,11 @@ impl Project {
         let issue = issue.filter(|_| merge.is_none());
         let branch = match issue {
             Some(issue) => self.available_branch(&issue.name)?,
-            None => format!("codex/gitboard-{id}"),
+            None => format!("codex/diffy-{id}"),
         };
         let path = dirs::data_local_dir()
             .ok_or("Missing application directory.")?
-            .join("Gitboard/worktrees")
+            .join("Diffy/worktrees")
             .join(&id);
         let mut tree = self.create_at(path, base, branch, start)?;
         tree.issue = issue.map(|i| i.number);
@@ -543,7 +543,7 @@ impl Tree {
         if self.direct()
             || self.merge.is_some()
             || self.merging()
-            || !self.branch.starts_with("codex/gitboard-")
+            || !self.branch.starts_with("codex/diffy-")
         {
             return Err("Only unpublished issue worktrees can be renamed.");
         }
@@ -623,8 +623,8 @@ impl Tree {
 
     pub fn agent_merge(&mut self, branch: Option<&str>, resolved: &[String]) -> Result<String> {
         self.check()?;
-        if self.direct() || (self.issue.is_none() && !self.branch.starts_with("codex/gitboard-")) {
-            return Err("Only Gitboard chat branches can be merged.");
+        if self.direct() || (self.issue.is_none() && !self.branch.starts_with("codex/diffy-")) {
+            return Err("Only Diffy chat branches can be merged.");
         }
         let dir = &self.path;
         if let Some(branch) = branch {
@@ -654,7 +654,7 @@ impl Tree {
                 "Merge started from origin/{branch}. Review, resolve and test before finishing. Unmerged paths:\n{paths}"
             ));
         }
-        let (head, base) = self.parents().ok_or("No Gitboard merge is pending.")?;
+        let (head, base) = self.parents().ok_or("No Diffy merge is pending.")?;
         self.check_parents(head, base)?;
         // Only stage explicitly acknowledged conflicts, never unrelated edits or test output.
         let out = git_command(dir, None)
@@ -1052,7 +1052,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-b", "main"]).unwrap();
         git(&root, &["config", "user.email", "fixture@example.invalid"]).unwrap();
-        git(&root, &["config", "user.name", "Gitboard Test"]).unwrap();
+        git(&root, &["config", "user.name", "Diffy Test"]).unwrap();
         git(&root, &["config", "commit.gpgsign", "false"]).unwrap();
         let project = Project {
             name: "o/r".into(),
@@ -1074,7 +1074,7 @@ mod tests {
                         .create_at(
                             path,
                             format!("pr-{i}"),
-                            format!("codex/gitboard-{i}"),
+                            format!("codex/diffy-{i}"),
                             head.clone(),
                         )
                         .unwrap();
@@ -1102,7 +1102,7 @@ mod tests {
             std::fs::create_dir(dir).unwrap();
             git(dir, &["init", "-b", "main"]).unwrap();
             git(dir, &["config", "user.email", "fixture@example.invalid"]).unwrap();
-            git(dir, &["config", "user.name", "Gitboard Test"]).unwrap();
+            git(dir, &["config", "user.name", "Diffy Test"]).unwrap();
             git(dir, &["config", "commit.gpgsign", "false"]).unwrap();
             git(
                 dir,
@@ -1169,7 +1169,7 @@ mod tests {
         let run = |args: &[&str]| git(root, args).unwrap();
         run(&["init", "-b", "main"]);
         run(&["config", "user.email", "fixture@example.invalid"]);
-        run(&["config", "user.name", "Gitboard Test"]);
+        run(&["config", "user.name", "Diffy Test"]);
         run(&["config", "commit.gpgsign", "false"]);
         run(&["commit", "--allow-empty", "-m", "initial"]);
         run(&["branch", "feature"]);
@@ -1207,7 +1207,7 @@ mod tests {
         let run = |args: &[&str]| git(&root, args).unwrap();
         run(&["init", "-b", "main"]);
         run(&["config", "user.email", "fixture@example.invalid"]);
-        run(&["config", "user.name", "Gitboard Test"]);
+        run(&["config", "user.name", "Diffy Test"]);
         run(&["config", "commit.gpgsign", "false"]);
         run(&[
             "remote",
@@ -1272,7 +1272,7 @@ mod tests {
             .create_at(
                 tmp.path().join("chat"),
                 "feature".into(),
-                "codex/gitboard-42".into(),
+                "codex/diffy-42".into(),
                 head.clone(),
             )
             .unwrap();
@@ -1316,7 +1316,7 @@ mod tests {
         let run = |args: &[&str]| git(root, args).unwrap();
         run(&["init", "-b", "main"]);
         run(&["config", "user.email", "fixture@example.invalid"]);
-        run(&["config", "user.name", "Gitboard Test"]);
+        run(&["config", "user.name", "Diffy Test"]);
         run(&["config", "commit.gpgsign", "false"]);
         run(&["commit", "--allow-empty", "-m", "base"]);
         run(&["checkout", "-b", "feature"]);
@@ -1353,7 +1353,7 @@ mod tests {
             issue: None,
             path: root.join("agent"),
             project,
-            branch: "codex/gitboard-test".into(),
+            branch: "codex/diffy-test".into(),
             base: "feature".into(),
             start: feature,
             merge: None,
@@ -1380,7 +1380,7 @@ mod tests {
             "https://github.com/example/test.git",
         ]);
         run(&["config", "user.email", "fixture@example.invalid"]);
-        run(&["config", "user.name", "Gitboard Test"]);
+        run(&["config", "user.name", "Diffy Test"]);
         run(&["config", "commit.gpgsign", "false"]);
         run(&["commit", "--allow-empty", "-m", "base"]);
         let project = inspect(&root).unwrap();
@@ -1389,7 +1389,7 @@ mod tests {
             .create_at(
                 dir.path().join("agent"),
                 "main".into(),
-                "codex/gitboard-17-0".into(),
+                "codex/diffy-17-0".into(),
                 head.clone(),
             )
             .unwrap();
@@ -1418,7 +1418,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-b", "main"]).unwrap();
         git(&root, &["config", "user.email", "fixture@example.invalid"]).unwrap();
-        git(&root, &["config", "user.name", "Gitboard Test"]).unwrap();
+        git(&root, &["config", "user.name", "Diffy Test"]).unwrap();
         git(&root, &["config", "commit.gpgsign", "false"]).unwrap();
         git(
             &root,

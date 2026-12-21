@@ -559,7 +559,7 @@ impl Board {
                     if linked_issue > 0
                         && editors::workflow::created(&api, &repo_name, linked_issue, &node, placed_in).is_err()
                     {
-                        warning = Some("Pull request created, but Gitboard could not set In Review. Check the issue project, status options and permissions.");
+                        warning = Some("Pull request created, but Diffy could not set In Review. Check the issue project, status options and permissions.");
                     }
                     for blocking in &blocked {
                         if editors::set_blocked(&api, &node, blocking, true).is_err() {

@@ -558,7 +558,7 @@ impl Board {
         let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
             return;
         };
-        let picker = cx.prompt_for_new_path(&dir, Some(&format!("gitboard-image.{ext}")));
+        let picker = cx.prompt_for_new_path(&dir, Some(&format!("diffy-image.{ext}")));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = picker.await else {
                 return;

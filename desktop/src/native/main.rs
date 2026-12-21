@@ -42,6 +42,7 @@ mod textfield;
 mod tips;
 use tips::SideTip;
 mod ui;
+mod updates;
 use ui::*;
 mod actions;
 mod docker;
@@ -284,6 +285,8 @@ struct Board {
     page_wave: ambient::Wave,
     #[cfg(any(windows, target_os = "macos"))]
     backgrounded: bool,
+    #[cfg(any(windows, target_os = "macos"))]
+    tray: Option<tray_icon::TrayIcon>,
     #[cfg(windows)]
     browsers: chat::browser::Browsers,
     palette: palette::State,
@@ -375,6 +378,7 @@ struct Board {
     request_id: usize,
     jobs: workflows::Jobs,
     notifications: notifications::Menu,
+    updates: updates::Updates,
     copied: Option<(String, usize)>,
     copy_seq: usize,
     form: compose::Compose,
@@ -646,6 +650,9 @@ impl Board {
             }
         })
         .detach();
+        #[cfg(any(windows, target_os = "macos"))]
+        board.install_tray(window, cx);
+        board.schedule_updates(cx);
         board.init_fields(cx);
         board.refresh(cx);
         // Give the first frame and GitHub authentication priority over auxiliary services.
@@ -657,9 +664,14 @@ impl Board {
         window.on_window_should_close(cx, move |_window, cx| {
             owner
                 .update(cx, |b, cx| {
-                    if b.notes.flush() {
+                    if b.tabs.reviews().any(|r| r.sending) {
+                        b.error = Some("Wait for the review to finish sending before closing.");
+                        cx.notify();
+                        return false;
+                    }
+                    if b.notes.flush() && b.tabs.save(b.tab).is_ok() {
                         #[cfg(any(windows, target_os = "macos"))]
-                        if b.chat.has_running_session() {
+                        if b.chat.has_running_session() || b.keep_in_tray() {
                             b.run_in_background(_window, cx);
                             return false;
                         }
@@ -667,7 +679,7 @@ impl Board {
                         pip::taskbar::clear(_window);
                         return true;
                     }
-                    b.error = Some("Could not save your notes. Retry before closing.");
+                    b.error = Some("Could not save notes or review drafts. Retry before closing.");
                     cx.notify();
                     false
                 })
@@ -1619,14 +1631,15 @@ impl Board {
         let frame = self
             .page_frame(wide, wave)
             .when(!has_detail && self.tab == 0, |el| {
-                el.children(self.push_banners(cx).map(|banners| {
-                    col()
-                        .flex_none()
-                        .pl(px(24.))
-                        .pr(px(38.))
-                        .pt(px(20.))
-                        .child(banners.w_full().max_w(px(912.)).mx_auto())
-                }))
+                el.children(self.update_banner(cx))
+                    .children(self.push_banners(cx).map(|banners| {
+                        col()
+                            .flex_none()
+                            .pl(px(24.))
+                            .pr(px(38.))
+                            .pt(px(20.))
+                            .child(banners.w_full().max_w(px(912.)).mx_auto())
+                    }))
             })
             .when(chat_open, |el| el.child(self.chat_header(cx)));
         let inspector = if chat_open {
@@ -2034,7 +2047,7 @@ fn launch(create: fn(&mut Window, &mut Context<Board>) -> Board, width: f32, hei
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(540.), px(360.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Gitboard".into()),
+                    title: Some("Diffy".into()),
                     appears_transparent: cfg!(windows),
                     ..Default::default()
                 }),
@@ -2044,5 +2057,17 @@ fn launch(create: fn(&mut Window, &mut Context<Board>) -> Board, width: f32, hei
         )
         .detach_and_log_err(cx);
         cx.activate(true)
+    })
+}
+
+// Keep existing accounts, notes and conversations in place on upgrades.
+fn config_root() -> Option<std::path::PathBuf> {
+    let root = dirs::config_dir()?;
+    let current = root.join("Diffy");
+    let legacy = root.join("Gitboard");
+    Some(if !current.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        current
     })
 }

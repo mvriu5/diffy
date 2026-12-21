@@ -1,8 +1,8 @@
-# Gitboard user guide
+# Diffy user guide
 
 A lean dashboard for your work on GitHub: assigned issues and pull requests, review requests and pipelines at a glance, with live status instead of constant reloading.
 
-[Back to Gitboard](../README.md) · [Dashboard](#todos) · [Preferences](#dashboard-and-notification-preferences) · [Chat](#chat-and-local-agents) · [AI](#optional-ai-features) · [Installation](#desktop-for-macos-and-windows) · [Build](#build-from-source)
+[Back to Diffy](../README.md) · [Dashboard](#todos) · [Preferences](#dashboard-and-notification-preferences) · [Chat](#chat-and-local-agents) · [AI](#optional-ai-features) · [Installation](#desktop-for-macos-and-windows) · [Build](#build-from-source)
 
 ## Features
 
@@ -29,17 +29,17 @@ removed after the check. Results are cached in memory for one minute.
 
 ### Docker
 
-Open Docker from the sidebar or the command palette. Gitboard uses the active
+Open Docker from the sidebar or the command palette. Diffy uses the active
 Docker CLI context by default. On Windows, **Use Ubuntu (WSL)** selects the
 Docker CLI and Unix socket inside Ubuntu, independently of Docker Desktop.
-Create the empty file `%APPDATA%\Gitboard\docker-ubuntu` to default to Ubuntu.
+Create the empty file `%APPDATA%\Diffy\docker-ubuntu` to default to Ubuntu.
 Ubuntu needs a working Docker Engine with automatic startup. When selected,
-Gitboard opens a background WSL session to keep running containers available
-after Gitboard closes. It exits when the minute check finds no running containers.
+Diffy opens a background WSL session to keep running containers available
+after Diffy closes. It exits when the minute check finds no running containers.
 Switching does not install Docker, copy
 volumes, change the global context or migrate existing containers.
 
-Gitboard loads all three tabs together and keeps their data when switching tabs.
+Diffy loads all three tabs together and keeps their data when switching tabs.
 
 - **Containers** groups services by Compose project. Start or stop individual
   containers directly, a whole collapsed project, or all containers. Expand a
@@ -88,11 +88,16 @@ Opening the same item again selects its tab
 and keeps its scroll position and selected section. Use the sidebar to return
 to the dashboard with tabs still open.
 
-Gitboard restores open tabs in order and selects the last active view at
-startup. The Gitboard configuration directory stores a local, unencrypted
+Diffy restores open tabs in order and selects the last active view at
+startup. The Diffy configuration directory stores a local, unencrypted
 `tabs-<login>.json` file per GitHub account. It contains URLs, titles, review
 flags and navigation state. Signing out leaves this file in place. Page
-contents load on demand. Unsent drafts are held in memory only.
+contents load on demand. This file also stores unsent PR review comments,
+the selected lines and file, summary, review decision and commit ID. Signing
+out leaves drafts on this device for the same account. If the head commit
+changes, Diffy moves inline feedback into the summary for you to check
+and resets the decision to Comment. Sending or clearing the review removes
+the saved draft.
 
 Starting a review opens a separate tab for that pull request. Each review
 keeps its selected file, comments and drafts while you switch tabs. Finish
@@ -123,13 +128,13 @@ Ctrl+I and Ctrl+K apply bold, italics and links to the selection.
   to pin, unpin, export or delete it. Deletion requires confirmation and
   closes the note’s tab.
 - **Import .md** copies a UTF-8 Markdown file into a new note. A leading
-  level-one heading becomes the title, otherwise Gitboard uses the filename.
+  level-one heading becomes the title, otherwise Diffy uses the filename.
   **Export Markdown** converts compact references to GitHub links. **Export PDF**
   produces a paginated text document. Choose a new filename for each export.
 
-Gitboard saves changes automatically in the local, unencrypted
-`notes-<login>.sqlite3` database in the Gitboard configuration directory.
-After 400 ms without edits, Gitboard writes the latest version in the background.
+Diffy saves changes automatically in the local, unencrypted
+`notes-<login>.sqlite3` database in the Diffy configuration directory.
+After 400 ms without edits, Diffy writes the latest version in the background.
 **Saving...** disappears when the write finishes. Closing a tab keeps
 the note on this device. Quitting or signing out flushes outstanding writes.
 If a write fails, use **Retry** before quitting or signing out.
@@ -137,12 +142,12 @@ If a write fails, use **Retry** before quitting or signing out.
 ### Actions
 
 The feed lists up to ten runs with your GitHub login as the actor per repository.
-Gitboard checks the 20 most recently pushed repositories first, skips archived
+Diffy checks the 20 most recently pushed repositories first, skips archived
 repositories and displays results as they arrive. Open the three-dot menu
 beside **My workflow runs** to refresh or load another page of repositories. If a repository fails, its previous results
 remain visible. **Retry** fetches only the failed repositories.
 
-While Actions is in the foreground, Gitboard checks repositories with active
+While Actions is in the foreground, Diffy checks repositories with active
 runs about every 15 seconds. The full refresh interval increases by one minute
 per loaded page. Dashboard sync normally runs once per minute, slows down when
 the window is inactive and backs off after repeated errors. **R** refreshes the
@@ -156,7 +161,7 @@ opens the history. The **More** dropdown on issues and PRs offers Copy link and,
 Open PRs show **Merge** even when it is disabled. Hover over the disabled
 button to see why, for example a missing required review or a merge conflict.
 A PR without checks can still be merged if GitHub reports it is ready.
-The confirmation dialog warns about pending or failed checks. Gitboard uses
+The confirmation dialog warns about pending or failed checks. Diffy uses
 the preferred enabled merge method automatically. Merging or closing a PR
 immediately removes it from the dashboard and restores it if the request fails. GitHub enforces branch rules when you confirm.
 Diff views render the visible lines as you scroll.
@@ -165,7 +170,13 @@ Diff views render the visible lines as you scroll.
 - Find pull requests assigned to you for review, inspect files and comment on selected lines
 - Review progress is stored per account and pull request. Changed files become unchecked when reopened.
 
-The interface is in English. Drafts are held in memory.
+The interface is in English.
+
+Choose **Diagnose locally** on a failed job in Actions or a failed PR
+pipeline to see likely causes, matching log lines and troubleshooting steps.
+Diffy fetches filtered excerpts from up to three failed jobs and uses
+local rules without contacting an AI provider. The separate **Analyze
+failure** action uses AI.
 
 ## Dashboard and notification preferences
 
@@ -178,15 +189,19 @@ Items without a recognized priority follow the ranked items.
 
 In **Settings → Notifications**, choose **Show** and **Sound** independently.
 Hover over the sidebar bell to see notifications without leaving the current page.
-The popover shows the current list or **All caught up** while Gitboard refreshes
+The popover shows the current list or **All caught up** while Diffy refreshes
 in the background. In the profile popover, hover over a day to see its commit
 count for that UTC day. The calendar colors reflect all contributions.
 Show controls which events appear in the popover and count toward the unread badge.
 All enabled alerts use the bundled **Dusk Samt** tone. Chat completion sounds
-are enabled by default and GitHub event sounds start disabled. Gitboard checks
+are enabled by default and GitHub event sounds start disabled. Diffy checks
 the latest 50 unread GitHub threads and compares successive dashboard refreshes
 for failed checks, approvals, change requests and merge readiness on your own
-assigned PRs. These local events last for the current session. The first sync
+assigned PRs. Open **History** in the bell popover to revisit the latest
+250 visible events, including ones you marked read. History stores titles,
+links, reasons and timestamps in an unencrypted `activity-<login>.json`
+file in the Diffy configuration directory. Signing out leaves it on
+the device. The unread count remains separate. The first sync
 establishes a baseline without playing a sound. Marking all as read affects only
 visible entries. Preferences apply across accounts.
 
@@ -195,17 +210,17 @@ visible entries. Preferences apply across accounts.
 In **Settings → Appearance**, choose **System** (default) to follow the OS,
 or choose **Dark** or **White** to keep a fixed theme. Changes apply immediately.
 Green, Blue, Violet, Orange, Yellow and Pink accents work with both themes.
-Older Teal settings use Green. Gitboard saves both choices in the portable file.
+Older Teal settings use Green. Diffy saves both choices in the portable file.
 
 ## Move settings to another device
 
 1. Open **Settings → Appearance → Show in folder** to locate
-   `gitboard-settings.json`. Gitboard creates it beside `gitboard.exe` on
-   Windows or beside Gitboard.app on macOS. For a protected installation
-   folder, the fallback is the Gitboard folder in the OS configuration directory.
-2. Close Gitboard on both devices. Copy the file to the same location on the
+   `diffy-settings.json`. Diffy creates it beside `diffy.exe` on
+   Windows or beside Diffy.app on macOS. For a protected installation
+   folder, the fallback is the Diffy folder in the OS configuration directory.
+2. Close Diffy on both devices. Copy the file to the same location on the
    destination device. To keep the destination settings, back up its file first.
-3. Start Gitboard. A file beside the application takes precedence over the
+3. Start Diffy. A file beside the application takes precedence over the
    fallback. Existing preferences and accent color migrate on first launch.
    The editor and AI choices migrate when their local profiles load.
 
@@ -218,14 +233,14 @@ locally to use their models. Invalid JSON is preserved for manual recovery.
 
 ## Images
 
-Gitboard previews Markdown images and HTML image tags in issue and PR descriptions,
+Diffy previews Markdown images and HTML image tags in issue and PR descriptions,
 history and review comments. Relative paths use the PR head commit or the issue
 repository's default branch. The GitHub Contents API is used for repository
 files. Some private attachments require a browser session and may not load.
 
 Under **Settings → Appearance**, GitHub image loading defaults to on. External
 images require a click unless enabled. Loading them exposes your IP address to
-the host. Only HTTPS images on public hosts are supported. Gitboard checks
+the host. Only HTTPS images on public hosts are supported. Diffy checks
 redirects and never forwards GitHub credentials to a redirected host.
 Supported formats are PNG, JPEG, WebP and GIF, up to 10 MiB and 16 megapixels
 with a maximum side of 8192 pixels. GIF animation is optional. Large animations
@@ -244,7 +259,7 @@ and cached image downloads. Authenticated downloads stay in memory.
 
 1. Enable a signed-in provider under **Settings → AI**.
 2. In **Settings → Repositories**, locate a trusted checkout, scan a parent
-   directory or clone an `owner/repository` into a selected folder. Gitboard
+   directory or clone an `owner/repository` into a selected folder. Diffy
    recognizes GitHub HTTPS and SSH origins. Git clone and push use the local
    Git installation and its configured credentials. Multiple checkouts of
    the same repository are supported.
@@ -260,21 +275,21 @@ and cached image downloads. Authenticated downloads stay in memory.
    up to 2048 pixels per side and 5 MiB after conversion. New file attachments
    are held in memory and cleared after a successful response. Their names
    remain visible on the message in chat history.
-   On Windows, click the microphone to dictate into the current draft. Gitboard
+   On Windows, click the microphone to dictate into the current draft. Diffy
    uses local Whisper for German dictation and shows live input levels.
    The current phrase can change as Whisper hears more words.
    Click Stop and wait for transcription to finish before sending. Switching chats
    or opening a dialog stops dictation. Review the draft before sending.
-   Gitboard does not save microphone audio.
+   Diffy does not save microphone audio.
    While an agent works, type or dictate a follow-up and use **Send** or
    **Ctrl + Enter**. Select a different model to queue the message for the
    next run in the same chat. Later messages stay in order and keep the model
    selected when sent. If the run stops or fails, queued text returns to the
    composer. With the same model and no queue, Codex receives the message in
    the active turn. If that turn just
-   ended, Gitboard continues in the same thread. Claude receives follow-ups
+   ended, Diffy continues in the same thread. Claude receives follow-ups
    through its live input stream. In Claude Agent mode with interactive
-   permissions, Gitboard forwards each follow-up when the current turn
+   permissions, Diffy forwards each follow-up when the current turn
    finishes so the input stream stays open for approvals. Use **Pause** at
    the top right of the message box to suspend the local agent. Click
    **Resume** to continue.
@@ -318,28 +333,28 @@ step when available. Choose **View changes** to inspect live worktree changes.
 Right-click a conversation to open its linked issue or pull request.
 A blue dot on the Chat icon indicates that an agent is running.
 
-When an agent needs Bash permission or sends a decision card, Gitboard
+When an agent needs Bash permission or sends a decision card, Diffy
 requests foreground focus and opens the waiting chat, even if the window
 was hidden. Windows also flashes its taskbar button. If you're already
-working in another Gitboard tab, use the alert to switch to the chat.
+working in another Diffy tab, use the alert to switch to the chat.
 
 Closing the last window while a chat or a Git action in Chat is running keeps
-Gitboard in the background. Launch Gitboard again on Windows or click its Dock
+Diffy in the background. Launch Diffy again on Windows or click its Dock
 icon on macOS to return to the live session. If the window stays closed,
-Gitboard exits once all sessions finish and the history is saved. Shift-click **Pause** or **Resume**
+Diffy exits once all sessions finish and the history is saved. Shift-click **Pause** or **Resume**
 to interrupt an agent. Force quitting or shutting down the computer interrupts
 background work.
 
 **Related work** on an issue shows chats that reference it, including the branch
 and actions for available worktrees. A chat started with Build remembers its
 origin even if the issue is removed from Sources. Once the agent starts,
-Gitboard sets the issue to **In Progress** in its first active GitHub Project.
+Diffy sets the issue to **In Progress** in its first active GitHub Project.
 A successful worktree push moves the issue and any matching open PR to
 **In Review**. A PR created later joins the issue's project at **In Review**.
 These updates require matching status options and project write access.
 
 The recent push banner pre-fills the editable PR title from the linked
-issue and shows its number and title in a read-only row. Gitboard adds
+issue and shows its number and title in a read-only row. Diffy adds
 `Closes #123` to the PR description so merging into the default branch
 closes the issue. The overview groups the PR under its issue. For older
 PRs without explicit links it also recognizes branch names such as
@@ -355,31 +370,31 @@ you can also choose **Fix conflicts & build changes**. The Agent resolves the co
 and finishes the merge locally with the restricted Agent tools. It then
 addresses review feedback in the same worktree. Choose **Commit and Push**
 for remaining edits or **Push** for an already committed merge.
-After a successful push, Gitboard resolves unchanged inline threads included
+After a successful push, Diffy resolves unchanged inline threads included
 in the task. Threads with new replies or edits stay open. Check the changes
-before pushing because Gitboard cannot verify that each suggestion was addressed.
+before pushing because Diffy cannot verify that each suggestion was addressed.
 
 Click a red reviewer avatar and choose **Re-request review** to ask again.
-When Gitboard detects a new head commit on your own PR, it automatically
+When Diffy detects a new head commit on your own PR, it automatically
 re-requests reviews from people whose requests for changes are still outstanding.
 Already pending reviews are skipped.
 
 Click **Build** on an open issue without a linked PR to start a new Agent
-chat with the issue attached. Gitboard preselects the repository when exactly
+chat with the issue attached. Diffy preselects the repository when exactly
 one local checkout matches. Review the prompt, choose a model and send with
 **Ctrl + Enter**. Your existing chat draft stays separate.
 
 **Ask** and **Plan** request read-only operation. **Agent** creates a linked
 Git worktree under the local application data directory in
-`Gitboard/worktrees`. Issue builds use names like
+`Diffy/worktrees`. Issue builds use names like
 `feature/452-test-login-and-recovery-pages` or `fix/453-login-timeout`.
-Gitboard checks the issue type, labels and title for bug reports. If a
-local or tracked origin branch already uses the name, Gitboard appends
+Diffy checks the issue type, labels and title for bug reports. If a
+local or tracked origin branch already uses the name, Diffy appends
 `-2`, `-3` and so on. For older unpublished issue branches, choose
 **Use issue branch name** in **Review Changes**. Other chats keep the
-`codex/gitboard-…` naming scheme. **Build** on an issue fetches the selected
+`codex/diffy-…` naming scheme. **Build** on an issue fetches the selected
 branch from `origin`, using GitHub’s current default branch if left blank.
-Gitboard fetches again before pushing and opening the PR. If the issue
+Diffy fetches again before pushing and opening the PR. If the issue
 branch is missing commits, ask the agent to merge the updated target branch
 and rerun checks before trying again. Your local base branch stays unchanged.
 Other new chat worktrees use the selected local branch or the locally
@@ -396,7 +411,7 @@ JavaScript. On other platforms, links open in the default browser.
 
 Charts, tables, reports and interactive cards stay in the conversation.
 Answer buttons append to the composer so you can edit before sending.
-Codex and Claude can stream a fenced `gitboard` block in assistant text.
+Codex and Claude can stream a fenced `diffy` block in assistant text.
 The first line names the card and each subsequent JSON line adds a component.
 Reusing an ID replaces the card in the current response. Earlier replies
 keep their original content.
@@ -408,7 +423,7 @@ open when clicked. Closing the panel keeps it closed for subsequent updates
 to the same ID during that run.
 
 Opening a local preview with an explicit port in an Agent chat checks whether
-the server is listening. If it is offline, Gitboard waits for any current run
+the server is listening. If it is offline, Diffy waits for any current run
 and asks the connected agent to start the server in the verified worktree.
 This separate request uses the chat's model and access settings and may incur
 usage charges. The preview loads automatically when the port opens. If startup
@@ -416,10 +431,10 @@ fails, use **Retry**. Ask and Plan chats never start a server.
 
 On Windows, the chat tab owns its automatically started preview processes.
 Switching tabs or closing the preview keeps them running. Closing or deleting
-the chat stops them, as does exiting Gitboard. Already running servers stay
+the chat stops them, as does exiting Diffy. Already running servers stay
 under their original owner's control.
 
-```gitboard
+```diffy
 {"id":"verification","title":"Verification","target":"inline"}
 {"type":"stats","items":[{"label":"Passed","value":12,"tone":"success"}]}
 {"type":"steps","items":[{"label":"Build","state":"done"},{"label":"Tests","state":"running"}]}
@@ -444,7 +459,7 @@ Select **Demo** to explore the office with eight sample characters. Select
 ### GitHub in chat
 
 Ask “Which issues are open in code0-tech/sculptor?” or “Show open PRs” with
-a project selected. Gitboard uses the signed-in GitHub account to read current
+a project selected. Diffy uses the signed-in GitHub account to read current
 results before the model replies. The chat can also use an attached repository,
 a unique known project name or a reference such as `#446`. Ask “Show my repos”
 for repositories available to your account.
@@ -452,7 +467,7 @@ for repositories available to your account.
 Direct lists appear as inline cards. Select a card to open its GitHub page.
 Lists show up to 25 recent results per category and the total count. For
 more specific questions, the assistant can choose relevant cards from those
-results. Gitboard sends the matching metadata (including private repository
+results. Diffy sends the matching metadata (including private repository
 names and item titles) to the selected AI provider, never the GitHub token.
 Missing permissions and failed requests do not count as zero open items.
 
@@ -463,7 +478,7 @@ four build times in a chart, then let me select which optimizations to try.”
 The agent can combine components in one card, including inside tabs, columns
 and accordions. The following example uses illustrative data.
 
-```gitboard
+```diffy
 {"id":"build-times","title":"Build time","target":"inline"}
 {"type":"graph","kind":"area","unit":"s","labels":["Mon","Tue","Wed","Thu"],"series":[{"label":"Cold","values":[24,21,23,17]},{"label":"Cached","values":[9,8,7,5]}]}
 {"type":"benchmark","items":[{"label":"Cold build","before":24,"after":17,"unit":"s"}]}
@@ -478,7 +493,7 @@ and accordions. The following example uses illustrative data.
 | `image`, `gallery`, `imagecompare`, `designvariants` | Use relative PNG, JPEG, GIF or WebP paths inside the active worktree or project. Select thumbnails, drag the divider or choose a design. |
 | `devicepreview` | On Windows, switch the embedded browser between approximate 390, 768 and 1440 CSS pixel widths using zoom. Other platforms open the URL in the default browser. |
 | `sequence`, `timeline`, `kanban`, `accordion` | Follow messages between actors, group tasks by status or expand nested cards. |
-| `repository`, `issue`, `pullrequest` | Open the repository file browser, issue or pull request in a Gitboard tab. |
+| `repository`, `issue`, `pullrequest` | Open the repository file browser, issue or pull request in a Diffy tab. |
 | `pipeline`, `gitgraph`, `docker`, `agentstatus` | Inspect snapshots provided by the agent or expand attached logs. |
 | `commit` | Edit and copy the proposed message. With an active worktree and an empty commit draft, transfer it to Changes for review. |
 
@@ -499,28 +514,28 @@ with named permission profiles and network proxy support. Private registries
 and downloads from other hosts are outside this allowlist.
 Claude Agent mode allows
 specific Bash commands for type checks, lint, tests and Git inspection.
-When Claude asks for Bash permission, Gitboard shows the command and working
+When Claude asks for Bash permission, Diffy shows the command and working
 directory above the composer. Choose **Allow once**, **Deny** or
 **Allow command for this chat**. The last option remembers the exact command,
-execution options and working directory in this chat until Gitboard exits.
+execution options and working directory in this chat until Diffy exits.
 **Full access for this chat** immediately approves pending and future Bash
 commands and enables full access for later Agent messages until you revoke it
 with the shield. Neither type of chat approval carries into child chats.
 Project scripts run with your user permissions. Only run trusted projects.
-On Windows, Gitboard gives the agent process a Git safe.directory entry
+On Windows, Diffy gives the agent process a Git safe.directory entry
 for its verified worktree and prefers Git Bash when installed.
 In Agent mode without Full access, ask Codex or Claude to fetch a branch
-such as `main`. Gitboard verifies the worktree and the connected GitHub
+such as `main`. Diffy verifies the worktree and the connected GitHub
 origin, then uses local Git credentials to update only `origin/main`.
 This leaves local branches, working files and `FETCH_HEAD` unchanged.
 To check merge conflicts, the agent can compare two fetched origin branches
-with `gitboard_merge_tree`. Gitboard reads the shared objects and writes merge
+with `diffy_merge_tree`. Diffy reads the shared objects and writes merge
 results to a temporary bare repository. The preview uses Git's default merge
 drivers and leaves the index, branches and working files unchanged.
-When asked to merge, the Agent can use `gitboard_merge_start` to merge a
+When asked to merge, the Agent can use `diffy_merge_start` to merge a
 fetched origin branch into the clean chat branch. A PR conflict task already
 has its merge prepared. The Agent edits conflicts in the worktree and calls
-`gitboard_merge_finish` with the exact unmerged paths. Gitboard checks the
+`diffy_merge_finish` with the exact unmerged paths. Diffy checks the
 parents and conflict markers before committing the staged merge locally.
 Unrelated unstaged files stay out of the commit. Push remains a separate action.
 Ask, Plan and preview launches do not receive these tools.
@@ -552,30 +567,30 @@ file and shortens long lines and large patches. **Commit and Push** includes
 all non-ignored changes in one confirmation. If the push fails, **Push**
 retries the saved local commit. Existing PRs update their own branch.
 After pushing a new branch, choose **Open Pull Request** or **Create draft PR**.
-Gitboard assigns the new PR to your GitHub account and warns
+Diffy assigns the new PR to your GitHub account and warns
 if GitHub does not confirm the assignment. Opening this tab automatically sends filtered diff excerpts to
 the active AI provider for an editable English commit message. The subject
 uses `feat(scope): description` or `fix(scope): description`, for example
 `fix(auth): reject expired tokens`. Suggestions refresh when the diff changes
 until you edit the message. If generation fails or the format is invalid,
-Gitboard builds a local summary from file names and change types. Local
+Diffy builds a local summary from file names and change types. Local
 suggestions use `feat` when any file was added and `fix` otherwise. Check
 the type before committing, since file status alone cannot identify a bug fix.
 
 On an open PR, choose **More → Start review** to review the diff manually.
 
 **Settings → Repositories** also lists active chat worktrees.
-Gitboard automatically removes clean, Gitboard-created worktrees when you
+Diffy automatically removes clean, Diffy-created worktrees when you
 delete their chat or merge their linked PR. Dashboard sync also checks for
 merges made elsewhere every five minutes. Closing a PR without merging it
 does not trigger cleanup. Local branches and connected checkouts are kept.
-Gitboard skips busy chats and keeps worktrees with local changes, untracked
+Diffy skips busy chats and keeps worktrees with local changes, untracked
 or ignored files (including `.env` and `node_modules`), or commits it cannot
 verify as the starting commit or the last push. If cleanup is skipped when
 you delete a chat, the files remain on disk for manual cleanup.
 
 Chat history, source references, local paths and worktree assignments
-are stored unencrypted in the Gitboard configuration directory in
+are stored unencrypted in the Diffy configuration directory in
 `chat-<login>.json`. Signing out leaves this data in place. Each request
 sends the prompt, a bounded recent history and excerpts of the attached
 sources to the chosen provider. Changing providers can therefore share
@@ -595,7 +610,7 @@ Audio is processed in memory on the device. Only text enters the draft.
 Whisper starts previewing after about 0.8 seconds of audio and checks for
 updates every 0.4 seconds while you speak. Actual latency also depends on
 model loading and CPU speed. Pausing or clicking Stop triggers a final pass.
-If the model is missing, Gitboard shows a setup hint. Dictation has no
+If the model is missing, Diffy shows a setup hint. Dictation has no
 cloud or system speech fallback.
 The model is separate from the settings file and is removed by a Cargo clean
 when installed under the build directory.
@@ -607,10 +622,10 @@ Install each CLI, sign in with your subscription and select **Check and enable**
 for each provider. **Make default** selects the provider for new chats and AI
 actions. Existing conversations keep their provider. Disconnecting leaves the
 CLI signed in. If the default is disconnected, the remaining provider becomes
-the default. Gitboard stores the connection choices, default provider and
+the default. Diffy stores the connection choices, default provider and
 per-provider model selections in the OS credential store. The portable file also carries the default provider and model names.
 Choose the CLI default or a visible model from the local Codex catalog or a specific version reported by Claude Code. Legacy credentials under
-Gitboard.AI / providers remain unused and can be removed manually.
+Diffy.AI / providers remain unused and can be removed manually.
 
 - **Generate description** uses the title and current notes for an issue, or the
   title and filtered comparison patches for a PR. The result replaces the
@@ -626,7 +641,7 @@ Gitboard.AI / providers remain unused and can be removed manually.
   The PR is attached when you start from its pipeline. Review the excerpts
   for sensitive information before sending.
 - **Analyze failure** opens a right-hand drawer. In Actions it uses an excerpt from the selected failed job.
-  Gitboard looks among the workflow's 50 latest successes for an earlier run
+  Diffy looks among the workflow's 50 latest successes for an earlier run
   on the same branch and event, falling back to the last commit when possible.
   The PR pipeline view uses up to three failed job logs across up to five
   failing GitHub Actions runs and the PR comparison. Analyses are advisory
@@ -638,7 +653,7 @@ is available, it uses the full ring. Hover for percentages and
 local reset times or click to open the corresponding provider in **Settings → AI**.
 The model dropdown shows both limits. Usage turns yellow at 80% and red at 95%.
 Choose another connected provider manually in the model dropdown.
-Switching does not send anything until you submit a message. Gitboard checks the
+Switching does not send anything until you submit a message. Diffy checks the
 connected providers on startup, after chats finish and every five minutes. Refreshing
 limits queries the signed-in CLI without sending a model prompt. Older CLIs
 or unsupported plans may omit these values.
@@ -649,23 +664,49 @@ to 6,500 characters per job. Filters can miss secrets. Check your inputs first.
 The CLI contacts its provider using your account. Plan limits and any
 additional usage billing enabled on your account apply.
 
+## Updates and system tray
+
+Open **Settings → Appearance** to keep Diffy in the system tray or macOS
+menu bar when closing the window. This setting defaults to off. Use the
+icon menu to open, refresh or quit. Finish active chats and review submissions
+before quitting from the menu.
+
+On unpackaged Windows x64 and Apple silicon macOS, Diffy checks the
+public GitHub Releases API at startup and every 24 hours by default.
+Turn off automatic checks or select **Check for updates** in Appearance.
+**Quit and install** downloads the installer, checks its size and SHA-256
+against GitHub's release metadata and opens it after saving your work.
+Existing Windows setup installations upgrade silently after confirmation.
+Portable copies launch the setup wizard and remain in place. On macOS,
+complete the package installer. The packages are unsigned and macOS builds
+are not notarized. MSIX installations use their distribution channel.
+
+### Publishing a desktop release
+
+Set the version in `desktop/Cargo.toml`, refresh `desktop/Cargo.lock` and
+push a matching stable tag such as `v0.1.0` on the intended commit. The
+Desktop workflow checks the tag against the package version and builds both
+platforms. Only a tag push publishes the installers, portable ZIPs and
+`SHA256SUMS.txt` to GitHub Releases. Branch and manual builds produce
+development artifacts.
+
 ## Desktop for macOS and Windows
 
-Gitboard uses Rust and [GPUI](https://github.com/zed-industries/gpui) for the entire desktop interface. The binary embeds Geist and Geist Mono. Include both font licenses from `desktop/src/native` when redistributing it.
+Diffy uses Rust and [GPUI](https://github.com/zed-industries/gpui) for the entire desktop interface. The binary embeds Geist and Geist Mono. Include both font licenses from `desktop/src/native` when redistributing it.
 
 Windows [MSIX packages](../desktop/windows/README.md) include GitHub CLI and a
 Start menu entry. The **Desktop** workflow produces unsigned development
 artifacts. A Store submission requires Partner Center identity values and
 Microsoft certification before users can install the Store-signed package.
 
-For Windows, extract the portable Gitboard-Windows.zip with its tools folder and
-licenses intact and run gitboard.exe. For macOS and local source builds,
-install [GitHub CLI](https://cli.github.com/) separately. Launch Gitboard and select
+For Windows, extract the portable Diffy-Windows.zip with its tools folder and
+licenses intact and run diffy.exe. For macOS and local source builds,
+install [GitHub CLI](https://cli.github.com/) separately. Launch Diffy and select
 **Mit GitHub anmelden** if prompted. Enter the displayed code at
-[github.com/login/device](https://github.com/login/device). Gitboard uses
+[github.com/login/device](https://github.com/login/device). Diffy uses
 the CLI's active github.com account at startup. To switch accounts, use
-`gh auth switch` and restart Gitboard. **Abmelden** in the profile disconnects Gitboard and removes its dashboard snapshot. Gitboard stays disconnected across restarts until you reconnect. The shared GitHub CLI login and the separate REST and avatar caches are retained. No web OAuth app, web sessions or
-personal token in a project .env file are needed. Rust keeps the token outside the UI. The local Gitboard cache directory contains github.sqlite3 with unencrypted GitHub responses, potentially including private content. Entries are scoped by credential. REST responses are revalidated using ETags. Gitboard can reuse a dashboard snapshot for up to one hour. Before showing a preview, it checks the viewer and every cached item with GitHub while the current searches run. Avatar images are reused for up to 24 hours. These reuse limits do not erase stored data. Cache cleanup removes entries older than seven days on startup. The body budget is 64 MiB with a 2 MiB limit per entry.
+`gh auth switch` and restart Diffy. **Abmelden** in the profile disconnects Diffy and removes its dashboard snapshot. Diffy stays disconnected across restarts until you reconnect. The shared GitHub CLI login and the separate REST and avatar caches are retained. No web OAuth app, web sessions or
+personal token in a project .env file are needed. Rust keeps the token outside the UI. The local Diffy cache directory contains github.sqlite3 with unencrypted GitHub responses, potentially including private content. Entries are scoped by credential. REST responses are revalidated using ETags. Diffy can reuse a dashboard snapshot for up to one hour. Before showing a preview, it checks the viewer and every cached item with GitHub while the current searches run. Avatar images are reused for up to 24 hours. These reuse limits do not erase stored data. Cache cleanup removes entries older than seven days on startup. The body budget is 64 MiB with a 2 MiB limit per entry.
 
 ## Local performance checks
 
@@ -682,7 +723,7 @@ cargo test --manifest-path desktop/Cargo.toml --release --locked
 cargo run --manifest-path desktop/Cargo.toml --release --locked
 ```
 
-The Windows executable is `desktop/target/release/gitboard.exe`. Gitboard is native only; there is no web interface.
+The Windows executable is `desktop/target/release/diffy.exe`. Diffy is native only; there is no web interface.
 
 
-Set `GITBOARD_TIMINGS=1` when running from a terminal to log authentication, validated preview (when available), and overview fetch durations to stderr. These durations exclude rendering. On Windows use a debug build for console output.
+Set `DIFFY_TIMINGS=1` when running from a terminal to log authentication, validated preview (when available), and overview fetch durations to stderr. These durations exclude rendering. On Windows use a debug build for console output.

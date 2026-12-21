@@ -298,7 +298,7 @@ fn push_banner_restores_old_build_issue_and_records_its_pull() {
         )
         .unwrap();
     t.issue_title.clear();
-    let branch = "codex/gitboard-17-0";
+    let branch = "codex/diffy-17-0";
     t.tree = Some(Tree {
         project: Project {
             name: "org/app".into(),

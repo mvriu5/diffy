@@ -33,7 +33,7 @@ impl Theme {
     }
 }
 
-// Gitboard draws a single window. Resolve colors at paint time so the same
+// Diffy draws a single window. Resolve colors at paint time so the same
 // semantic colors can also be used by text fields, canvases and overlays.
 thread_local! {
     static WHITE:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};

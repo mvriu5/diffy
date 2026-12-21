@@ -57,8 +57,10 @@ pub(super) enum Failure {
         updated: String,
     },
 }
+mod diagnosis;
 #[derive(Clone)]
 enum Request {
+    Local(Failure),
     Summary(V),
     Failure(Failure),
 }
@@ -363,6 +365,10 @@ impl Board {
         let task = cx.background_spawn(async move {
             match request {
                 Request::Summary(item) => summary(&backend, &item, refresh),
+                Request::Local(f) => failure_logs(&backend, &f).map(|logs| Report {
+                    body: diagnosis::report(&logs),
+                    focus: vec![],
+                }),
                 Request::Failure(f) => analyze(&backend, f),
             }
         });
@@ -392,6 +398,7 @@ impl Board {
     ) -> Div {
         let title = match &request {
             Request::Summary(_) => "✧  Show summary",
+            Request::Local(_) => "Diagnose locally",
             Request::Failure(_) => "✧  Analyze failure",
         };
         let show_hint = matches!(request, Request::Failure(_))
@@ -427,14 +434,19 @@ impl Board {
             return div();
         };
         let (heading_text, caption, title) = match request {
-            Request::Failure(Failure::Job {
+            Request::Local(Failure::Job {
+                repo, name, run, ..
+            })
+            | Request::Failure(Failure::Job {
                 repo, name, run, ..
             }) => (
                 "Failure analysis",
                 format!("{} · {}", repo, text(run, "name")),
                 name.as_str(),
             ),
-            Request::Summary(item) | Request::Failure(Failure::Pull { item, .. }) => (
+            Request::Local(Failure::Pull { item, .. })
+            | Request::Summary(item)
+            | Request::Failure(Failure::Pull { item, .. }) => (
                 if matches!(request, Request::Summary(_)) {
                     "PR summary"
                 } else {
@@ -511,8 +523,15 @@ impl Board {
                 updated,
             } => format!("failure-{}-{runs:?}-{updated}", key(item)),
         };
+        let local =
+            self.insight_button(format!("local-{id}"), Request::Local(f.clone()), false, cx);
         let Failure::Pull { item, .. } = &f else {
-            return self.insight_button(id, Request::Failure(f), false, cx);
+            return col().gap(px(6.)).child(local).child(self.insight_button(
+                id,
+                Request::Failure(f),
+                false,
+                cx,
+            ));
         };
         let url = text(item, "url").to_owned();
         let name = format!("{} #{}", repo(item), number(item));
@@ -521,6 +540,7 @@ impl Board {
         row()
             .gap(px(8.))
             .flex_wrap()
+            .child(local)
             .child(self.insight_button(id, Request::Failure(f.clone()), false, cx))
             .child(
                 pending_button("Open in chat", loading)

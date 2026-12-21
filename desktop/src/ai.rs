@@ -385,7 +385,7 @@ enum Request {
 pub fn handle(body: &str) -> Result<String, &'static str> {
     let request = serde_json::from_str::<Request>(body).map_err(|_| INVALID)?;
     // Separate from the legacy API profiles. Never load their secrets.
-    let entry = Entry::new("Gitboard.AI", "subscription").map_err(|_| STORAGE)?;
+    let entry = Entry::new("Diffy.AI", "subscription").map_err(|_| STORAGE)?;
     let mut settings = match entry.get_password() {
         Ok(value) => Settings::parse(&value)?,
         Err(Error::NoEntry) => Settings::default(),
@@ -549,14 +549,14 @@ impl Provider {
             }
         }
         Err(match self {
-            Self::Codex => "Codex CLI is missing. Install Codex and restart Gitboard.",
-            Self::Claude => "Claude Code is missing. Install Claude Code and restart Gitboard.",
+            Self::Codex => "Codex CLI is missing. Install Codex and restart Diffy.",
+            Self::Claude => "Claude Code is missing. Install Claude Code and restart Diffy.",
         })
     }
 
     fn command(self) -> Result<Command, &'static str> {
         let mut cmd = Command::new(self.executable()?);
-        let dir = dirs::cache_dir().ok_or(STORAGE)?.join("Gitboard/agent");
+        let dir = dirs::cache_dir().ok_or(STORAGE)?.join("Diffy/agent");
         fs::create_dir_all(&dir).map_err(|_| STORAGE)?;
         cmd.current_dir(dir);
         for (key, _) in env::vars_os() {
@@ -724,7 +724,7 @@ fn run(
                     s.contains("unexpected argument '--ignore-user-config'")
                         || s.contains("requires a newer version of Codex")
                 }) {
-                    return Err("Please update Codex and restart Gitboard.");
+                    return Err("Please update Codex and restart Diffy.");
                 }
                 return Err(error);
             }

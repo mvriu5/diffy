@@ -2,7 +2,7 @@ use super::*;
 impl Board {
     fn sign_out(&self, unsaved: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         button(if unsaved {
-            "Discard drafts and sign out"
+            "Save drafts and sign out"
         } else {
             "Sign out"
         })
@@ -12,9 +12,9 @@ impl Board {
             if b.tabs.reviews().any(|r| r.sending) || b.item_action.busy || b.form.busy {
                 return;
             }
-            if !b.notes.flush() {
+            if !b.notes.flush() || b.tabs.save(b.tab).is_err() {
                 b.profile.logout_error =
-                    Some("Could not save your notes. Retry before signing out.");
+                    Some("Could not save notes or drafts. Retry before signing out.");
                 cx.notify();
                 return;
             }
@@ -106,8 +106,12 @@ impl Board {
             .child(header)
             .when(unsaved, |el| {
                 el.child(
-                    label("Signing out will discard your review drafts.", GOLD, 13.)
-                        .whitespace_normal(),
+                    label(
+                        "Review drafts stay on this device for your account.",
+                        GOLD,
+                        13.,
+                    )
+                    .whitespace_normal(),
                 )
             })
             .when_some(self.profile.logout_error, |el, e| el.child(error_notice(e)));

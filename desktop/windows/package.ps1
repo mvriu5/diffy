@@ -1,7 +1,7 @@
 #Requires -Version 7
 [CmdletBinding()]
 param(
-    [string]$Executable = "$PSScriptRoot/../target/release/gitboard.exe",
+    [string]$Executable = "$PSScriptRoot/../target/release/diffy.exe",
     [string]$MakeAppx,
     [string]$Version = '1.0.0.0',
     [string]$StoreName = $env:MSIX_NAME,
@@ -29,7 +29,7 @@ if (!$MakeAppx) { throw 'Install Windows SDK or supply -MakeAppx.' }
 
 $target = Join-Path $PSScriptRoot '../target/msix'
 $kind = if ($Store) { 'Store' } else { 'Preview' }
-$output = Join-Path $target "Gitboard-$kind-$Version-x64.msix"
+$output = Join-Path $target "Diffy-$kind-$Version-x64.msix"
 $null = New-Item -ItemType Directory -Path $target -Force
 $target = (Resolve-Path -LiteralPath $target).Path
 $workName = [guid]::NewGuid().ToString()
@@ -37,7 +37,7 @@ $work = New-Item -ItemType Directory -Path (Join-Path $target $workName) -ErrorA
 try {
     $stage = New-Item -ItemType Directory -Path (Join-Path $work.FullName 'package')
     $tools = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'tools')
-    Copy-Item -LiteralPath $Executable -Destination "$stage/gitboard.exe"
+    Copy-Item -LiteralPath $Executable -Destination "$stage/diffy.exe"
     Copy-Item -LiteralPath "$PSScriptRoot/../src/native/Geist-LICENSE", "$PSScriptRoot/../src/native/GeistMono-LICENSE" -Destination $stage.FullName
     Copy-Item -LiteralPath "$PSScriptRoot/Assets" -Destination $stage.FullName -Recurse
 
@@ -52,7 +52,7 @@ try {
     Expand-Archive -LiteralPath $archive -DestinationPath "$work/gh"
     Copy-Item -LiteralPath "$work/gh/bin/gh.exe", "$work/gh/LICENSE" -Destination $tools.FullName
 
-    & tar.exe -a -cf "$target/Gitboard-Windows.zip" -C $stage.FullName gitboard.exe Geist-LICENSE GeistMono-LICENSE tools
+    & tar.exe -a -cf "$target/Diffy-Windows.zip" -C $stage.FullName diffy.exe Geist-LICENSE GeistMono-LICENSE tools
     if ($LASTEXITCODE) { throw 'Portable packaging failed.' }
 
     [xml]$manifest = Get-Content -LiteralPath "$PSScriptRoot/AppxManifest.xml" -Raw

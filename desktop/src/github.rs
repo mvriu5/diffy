@@ -50,11 +50,10 @@ fn device_code(line: &str) -> Option<&str> {
     valid.then_some(code)
 }
 
-// A Gitboard logout must not revoke the shared gh login used by other tools.
+// A Diffy logout must not revoke the shared gh login used by other tools.
 fn session_path() -> Result<std::path::PathBuf> {
-    Ok(dirs::config_dir()
+    Ok(crate::config_root()
         .ok_or("Configuration folder is missing.")?
-        .join("Gitboard")
         .join("session"))
 }
 

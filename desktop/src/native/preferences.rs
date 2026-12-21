@@ -40,7 +40,7 @@ mod tests {
     #[test]
     fn saves_and_reopens_preferences() {
         let file = std::env::temp_dir().join(format!(
-            "gitboard-prefs-{}-{}.json",
+            "diffy-prefs-{}-{}.json",
             std::process::id(),
             jiff::Timestamp::now().as_nanosecond()
         ));
@@ -189,6 +189,8 @@ pub(super) struct Preferences {
     pub muted: HashSet<String>,
     pub sounds: HashSet<String>,
     pub chat_sound: bool,
+    pub close_to_tray: bool,
+    pub automatic_updates: bool,
     pub agent_full_access: bool,
     pub github_images: bool,
     pub external_images: bool,
@@ -213,6 +215,8 @@ impl Default for Preferences {
             muted: Default::default(),
             sounds: Default::default(),
             chat_sound: true,
+            close_to_tray: false,
+            automatic_updates: true,
             agent_full_access: false,
             github_images: true,
             external_images: false,
@@ -481,7 +485,7 @@ impl Board {
         }
         scroll_settings("event-settings", col().gap(px(14.))
             .child(heading("Notifications"))
-            .child(label("Show controls the inbox and badge. Sounds play independently while Gitboard is running.",MUTED,12.).whitespace_normal())
+            .child(label("Show controls the inbox and badge. Sounds play independently while Diffy is running.",MUTED,12.).whitespace_normal())
             .child(list).child(sounds))
     }
     fn exclusion_picker(&self, cx: &mut Context<Self>) -> Div {

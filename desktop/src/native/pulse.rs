@@ -38,7 +38,7 @@ fn file(login: &str) -> Option<std::path::PathBuf> {
     }
     Some(
         dirs::data_local_dir()?
-            .join("Gitboard")
+            .join("Diffy")
             .join(format!("seen-{login}.txt")),
     )
 }

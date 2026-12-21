@@ -226,7 +226,7 @@ impl Board {
 
     pub(super) fn watch_docker(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
-        if dirs::config_dir().is_some_and(|dir| dir.join("Gitboard/docker-ubuntu").is_file()) {
+        if crate::config_root().is_some_and(|dir| dir.join("docker-ubuntu").is_file()) {
             self.docker.engine = Engine::Ubuntu;
             cx.background_spawn(async { Engine::Ubuntu.keep_ubuntu_running() })
                 .detach();

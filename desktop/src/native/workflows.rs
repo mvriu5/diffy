@@ -79,7 +79,7 @@ fn approval_request(repo: &str, id: u64, environment: Option<u64>) -> (String, V
     match environment {
         Some(env) => (
             format!("{path}/pending_deployments"),
-            json!({"environment_ids":[env],"state":"approved","comment":"Approved via Gitboard"}),
+            json!({"environment_ids":[env],"state":"approved","comment":"Approved via Diffy"}),
         ),
         None => (format!("{path}/approve"), json!({})),
     }

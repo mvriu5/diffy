@@ -146,8 +146,8 @@ impl Board {
             if let Some((api, data, avatar)) = check.await {
                 let _ = this.update(cx, |b, cx| {
                     if b.busy && b.api.is_none() {
-                        if std::env::var_os("GITBOARD_TIMINGS").is_some() {
-                            eprintln!("Gitboard: validated preview {:?}", started.elapsed());
+                        if std::env::var_os("DIFFY_TIMINGS").is_some() {
+                            eprintln!("Diffy: validated preview {:?}", started.elapsed());
                         }
                         b.api = Some(api);
                         b.avatars.extend(avatar);
@@ -201,9 +201,9 @@ impl Board {
                     let _ = updates.try_send((api.clone(), part, viewer.clone(), rows.to_vec()));
                 }
             })?;
-            if std::env::var_os("GITBOARD_TIMINGS").is_some() {
+            if std::env::var_os("DIFFY_TIMINGS").is_some() {
                 eprintln!(
-                    "Gitboard: auth/client {:?}, overview {:?}, total {:?}",
+                    "Diffy: auth/client {:?}, overview {:?}, total {:?}",
                     ready,
                     started.elapsed() - ready,
                     started.elapsed()

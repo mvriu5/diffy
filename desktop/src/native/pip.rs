@@ -206,7 +206,7 @@ impl Action {
                 }
                 if [
                     "git fetch",
-                    "gitboard_fetch",
+                    "diffy_fetch",
                     "webfetch",
                     "websearch",
                     "curl ",

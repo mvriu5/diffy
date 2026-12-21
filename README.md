@@ -1,27 +1,29 @@
-![Gitboard — A native GitHub dashboard for Windows and macOS](docs/images/gitboard.svg)
+![Diffy — A native GitHub dashboard for Windows and macOS](docs/images/diffy.svg)
 
-# Gitboard
+# Diffy
 
 A native GitHub dashboard for **Windows and macOS**. See which pull requests need your review, which checks failed, and which issues already have a fix in progress.
 
-[Get a desktop build](https://github.com/mvriu5/gitboard/actions/workflows/desktop.yml) · [Build from source](docs/guide.md#build-from-source) · [User guide](docs/guide.md)
+[Releases](https://github.com/mvriu5/gitboard/releases) · [Development builds](https://github.com/mvriu5/gitboard/actions/workflows/desktop.yml) · [Build from source](docs/guide.md#build-from-source) · [User guide](docs/guide.md)
 
-![Gitboard dashboard with two review requests, PR #248 nested under issue #241, and a failed check on PR #187](docs/images/dashboard.jpg)
+![Diffy dashboard with two review requests, PR #248 nested under issue #241, and a failed check on PR #187](docs/images/dashboard.jpg)
 
 ## Get started
 
-Download the ZIP for your platform from a successful **Desktop** workflow run. These are development builds.
+When a release is available, choose the Windows x64 setup or the Apple silicon macOS package. Release builds require verified signatures. CI previews use temporary signing identities. On macOS, install [GitHub CLI](https://cli.github.com/) separately. See [updates and tray settings](docs/guide.md#updates-and-system-tray).
 
-- **Windows** — Extract the portable ZIP with its tools folder and licenses, then run `gitboard.exe`. GitHub CLI is included.
-- **macOS** — Install [GitHub CLI](https://cli.github.com/), unzip the app, and open Gitboard.
+For a portable development build, download the ZIP for your platform from a successful **Desktop** workflow run.
 
-Gitboard uses your active GitHub CLI account. If prompted, sign in with the code shown in the app. [How sign-in and local caching work](docs/guide.md#desktop-for-macos-and-windows)
+- **Windows** — Extract the portable ZIP with its tools folder and licenses, then run `diffy.exe`. GitHub CLI is included.
+- **macOS** — Install [GitHub CLI](https://cli.github.com/), unzip the app, and open Diffy.
+
+Diffy uses your active GitHub CLI account. If prompted, sign in with the code shown in the app. [How sign-in and local caching work](docs/guide.md#desktop-for-macos-and-windows)
 
 ## Find your next review
 
 Press **Ctrl+K** on Windows or **⌘K** on macOS and choose **Review next PR**. You can also search by issue number or repository. Open a pull request to inspect the diff, read CI logs, and leave feedback.
 
-<img src="docs/images/commands.jpg" width="680" alt="Gitboard command palette with Review next PR, Switch repository, New note and other actions">
+<img src="docs/images/commands.jpg" width="680" alt="Diffy command palette with Review next PR, Switch repository, New note and other actions">
 
 *Both screenshots show the Windows app with sample data.*
 

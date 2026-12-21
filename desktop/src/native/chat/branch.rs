@@ -101,7 +101,7 @@ impl Thread {
             || tree.direct()
             || tree.merge.is_some()
             || tree.merging()
-            || tree.branch != format!("codex/gitboard-{}-{}", self.id, self.generation)
+            || tree.branch != format!("codex/diffy-{}-{}", self.id, self.generation)
         {
             return None;
         }

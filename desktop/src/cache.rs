@@ -18,7 +18,7 @@ pub struct Hit {
 
 impl Cache {
     pub fn open(token: &str) -> Option<Self> {
-        let dir = dirs::cache_dir()?.join("Gitboard");
+        let dir = dirs::cache_dir()?.join("Diffy");
         std::fs::create_dir_all(&dir).ok()?;
         #[cfg(unix)]
         {
@@ -208,8 +208,7 @@ mod tests {
 
     #[test]
     fn reopens_with_scope_isolation() {
-        let path =
-            std::env::temp_dir().join(format!("gitboard-test-{}.sqlite", std::process::id()));
+        let path = std::env::temp_dir().join(format!("diffy-test-{}.sqlite", std::process::id()));
         let open = |token| Cache::init(Connection::open(&path).unwrap(), token).unwrap();
         open("one").put("/repos", "v1", "[]", Some("60")).unwrap();
         assert!(open("two").get("/repos").is_none());

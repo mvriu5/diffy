@@ -90,7 +90,7 @@ impl Board {
         .detach();
     }
 
-    // When already working in Gitboard, offer a shortcut instead of moving keyboard focus.
+    // When already working in Diffy, offer a shortcut instead of moving keyboard focus.
     pub(crate) fn input_alert(&self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.panel.is_empty() {
             return None;
@@ -135,7 +135,7 @@ impl Board {
 #[test]
 fn only_current_decision_widgets_request_attention() {
     fn card(widget: &str) -> String {
-        format!("~~~gitboard\n{{\"id\":\"q\",\"title\":\"Next\"}}\n{widget}\n~~~")
+        format!("~~~diffy\n{{\"id\":\"q\",\"title\":\"Next\"}}\n{widget}\n~~~")
     }
     let ask = card(r#"{"type":"ask","text":"Which?","options":["A","B"]}"#);
     let nested = card(r#"{"type":"columns","children":[{"type":"approval","text":"Run?"}]}"#);

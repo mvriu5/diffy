@@ -1,4 +1,4 @@
-# Gitboard for the Microsoft Store
+# Diffy for the Microsoft Store
 
 The Desktop workflow builds a Windows x64 MSIX with the GPUI executable,
 Start menu icons and GitHub CLI 2.107.0 with its MIT license. The package
@@ -46,10 +46,10 @@ replace the Windows App Certification Kit or a launch test.
    Partner Center build. The workflow fails if any identity field is missing.
    The package version is `1.0.<workflow run number>.0`. Start a new run for
    each submission. Rerunning the same job preserves its version.
-4. Extract the **Gitboard-MSIX-Store-X64** artifact. Upload the .msix in
+4. Extract the **Diffy-MSIX-Store-X64** artifact. Upload the .msix in
    Partner Center under **Packages**. No signing key is needed in GitHub.
    Microsoft signs the package after certification. Nothing is published by CI.
-5. Explain the restricted `runFullTrust` capability to reviewers. Gitboard
+5. Explain the restricted `runFullTrust` capability to reviewers. Diffy
    is a native Win32 GPUI desktop app that runs its packaged GitHub CLI
    helper for browser sign-in and credential storage. GPUI renders the dashboard locally. Include
    sign-in instructions, a privacy policy, screenshots and the German listing.

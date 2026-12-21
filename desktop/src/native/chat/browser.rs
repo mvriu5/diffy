@@ -164,7 +164,7 @@ mod native {
             tx: async_channel::Sender<()>,
         ) -> wry::Result<WebView> {
             let mut context =
-                WebContext::new(dirs::data_local_dir().map(|p| p.join("Gitboard/Preview")));
+                WebContext::new(dirs::data_local_dir().map(|p| p.join("Diffy/Preview")));
             WebViewBuilder::new_with_web_context(&mut context)
                 .with_visible(false)
                 .with_incognito(true)
@@ -455,7 +455,7 @@ fn embedded_browser_runs_local_app() {
     gpui_platform::application().run(move |cx| {
         let board=cx.new(|_|{
             let mut board=Board::default();
-            let text=format!("```gitboard\n{{\"id\":\"site\",\"title\":\"App\",\"target\":\"preview\"}}\n{{\"type\":\"web\",\"url\":\"{url}\"}}\n```");
+            let text=format!("```diffy\n{{\"id\":\"site\",\"title\":\"App\",\"target\":\"preview\"}}\n{{\"type\":\"web\",\"url\":\"{url}\"}}\n```");
             board.chat_mut().prompt=text;
             board
         });

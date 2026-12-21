@@ -1,10 +1,10 @@
 fn main() {
     #[cfg(windows)]
     {
-        println!("cargo:rerun-if-changed=windows/Gitboard.ico");
+        println!("cargo:rerun-if-changed=windows/Diffy.ico");
         winresource::WindowsResource::new()
-            .set_icon("windows/Gitboard.ico")
+            .set_icon("windows/Diffy.ico")
             .compile()
-            .expect("compile the Gitboard window icon");
+            .expect("compile the Diffy window icon");
     }
 }

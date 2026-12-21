@@ -8,6 +8,7 @@ pub(super) fn reopen() -> bool {
     win::Wake::signal(win::NAME)
 }
 
+mod tray;
 impl Board {
     pub(super) fn run_in_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.backgrounded {
@@ -15,8 +16,7 @@ impl Board {
         }
         #[cfg(windows)]
         let Some(wake) = win::Wake::new(win::NAME) else {
-            self.error =
-                Some("Cannot run in the background. Keep Gitboard open until work finishes.");
+            self.error = Some("Cannot run in the background. Keep Diffy open until work finishes.");
             cx.notify();
             return;
         };
@@ -24,7 +24,7 @@ impl Board {
         {
             self.chat.stop_dictation();
             if !win::show(window, false) {
-                self.error = Some("Could not hide Gitboard. Your sessions are still running.");
+                self.error = Some("Could not hide Diffy. Your sessions are still running.");
                 cx.notify();
                 return;
             }
@@ -46,17 +46,16 @@ impl Board {
                     #[cfg(target_os = "macos")]
                     let reopen = window.is_window_active();
                     if !reopen {
-                        if b.chat.has_running_session() {
+                        if b.chat.has_running_session() || b.keep_in_tray() {
                             return true;
                         }
-                        if b.chat.save().is_ok() && b.notes.flush() {
+                        if b.chat.save().is_ok() && b.notes.flush() && b.tabs.save(b.tab).is_ok() {
                             #[cfg(windows)]
                             pip::taskbar::clear(window);
                             cx.quit();
                             return false;
                         }
-                        b.error =
-                            Some("Could not save chat history or notes. Gitboard stayed open.");
+                        b.error = Some("Could not save chat history or notes. Diffy stayed open.");
                     }
                     b.backgrounded = false;
                     #[cfg(windows)]
@@ -88,9 +87,9 @@ pub(super) mod win {
 
     // Local to the interactive Windows session, present only while hidden.
     #[cfg(not(test))]
-    pub(super) const NAME: *const u16 = windows_sys::w!(r"Local\Gitboard.Reopen");
+    pub(super) const NAME: *const u16 = windows_sys::w!(r"Local\Diffy.Reopen");
     #[cfg(test)]
-    pub(super) const NAME: *const u16 = windows_sys::w!(r"Local\Gitboard.Test.Window");
+    pub(super) const NAME: *const u16 = windows_sys::w!(r"Local\Diffy.Test.Window");
     pub(super) struct Wake(HANDLE);
 
     impl Wake {
@@ -162,7 +161,7 @@ pub(super) mod win {
 
     #[test]
     fn relaunch_only_wakes_a_background_window() {
-        let name = windows_sys::w!(r"Local\Gitboard.Test.Reopen");
+        let name = windows_sys::w!(r"Local\Diffy.Test.Reopen");
         assert!(!Wake::signal(name));
         let wake = Wake::new(name).unwrap();
         assert!(Wake::new(name).is_none());

@@ -57,7 +57,7 @@ pub fn read(name: &str) -> Result<Usage, &'static str> {
         Provider::Codex => {
             cmd.arg("app-server");
             (
-                json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"gitboard","version":env!("CARGO_PKG_VERSION")}}}),
+                json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"diffy","version":env!("CARGO_PKG_VERSION")}}}),
                 json!({"id":2,"method":"account/rateLimits/read"}),
             )
         }

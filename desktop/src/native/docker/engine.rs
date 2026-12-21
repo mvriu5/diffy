@@ -148,7 +148,7 @@ pub(super) enum Engine {
 
 impl Engine {
     // WSL can suspend a distribution even with systemd-managed containers running.
-    // One session per Linux user survives closing Gitboard while services are in use.
+    // One session per Linux user survives closing Diffy while services are in use.
     #[cfg(windows)]
     pub(super) fn keep_ubuntu_running(&self) {
         use std::os::windows::process::CommandExt;
@@ -158,7 +158,7 @@ impl Engine {
         let _ = Command::new("wsl.exe")
             .args([
                 "--distribution", "Ubuntu", "--cd", "~", "--exec",
-                "/usr/bin/flock", "-n", ".gitboard-docker.lock", "/bin/sh", "-c",
+                "/usr/bin/flock", "-n", ".diffy-docker.lock", "/bin/sh", "-c",
                 r#"while :; do sleep 60; [ -n "$(/usr/bin/docker -H unix:///var/run/docker.sock ps -q)" ] || exit 0; done"#,
             ])
             .creation_flags(0x08000000)

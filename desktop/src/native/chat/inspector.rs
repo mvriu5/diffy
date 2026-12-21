@@ -456,7 +456,7 @@ impl Board {
 #[test]
 fn preview_opens_once_per_id_per_run_and_respects_manual_navigation() {
     let mut inspector = Inspector::default();
-    let text = r#"```gitboard
+    let text = r#"```diffy
 {"id":"test","title":"Tests","target":"preview"}
 {"type":"web","url":"https://example.com"}
 ```"#;
@@ -478,7 +478,7 @@ fn preview_opens_once_per_id_per_run_and_respects_manual_navigation() {
 #[test]
 fn preview_requires_an_explicit_website_even_while_streaming() {
     let mut inspector = Inspector::default();
-    let report = r#"```gitboard
+    let report = r#"```diffy
 {"id":"report","title":"Report","target":"preview"}
 {"type":"graph","labels":["A","B"],"series":[{"label":"Time","values":[1,2]}]}
 {"type":"markdown","text":"[Docs](http://localhost:3000)"}

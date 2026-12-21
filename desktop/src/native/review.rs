@@ -1,7 +1,7 @@
 use super::*;
 use gpui::MouseButton;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Line {
     hunk: usize,
     left: bool,
@@ -11,6 +11,8 @@ pub(super) struct Line {
 #[derive(Default)]
 pub(super) struct ReviewState {
     pub files: Vec<V>,
+    pub draft_head: String,
+    pub draft_path: String,
     pub file: usize,
     pub diff_scroll: gpui::UniformListScrollHandle,
     pub patch: PatchCache,
@@ -760,6 +762,9 @@ impl Board {
                         state.submitted = true;
                         if let Ok(c) = comments {
                             state.comments = c
+                        }
+                        if b.tabs.save(b.tab).is_err() {
+                            b.error = Some("Review sent. Could not clear the local draft.");
                         }
                     }
                     Err(err) => state.warning = Some(err),

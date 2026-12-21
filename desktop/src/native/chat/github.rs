@@ -248,7 +248,7 @@ impl Lookup {
             .and_then(|reply| self.snapshot(&reply));
         result.unwrap_or_else(|error| Snapshot {
             source: json!({
-                "source": "Gitboard GitHub", "repo": self.repo,
+                "source": "Diffy GitHub", "repo": self.repo,
                 "listing": self.issues || self.pulls, "error": error
             }),
             cards: String::new(),
@@ -273,7 +273,7 @@ impl Lookup {
                     format!("{shown}/{total}")
                 };
                 let header = json!({"id":format!("github-{}",sections.len()),"title":format!("{name} · {count}"),"target":"inline"});
-                cards += &format!("```gitboard\n{header}\n");
+                cards += &format!("```diffy\n{header}\n");
                 for item in &items {
                     cards += &format!("{item}\n");
                 }
@@ -324,7 +324,7 @@ impl Lookup {
             }
         }
         Ok(Snapshot {
-            source: json!({"source":"Gitboard GitHub","repo":self.repo,"listing":self.issues || self.pulls,"alreadyDisplayed":!cards.is_empty(),"sections":sections,"order":"most recently updated first, repositories by last push"}),
+            source: json!({"source":"Diffy GitHub","repo":self.repo,"listing":self.issues || self.pulls,"alreadyDisplayed":!cards.is_empty(),"sections":sections,"order":"most recently updated first, repositories by last push"}),
             cards,
         })
     }
@@ -423,7 +423,7 @@ mod tests {
         assert!(snapshot.lists_repo("https://github.com/code0-tech/sculptor"));
         assert_eq!(snapshot.source["sections"][1]["items"][0]["state"], "draft");
         assert_eq!(snapshot.source["sections"][0]["items"][0]["type"], "issue");
-        assert_eq!(snapshot.cards.matches("```gitboard").count(), 2);
+        assert_eq!(snapshot.cards.matches("```diffy").count(), 2);
         assert!(
             components::Document::parse(&snapshot.cards, false)
                 .previews()

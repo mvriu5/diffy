@@ -100,53 +100,6 @@ fn pulse(ms: u64) -> Animation {
         .with_max_fps(30.)
 }
 impl Board {
-    pub(super) fn add_menu(&self, cx: &mut Context<Self>) -> Div {
-        let mut menu = col().gap(px(2.));
-        for (i, (name, glyph, title)) in [
-            ("files", "paperclip", "Files or images"),
-            ("chat-pr", "pr", "Pull requests"),
-            ("chat-issue", "issue", "Issues"),
-            ("context", "repo", "Search context"),
-            ("attached", "folder", "Attached sources"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if name == "attached"
-                && !self
-                    .conversation()
-                    .links
-                    .iter()
-                    .any(|s| picker::group(s) == "attached")
-            {
-                continue;
-            }
-            menu = menu.child(
-                select_option(("add", i), false)
-                    .child(icon(glyph, MUTED))
-                    .child(label(title, FG, 13.).flex_1())
-                    .when(i > 0, |el| el.child(icon("right", DIM)))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        if name == "files" {
-                            b.chat_mut().menu = "";
-                            b.choose_source(cx)
-                        } else {
-                            let t = b.chat_mut();
-                            t.menu = name;
-                            t.search.clear();
-                            if name != "attached" {
-                                b.autofocus = Some(Field::ChatSearch);
-                            }
-                            if matches!(name, "chat-pr" | "chat-issue") {
-                                b.load_picker(cx)
-                            }
-                        }
-                        cx.notify()
-                    })),
-            );
-        }
-        menu
-    }
     pub(super) fn permission_menu(&self, list: Div, cx: &mut Context<Self>) -> Div {
         if self.conversation().mode != Mode::Agent {
             return list;

@@ -6,7 +6,13 @@ enum Pick {
     Clone(String),
 }
 impl Board {
+    pub(super) fn choose_chat_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_folder(Pick::Locate(None), Some(self.conversation().id), cx);
+    }
     fn choose_folder(&mut self, how: Pick, cx: &mut Context<Self>) {
+        self.pick_folder(how, None, cx);
+    }
+    fn pick_folder(&mut self, how: Pick, chat_id: Option<u64>, cx: &mut Context<Self>) {
         if self.chat.scanning {
             return;
         }
@@ -59,6 +65,22 @@ impl Board {
                     return;
                 }
                 b.chat.scanning = false;
+                if let Some(id) = chat_id {
+                    let t = b.chat_mut();
+                    if t.id == id && !t.busy && t.tree.is_none() {
+                        match &result {
+                            Some(Ok(list)) => {
+                                if t.project.as_ref() != list.first() {
+                                    t.base.clear();
+                                }
+                                t.project = list.first().cloned();
+                                t.notice.clear();
+                            }
+                            Some(Err(e)) => t.notice = (*e).into(),
+                            None => {}
+                        }
+                    }
+                }
                 match result {
                     None => b.chat.status.clear(),
                     Some(Err(e)) => b.chat.status = e.into(),

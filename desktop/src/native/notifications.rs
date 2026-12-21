@@ -284,7 +284,6 @@ pub(super) struct Menu {
     close_timer: Option<gpui::Task<()>>,
     pub items: V,
     pub history: History,
-    browsing: bool,
     remote: Vec<V>,
     local: Vec<V>,
     previous: Option<Overview>,
@@ -424,7 +423,6 @@ impl Board {
     pub(super) fn close_notifications(&mut self, cx: &mut Context<Self>) {
         let menu = &mut self.notifications;
         menu.open = false;
-        menu.browsing = false;
         menu.over_bell = false;
         menu.over_list = false;
         menu.close_timer = None;
@@ -481,42 +479,14 @@ impl Board {
 
     fn notification_content(&self, cx: &mut Context<Self>) -> Div {
         let menu = &self.notifications;
-        let browsing = menu.browsing;
-        let items = if browsing {
-            menu.history.rows.as_slice()
-        } else {
-            nodes(&menu.items)
-        };
+        let items = nodes(&menu.items);
         let mut head = row()
             .flex_none()
             .gap(px(10.))
-            .child(
-                label(
-                    if browsing {
-                        "Activity"
-                    } else {
-                        "Notifications"
-                    },
-                    FG,
-                    15.,
-                )
-                .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(label(
-                format!("{} unread", nodes(&menu.items).len()),
-                MUTED,
-                12.,
-            ))
-            .child(div().flex_1())
-            .child(
-                button(if browsing { "Unread" } else { "History" })
-                    .id("activity-history")
-                    .on_click(cx.listener(|b, _, _, cx| {
-                        b.notifications.browsing = !b.notifications.browsing;
-                        cx.notify()
-                    })),
-            );
-        if !browsing && !items.is_empty() {
+            .child(label("Notifications", FG, 15.).font_weight(FontWeight::SEMIBOLD))
+            .child(label(format!("{} unread", items.len()), MUTED, 12.))
+            .child(div().flex_1());
+        if !items.is_empty() {
             head = head.child(
                 label("Mark all read", MUTED, 12.)
                     .line_height(px(18.))
@@ -539,18 +509,7 @@ impl Board {
                     .py(px(24.))
                     .gap(px(4.))
                     .child(motion::check(self.accent.base))
-                    .child(
-                        label(
-                            if browsing {
-                                "No activity yet"
-                            } else {
-                                "All caught up"
-                            },
-                            FG,
-                            14.,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
+                    .child(label("All caught up", FG, 14.).font_weight(FontWeight::SEMIBOLD))
                     .child(label("New notifications show up here.", MUTED, 12.)),
             );
         }
@@ -627,9 +586,7 @@ impl Board {
                 .on_click(cx.listener(move |b, _, _, cx| {
                     b.close_notifications(cx);
                     b.open_target(&target, TabMode::Foreground, cx);
-                    if !browsing {
-                        b.mark_notification(Some(thread.clone()), cx)
-                    }
+                    b.mark_notification(Some(thread.clone()), cx)
                 }));
             list = list.child(
                 row()
@@ -638,26 +595,24 @@ impl Board {
                     .rounded(px(BUTTON_RADIUS))
                     .hover(|s| s.bg(rgb(HOVER)))
                     .child(link)
-                    .when(!browsing, |row_el| {
-                        row_el.child(
-                            row()
-                                .id(("read", idx))
-                                .mr(px(4.))
-                                .size(px(26.))
-                                .rounded(px(SMALL_RADIUS))
-                                .justify_center()
-                                .invisible()
-                                .group_hover("notice-row", |s| s.visible())
-                                .child(icon("check", MUTED))
-                                .when(!menu.saving, |el| {
-                                    el.cursor_pointer().hover(|s| s.bg(rgb(LINE))).on_click(
-                                        cx.listener(move |b, _, _, cx| {
-                                            b.mark_notification(Some(id.clone()), cx)
-                                        }),
-                                    )
-                                }),
-                        )
-                    }),
+                    .child(
+                        row()
+                            .id(("read", idx))
+                            .mr(px(4.))
+                            .size(px(26.))
+                            .rounded(px(SMALL_RADIUS))
+                            .justify_center()
+                            .invisible()
+                            .group_hover("notice-row", |s| s.visible())
+                            .child(icon("check", MUTED))
+                            .when(!menu.saving, |el| {
+                                el.cursor_pointer().hover(|s| s.bg(rgb(LINE))).on_click(
+                                    cx.listener(move |b, _, _, cx| {
+                                        b.mark_notification(Some(id.clone()), cx)
+                                    }),
+                                )
+                            }),
+                    ),
             );
         }
         page.child(list)

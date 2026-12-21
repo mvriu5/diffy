@@ -120,7 +120,6 @@ impl Board {
             && matches!(
                 self.conversation().menu,
                 "chat-pr"
-                    | "add"
                     | "chat-issue"
                     | "context"
                     | "attached"
@@ -746,6 +745,19 @@ impl Board {
                     .max_w(px(if self.compact { 108. } else { 170. }))
                     .truncate(),
             )
+            .when(name == "model", |el| {
+                let (provider, model) = self.chat_model(self.conversation());
+                el.when(!self.effort_levels(provider, model).is_empty(), |el| {
+                    el.child(
+                        label(
+                            Self::effort_label(self.chat_effort(provider, model)),
+                            MUTED,
+                            12.,
+                        )
+                        .opacity(0.8),
+                    )
+                })
+            })
             .child(motion::dropdown(open))
             .on_click(cx.listener(move |b, _, _, cx| {
                 if b.just_closed(name) {
@@ -764,7 +776,7 @@ impl Board {
                     if name == "model" {
                         b.load_chat_models(cx);
                     }
-                    if matches!(name, "chat-pr" | "chat-issue" | "project") {
+                    if matches!(name, "chat-pr" | "chat-issue" | "project" | "context") {
                         b.autofocus = Some(Field::ChatSearch);
                     }
                     if matches!(name, "chat-pr" | "chat-issue") {
@@ -838,7 +850,6 @@ impl Board {
             _ => 348.,
         };
         let content = match name {
-            "add" => self.add_menu(cx),
             "attached" => self.selected_sources(name, cx),
             "project" => self.project_menu(cx),
             "model" => self.model_menu(cx),
@@ -994,17 +1005,6 @@ impl Board {
                 },
             )
             .child(list)
-            .when(kind.is_none(), |el| {
-                el.child(
-                    select_option("local-file", false)
-                        .child(icon("plus", MUTED))
-                        .child("Attach files or images")
-                        .on_click(cx.listener(|b, _, _, cx| {
-                            b.chat_mut().menu = "";
-                            b.choose_source(cx)
-                        })),
-                )
-            })
     }
     fn project_menu(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
@@ -1046,7 +1046,7 @@ impl Board {
         if hits == 0 {
             choices = choices.child(
                 muted(if self.chat.store.projects.is_empty() {
-                    "Connect a local repository in Settings."
+                    "Choose Folder to connect a local repository."
                 } else {
                     "No matching repositories."
                 })
@@ -1140,51 +1140,97 @@ impl Board {
         }
     }
 
+    fn set_effort(&mut self, index: usize, cx: &mut Context<Self>) {
+        let (provider, model) = self.chat_model(self.conversation());
+        let value = if index == 0 {
+            ""
+        } else if let Some(value) = self
+            .effort_levels(provider, model)
+            .get(index - 1)
+            .and_then(V::as_str)
+        {
+            value
+        } else {
+            return;
+        };
+        if value == self.chat_effort(provider, model) {
+            return;
+        }
+        let key = format!("{provider}/{model}");
+        if value.is_empty() {
+            self.chat.store.efforts.remove(&key);
+        } else {
+            let value = value.to_owned();
+            self.chat.store.efforts.insert(key, value);
+        }
+        self.save_chat();
+        cx.notify();
+    }
+
     pub(super) fn effort_menu(&self, cx: &mut Context<Self>) -> Div {
         let (provider, model) = self.chat_model(self.conversation());
         let current = self.chat_effort(provider, model);
-        let mut list = col()
-            .id("effort-options")
-            .flex_row()
-            .flex_wrap()
-            .gap(px(4.));
-        let choices = self
-            .effort_levels(provider, model)
+        let levels = self.effort_levels(provider, model);
+        let count = levels.len() + 1;
+        let selected = levels
             .iter()
-            .filter_map(V::as_str);
-        for (i, level) in std::iter::once("").chain(choices).enumerate() {
-            let key = format!("{provider}/{model}");
-            let chosen = level == current;
-            let value = level.to_owned();
-            list = list.child(
-                select_option(("effort-level", i), chosen)
-                    .h(px(26.))
-                    .when(chosen, |el| el.bg(rgb(self.accent.dark)))
-                    .child(label(
-                        Self::effort_label(level),
-                        if chosen { self.accent.light } else { MUTED },
-                        12.,
-                    ))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        if value.is_empty() {
-                            b.chat.store.efforts.remove(&key);
-                        } else {
-                            b.chat.store.efforts.insert(key.clone(), value.clone());
-                        }
-                        b.chat_mut().menu = "";
-                        b.save_chat();
-                        cx.notify();
-                    })),
+            .position(|v| v.as_str() == Some(current))
+            .map_or(0, |i| i + 1);
+        let mut slider = row()
+            .relative()
+            .h(px(30.))
+            .id("effort-options")
+            .cursor_pointer()
+            .on_drag(EffortDrag, |_, _, _, cx| cx.new(|_| EffortDrag))
+            .on_drag_move(
+                cx.listener(move |b, e: &gpui::DragMoveEvent<EffortDrag>, _, cx| {
+                    let x = f32::from(e.event.position.x - e.bounds.origin.x);
+                    b.set_effort(effort_stop(x, f32::from(e.bounds.size.width), count), cx);
+                }),
+            )
+            .child(EffortTrack {
+                count,
+                selected,
+                accent: self.accent,
+            });
+        for (i, level) in std::iter::once("")
+            .chain(levels.iter().filter_map(V::as_str))
+            .enumerate()
+        {
+            let title = Self::effort_label(level);
+            slider = slider.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .id(("effort-level", i))
+                    .side_tip(format!("effort-level-{i}"), self, cx, move || {
+                        tooltip_label(title.clone(), FG)
+                    })
+                    .on_click(cx.listener(move |b, _, _, cx| b.set_effort(i, cx))),
             );
         }
         col()
             .flex_none()
-            .gap(px(5.))
-            .p(px(6.))
+            .p(px(8.))
             .border_t_1()
             .border_color(rgb(LINE))
-            .child(label("Reasoning effort", MUTED, 12.))
-            .child(list)
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("Reasoning effort", MUTED, 12.))
+                    .child(label(Self::effort_label(current), self.accent.light, 13.)),
+            )
+            .child(slider)
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("Auto", MUTED, 11.))
+                    .child(label(
+                        Self::effort_label(levels.last().and_then(V::as_str).unwrap_or_default()),
+                        MUTED,
+                        11.,
+                    )),
+            )
     }
 
     pub(super) fn select_chat_model(&mut self, provider: &str, model: &str) {
@@ -1299,6 +1345,77 @@ impl Board {
                     .mx_auto()
                     .child(self.composer(height, window, cx)),
             )
+    }
+    fn context_bar(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
+        let mut bar = row().flex_wrap().px(px(8.)).gap(px(2.));
+        if let Some(tree) = &t.tree {
+            bar = bar.child(
+                row()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .child(icon("repo", MUTED))
+                    .child(
+                        label(
+                            format!("{} / {}", tree.project.name, tree.branch),
+                            MUTED,
+                            13.,
+                        )
+                        .max_w(px(190.))
+                        .truncate(),
+                    ),
+            );
+        } else {
+            let repo = t
+                .project
+                .as_ref()
+                .map(|p| p.name.rsplit('/').next().unwrap_or(&p.name))
+                .unwrap_or("Repo");
+            bar = bar
+                .child(self.dropdown("project", repo.into(), "repo", cx))
+                .child(
+                    ghost()
+                        .id("chat-folder")
+                        .px(px(8.))
+                        .child(icon("folder", MUTED))
+                        .child(label("Folder", MUTED, 13.))
+                        .side_tip("chat-folder", self, cx, || {
+                            tooltip_label("Connect a local repository folder", FG)
+                        })
+                        .on_click(cx.listener(|b, _, _, cx| b.choose_chat_folder(cx))),
+                );
+        }
+        for (name, title, glyph) in [
+            ("chat-pr", "PR", "pr"),
+            ("chat-issue", "Issue", "issue"),
+            ("context", "Context", "search"),
+            ("attached", "Sources", "folder"),
+        ] {
+            let count = t
+                .links
+                .iter()
+                .filter(|link| picker::group(link) == name)
+                .count();
+            if name == "attached" && count == 0 {
+                continue;
+            }
+            let caption = if count == 0 {
+                title.into()
+            } else {
+                format!("{title} ({count})")
+            };
+            bar = bar.child(self.dropdown(name, caption, glyph, cx));
+        }
+        let (caption, glyph) = if t.mode == Mode::Agent {
+            let access = if t.full_access || self.preferences.agent_full_access {
+                "Full access"
+            } else {
+                "Ask first"
+            };
+            (format!("Agent · {access}"), "shield")
+        } else {
+            (format!("{:?}", t.mode), "")
+        };
+        bar.child(self.dropdown("chat-mode", caption, glyph, cx))
     }
     fn composer(&self, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
@@ -1415,44 +1532,17 @@ impl Board {
         let title = self.model_label(provider, model);
         let mut controls = row().flex_1().min_w_0().flex_wrap().gap(px(2.));
         if !t.busy {
-            let menu = matches!(t.menu, "add" | "chat-pr" | "chat-issue" | "attached");
-            let add = ghost()
-                .size(px(28.))
-                .px_0()
-                .id("add-files")
-                .when(menu, |el| el.bg(rgb(ACTIVE)))
-                .child(icon("plus", MUTED))
-                .side_tip("add-files", self, cx, || {
-                    tooltip_label("Attach files, PRs, issues or context", FG)
-                })
-                .on_click(cx.listener(|b, _, _, cx| {
-                    if !b.just_closed("add") {
-                        b.chat_mut().menu = "add";
-                        cx.notify()
-                    }
-                }));
-            controls = controls
-                .child(col().relative().flex_none().child(add).when(menu, |el| {
-                    el.child(self.chat_popup(t.menu, BUTTON_HEIGHT, cx))
-                }))
-                .child(self.dropdown(
-                    "chat-mode",
-                    format!("{:?}", t.mode),
-                    if t.full_access || self.preferences.agent_full_access {
-                        "shield"
-                    } else {
-                        ""
-                    },
-                    cx,
-                ));
-            if t.tree.is_none() {
-                let repo = t
-                    .project
-                    .as_ref()
-                    .map(|p| p.name.rsplit('/').next().unwrap_or(&p.name))
-                    .unwrap_or("Repo");
-                controls = controls.child(self.dropdown("project", repo.into(), "repo", cx));
-            }
+            controls = controls.child(
+                ghost()
+                    .size(px(28.))
+                    .px_0()
+                    .id("add-files")
+                    .child(icon("plus", MUTED))
+                    .side_tip("add-files", self, cx, || {
+                        tooltip_label("Attach files or images", FG)
+                    })
+                    .on_click(cx.listener(|b, _, _, cx| b.choose_source(cx))),
+            );
         } else if t.cancel.is_none() {
             controls = controls.child(motion::activity("Running Git…"))
         }
@@ -1548,10 +1638,7 @@ impl Board {
                     .when(!t.prompt.is_empty(), |el| el.pb(px(8.)))
                     .id("chat-input")
                     .capture_action(cx.listener(Self::paste_files))
-                    .child(self.input(Field::Prompt))
-                    .when(t.menu == "context" && !t.busy, |el| {
-                        el.child(self.chat_popup("context", PROMPT_HEIGHT, cx))
-                    }),
+                    .child(self.input(Field::Prompt)),
             );
         let mut footer = row().gap(px(5.)).child(controls);
         if !t.busy || t.followups.is_some() {
@@ -1598,7 +1685,12 @@ impl Board {
         area = area
             .children(self.smart_context(t, cx))
             .children(self.selection_prompt(t, cx))
-            .child(compose);
+            .child(
+                col()
+                    .gap(px(3.))
+                    .when(!t.busy, |el| el.child(self.context_bar(t, cx)))
+                    .child(compose),
+            );
         col().child(
             div()
                 .id("composer-height")
@@ -2218,4 +2310,101 @@ fn markdown_table_keeps_headers_empty_cells_and_escaped_pipes() {
         table.push(event);
     }
     assert_eq!(table.rows, [["A", "B"], ["a|b", ""], ["`x`", "2"]]);
+}
+
+struct EffortDrag;
+impl gpui::Render for EffortDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+fn effort_stop(x: f32, width: f32, count: usize) -> usize {
+    ((x / width.max(1.) * count as f32) as usize).min(count - 1)
+}
+
+#[test]
+fn effort_slider_snaps_and_clamps() {
+    for count in [2, 5, 8] {
+        assert_eq!(effort_stop(-20., 320., count), 0);
+        for i in 0..count {
+            assert_eq!(
+                effort_stop((i as f32 + 0.5) * 320. / count as f32, 320., count),
+                i
+            );
+        }
+        assert_eq!(effort_stop(340., 320., count), count - 1);
+    }
+}
+
+#[derive(IntoElement)]
+struct EffortTrack {
+    count: usize,
+    selected: usize,
+    accent: settings::Accent,
+}
+impl RenderOnce for EffortTrack {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use std::{cell::Cell, time::Instant};
+        let target = self.selected as f32 / (self.count - 1).max(1) as f32;
+        let now = Instant::now();
+        let state = window.use_state(cx, |_, _| Cell::new((target, target, now)));
+        let state = state.read(cx);
+        let (from, to, start) = state.get();
+        let t = (now.duration_since(start).as_secs_f32() / 0.15).min(1.);
+        let progress = if cx.reduce_motion() {
+            target
+        } else {
+            to + (from - to) * (1. - t).powi(3)
+        };
+        if to != target {
+            state.set((progress, target, now));
+        }
+        if progress != target {
+            window.request_animation_frame();
+        }
+        let color = motion::blend(MUTED, self.accent.light, progress);
+        let inset = gpui::relative(0.5 / self.count as f32);
+        let radius = 6. + 2. * progress;
+        let mut track = div()
+            .absolute()
+            .left(inset)
+            .right(inset)
+            .top(px(13.))
+            .h(px(4.))
+            .rounded_full()
+            .bg(rgb(CONTROL_LINE))
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui::relative(progress))
+                    .rounded_full()
+                    .bg(color),
+            );
+        for i in 0..self.count {
+            let pos = i as f32 / (self.count - 1).max(1) as f32;
+            track = track.child(
+                div()
+                    .absolute()
+                    .left(gpui::relative(pos))
+                    .ml(px(-4.))
+                    .top(px(-2.))
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(if pos <= progress { color } else { rgb(DIM) }),
+            );
+        }
+        track.child(
+            div()
+                .absolute()
+                .left(gpui::relative(progress))
+                .ml(px(-radius))
+                .top(px(2. - radius))
+                .size(px(2. * radius))
+                .rounded_full()
+                .border_2()
+                .border_color(rgb(FG))
+                .bg(color),
+        )
+    }
 }

@@ -17,9 +17,9 @@ The download page reads the latest public GitHub release. When a matching asset 
 - `Diffy-macOS-ARM64.pkg`
 - `Diffy-Windows-X64-Setup.exe`
 
-Without a public release, the home page offers previews and the download page links to successful **Desktop** runs on `main`. Its instructions name the `Installer-macOS` and `Installer-Windows` artifacts, so update `main.js` if the workflow renames them. The buttons switch to downloads once a release contains the matching installer.
+Until GitHub returns a stable release, the download page checks the pinned `preview-0.1.0` prerelease and labels its installers with a signing warning. The desktop updater only checks stable releases.
 
-The GitHub repository still uses the original slug. If it moves, update the links in both HTML files, `main.js`, the desktop updater and the project README together.
+The home page buttons say “Get … preview” until a stable release contains the matching installer.
 
 ## Interactive examples
 

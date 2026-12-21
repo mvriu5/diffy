@@ -32,8 +32,7 @@ import { mountAppearance } from "./appearance"
 import { mountMotion, mountStory, mountFinale } from "./motion"
 import "./motion.css"
 
-const repo = "https://github.com/mvriu5/gitboard"
-const builds = repo + "/actions/workflows/desktop.yml?query=branch%3Amain+is%3Asuccess"
+const repo = "https://github.com/mvriu5/diffy"
 const guide = repo + "/blob/HEAD/docs/guide.md"
 const mac =
     '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 1c.2 1.3-.5 2.8-1.3 3.8-.9 1-2.2 1.8-3.6 1.7-.2-1.3.5-2.8 1.4-3.8C14.3 1.8 15.9 1 17 1Zm4.4 16.3c-.5 1.4-1.1 2.5-2 3.7-1 1.4-2 2.3-3.5 2-1.2-.3-1.9-.9-3.6-.9-1.6 0-2.8 1-4 1C6 23.1 3 18.5 2.5 14.3 2 10.1 4.4 7 7.8 6.8c1.7-.1 3.1 1.1 4.4 1.1 1.2 0 3-1.3 4.9-1.2 1.7.1 3.2.7 4.2 2.2-3.8 2.3-3.2 6.9.1 8.4Z"/></svg>'
@@ -53,7 +52,7 @@ const systems = [
 const brand = `<a class="brand" href="/"><img src="/pip.png" alt="">Diffy</a>`
 const header = `<header>${brand}<nav id="nav"><a href="/#features">Features</a><a href="/#workflow">Workflow</a><a href="/#agents">Agents</a><a href="/#faq">FAQ</a><a href="${repo}">GitHub ${icon(ArrowUpRight)}</a></nav><a class="get" href="/download/">Download ${icon(ArrowDownToLine)}</a><button class="menu" aria-label="Toggle navigation" aria-expanded="false" aria-controls="nav">${icon(Menu)}</button></header>`
 const buttons = `<div class="buttons">${systems.map(([id, name, logo, , file]) => `<a class="btn ${id}" href="/download/?os=${id}" data-cta="${file}">${logo} <span data-name="${name}">Get ${name} preview</span></a>`).join("")}</div>
-    <p class="release-note">Diffy is in preview. The first public release is still to come.</p>`
+    <p class="release-note">Diffy is in preview. The first stable release is still to come.</p>`
 const features = [
     [CircleDot, "Issues & projects", "Create issues in batches, update sprints and blockers, and see linked pull requests under each issue.", "todos"],
     [GitPullRequest, "Code review", "Jump to your next review, comment on individual lines and track which files changed since you last looked.", "review"],
@@ -149,14 +148,7 @@ function downloads() {
     return `<section class="hero"><h1>Download Diffy<span>.</span></h1><p role="status">Checking GitHub Releases…</p></section>
     <section class="systems">${systems
         .map(
-            ([
-                id,
-                name,
-                logo,
-                arch,
-                file,
-                help,
-            ]) => `<article data-os="${id}" class="${selected === id ? "selected" : ""}"><div class="platform-art">${logo}</div>
+            ([id, name, logo, arch, file, help]) => `<article class="${selected === id ? "selected" : ""}"><div class="platform-art">${logo}</div>
             <h3>${name}</h3><small>${arch} <span>.${file.split(".").pop()}</span></small><p>${help}</p>
     <a class="btn" data-file="${file}" href="${repo}/releases">View releases ${icon(ArrowUpRight)}</a></article>`
         )
@@ -164,52 +156,47 @@ function downloads() {
     <div class="install">After installation, open Diffy and sign in with GitHub.<br><a href="${guide}#build-from-source">Build from source ${icon(ArrowUpRight)}</a></div>`
 }
 
-// Resolves to null while the repository has no public release.
-async function latestRelease() {
-    const response = await fetch("https://api.github.com/repos/mvriu5/gitboard/releases/latest", { signal: AbortSignal.timeout(6000) })
-    if (response.status === 404) return null
-    if (!response.ok) throw Error()
-    const { assets, tag_name } = await response.json()
-    return { tag: tag_name, files: assets.filter((a) => a.state === "uploaded").map((a) => a.name) }
-}
+const releases = "https://api.github.com/repos/mvriu5/diffy/releases"
+// The page offers previews until a stable release contains the installer.
 async function labelButtons() {
-    const release = await latestRelease().catch(() => null)
-    if (!release) return
+    const response = await fetch(releases + "/latest", { signal: AbortSignal.timeout(6000) }).catch(() => null)
+    if (!response?.ok) return
+    const { assets } = await response.json()
     let found = 0
     for (const button of document.querySelectorAll("[data-cta]")) {
-        if (!release.files.includes(button.dataset.cta)) continue
+        if (!assets.some((a) => a.name === button.dataset.cta && a.state === "uploaded")) continue
         const label = button.querySelector("span")
         label.textContent = "Download for " + label.dataset.name
         found++
     }
     if (found) document.querySelectorAll(".release-note").forEach((note) => note.remove())
 }
-function offerPreviews(status) {
-    status.textContent = "There’s no public release yet. You can try the latest preview build."
-    for (const button of document.querySelectorAll("[data-file]")) {
-        const card = button.closest("article")
-        const artifact = "Installer-" + (card.dataset.os === "mac" ? "macOS" : "Windows")
-        button.href = builds
-        button.innerHTML = "Get preview build " + icon(ArrowUpRight)
-        card.querySelector("p").insertAdjacentHTML(
-            "afterend",
-            `<p class="preview-steps">Sign in to GitHub, open the latest run and download <code>${artifact}</code> under Artifacts. Previews use a temporary signature, so your system may show a warning.</p>`
-        )
-    }
-}
 async function checkRelease() {
     const status = document.querySelector("[role=status]")
     try {
-        const release = await latestRelease()
-        if (!release) return offerPreviews(status)
+        const signal = AbortSignal.timeout(6000)
+        let response = await fetch(releases + "/latest", { signal })
+        const preview = response.status === 404
+        if (preview) response = await fetch(releases + "/tags/preview-0.1.0", { signal })
+        if (response.status === 404) {
+            status.textContent = "No public release available yet."
+            return
+        }
+        if (!response.ok) throw Error()
+        const { assets, tag_name } = await response.json()
         let found = 0
         for (const button of document.querySelectorAll("[data-file]")) {
-            if (!release.files.includes(button.dataset.file)) continue
-            button.href = repo + "/releases/download/" + encodeURIComponent(release.tag) + "/" + button.dataset.file
-            button.innerHTML = icon(ArrowDownToLine) + " Download for " + button.closest("article").querySelector("h3").textContent
+            if (!assets.some((a) => a.name === button.dataset.file && a.state === "uploaded")) continue
+            button.href = repo + "/releases/download/" + encodeURIComponent(tag_name) + "/" + button.dataset.file
+            button.innerHTML =
+                icon(ArrowDownToLine) + (preview ? " Download preview for " : " Download for ") + button.closest("article").querySelector("h3").textContent
             found++
         }
-        status.textContent = found === 2 ? "Latest release · " + release.tag : "Some installers are not yet available. Check GitHub Releases for builds."
+        if (preview && found) {
+            status.textContent = "Preview 0.1.0 · These builds lack trusted publisher signatures. Windows or macOS may block installation."
+        } else {
+            status.textContent = found === 2 ? "Latest release · " + tag_name : "Some installers are not yet available. Check GitHub Releases for builds."
+        }
     } catch {
         status.textContent = "Couldn’t check the latest build. Visit GitHub Releases to check availability."
     }

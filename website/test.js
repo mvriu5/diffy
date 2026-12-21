@@ -284,10 +284,19 @@ try {
     await page.waitForSelector("#download .selected")
     await page.waitForTimeout(500)
     await page.route(api, (route) => route.fulfill({ status: 404 }))
+    const previewApi = "https://api.github.com/repos/mvriu5/diffy/releases/tags/preview-0.1.0"
+    await page.route(previewApi, (route) => route.fulfill({ json: { tag_name: "preview-0.1.0", assets: files.map((name) => ({ name, state: "uploaded" })) } }))
     await page.reload()
-    await page.waitForSelector("text=There’s no public release yet.")
-    assert.equal(await page.locator('article a[href*="/actions/workflows/desktop.yml"]').count(), 2)
-    assert.match(await page.locator('[data-os="mac"]').innerText(), /Installer-macOS/)
+    await page.waitForSelector("text=These builds lack trusted publisher signatures")
+    for (const file of files) {
+        const button = page.locator('[data-file="' + file + '"]')
+        assert.equal(await button.getAttribute("href"), "https://github.com/mvriu5/diffy/releases/download/preview-0.1.0/" + file)
+        assert.match(await button.innerText(), /preview/i)
+    }
+    await page.unroute(previewApi)
+    await page.reload()
+    await page.waitForSelector("text=No public release available yet.")
+    assert.equal(await page.locator('article a[href$="/releases"]').count(), 2)
     await page.goto(base)
     assert.equal(await page.locator('.btn:has-text("preview")').count(), 4)
     assert.equal(await page.locator(".release-note").count(), 2)

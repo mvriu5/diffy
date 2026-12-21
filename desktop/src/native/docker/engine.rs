@@ -40,6 +40,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn check_inventory(engine: Engine) {
         for tab in [Tab::Containers, Tab::Images, Tab::Volumes] {
             let data = engine.snapshot(tab, None).unwrap();

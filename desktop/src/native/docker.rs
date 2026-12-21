@@ -62,10 +62,10 @@ impl Action {
     fn warning(&self) -> &'static str {
         match self {
             Self::RemoveVolume(_) => {
-                "All data in this volume will be permanently deleted. Docker will refuse if it is in use."
+                "All data in this volume will be permanently deleted. Hatch will refuse if it is in use."
             }
             Self::RemoveImage(_) => {
-                "Remove this image reference locally. Docker will keep images that are still required."
+                "Remove this image reference locally. Hatch will keep images that are still required."
             }
             Self::Containers("rm", _) => {
                 "The container and its writable layer will be deleted. Volumes are kept."
@@ -74,10 +74,10 @@ impl Action {
                 "This affects the selected existing containers. No services will be recreated."
             }
             Self::Browse(_) => {
-                "List the first 300 entries in the volume root. Docker will pull busybox:1.37 if missing and run a temporary container without network access. The volume is mounted read-only."
+                "List the first 300 entries in the volume root. Hatch will pull busybox:1.37 if missing and run a temporary container without network access. The volume is mounted read-only."
             }
             Self::Build(_, _) => {
-                "Docker will send this folder as build context to the selected engine and execute its Dockerfile. Only build trusted projects."
+                "Hatch will send this folder as build context to the selected engine and execute its Dockerfile. Only build trusted projects."
             }
             Self::Inspect(..) => "Show local metadata.",
             Self::Pull(_) => "Download this image and update its local tag.",
@@ -134,6 +134,7 @@ struct Cache {
 pub(super) struct State {
     tab: Tab,
     engine: Engine,
+    hatch_present: bool,
     cache: [Cache; 3],
     history: charts::History,
     sample: usize,
@@ -225,12 +226,7 @@ impl Board {
     }
 
     pub(super) fn watch_docker(&mut self, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        if crate::config_root().is_some_and(|dir| dir.join("docker-ubuntu").is_file()) {
-            self.docker.engine = Engine::Ubuntu;
-            cx.background_spawn(async { Engine::Ubuntu.keep_ubuntu_running() })
-                .detach();
-        }
+        // Start Hatch lazily when the container page opens.
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             loop {
@@ -262,18 +258,9 @@ impl Board {
         .detach();
     }
 
-    fn change_docker(&mut self, tab: Tab, engine: Engine, cx: &mut Context<Self>) {
+    fn change_docker(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.docker.busy.is_some() {
             return;
-        }
-        if self.docker.engine != engine {
-            #[cfg(windows)]
-            engine.keep_ubuntu_running();
-            self.docker = State {
-                engine,
-                generation: self.docker.generation + 1,
-                ..Default::default()
-            };
         }
         self.docker.switch(tab);
         self.scroll[PAGE].set_offset(Default::default());
@@ -290,6 +277,33 @@ impl Board {
     }
 
     pub(super) fn refresh_docker(&mut self, cx: &mut Context<Self>) {
+        let Some(worker) = engine::binary() else {
+            if self.docker.hatch_present {
+                self.docker = State {
+                    generation: self.docker.generation + 1,
+                    ..Default::default()
+                };
+            }
+            cx.notify();
+            return;
+        };
+        if !self.docker.hatch_present {
+            self.docker.hatch_present = true;
+            #[cfg(windows)]
+            cx.background_spawn(async move {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new(worker)
+                    .arg("daemon")
+                    .creation_flags(0x08000000)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            })
+            .detach();
+            #[cfg(not(windows))]
+            let _ = worker;
+        }
         self.load_docker(self.docker.tab, cx);
         self.warm_docker(cx);
     }
@@ -376,6 +390,9 @@ impl Board {
     }
 
     fn refresh_logs(&mut self, cx: &mut Context<Self>) {
+        if !self.docker.hatch_present {
+            return;
+        }
         let d = &mut self.docker;
         let Some(snapshot) = &d.current().snapshot else {
             return;
@@ -448,7 +465,7 @@ impl Board {
                 .is_some_and(|s| s.engine == engine)
         {
             d.notice = Some(Err(
-                "Docker context changed. Select the resource again.".into()
+                "Hatch is unavailable. Select the resource again.".into()
             ));
             cx.notify();
             return;

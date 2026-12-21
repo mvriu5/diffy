@@ -27,17 +27,16 @@ repository and runs `git merge-tree`. Git may fetch additional file contents
 as needed. No working tree is checked out. The temporary repository is
 removed after the check. Results are cached in memory for one minute.
 
-### Docker
+### Hatch
 
-Open Docker from the sidebar or the command palette. Diffy uses the active
-Docker CLI context by default. On Windows, **Use Ubuntu (WSL)** selects the
-Docker CLI and Unix socket inside Ubuntu, independently of Docker Desktop.
-Create the empty file `%APPDATA%\Diffy\docker-ubuntu` to default to Ubuntu.
-Ubuntu needs a working Docker Engine with automatic startup. When selected,
-Diffy opens a background WSL session to keep running containers available
-after Diffy closes. It exits when the minute check finds no running containers.
-Switching does not install Docker, copy
-volumes, change the global context or migrate existing containers.
+Open **Hatch** from the sidebar or command palette. If Hatch is missing, the
+page shows a single [Get Hatch on GitHub](https://github.com/mvriu5/hatch)
+link. Diffy does not install software or change your Docker context.
+
+On Windows, follow the Hatch setup instructions for Ubuntu on WSL 2. Put
+`hatch.exe` next to Diffy or in `%LOCALAPPDATA%\Hatch`. The page uses the
+native Hatch namespace exclusively. Docker Desktop and Ubuntu Docker
+containers remain separate. Existing Docker selection files are ignored.
 
 Diffy loads all three tabs together and keeps their data when switching tabs.
 
@@ -46,11 +45,11 @@ Diffy loads all three tabs together and keeps their data when switching tabs.
   row to restart, remove a stopped container or view recent logs. Terminal uses
   Windows Terminal or a Linux terminal emulator and requires /bin/sh in the container.
 - **Images** supports pulling by name, building from a selected folder and
-  inspecting metadata and removing references. Builds send the folder to the selected engine.
+  inspecting metadata and removing references. Start the Hatch builder before building an image.
 - **Volumes** shows disk usage, metadata and attached containers. Unused
   volumes can be deleted after confirmation. After confirmation,
   View files lists up to 300 root entries using a temporary, network-isolated
-  BusyBox container with the volume mounted read-only. Docker pulls the image
+  BusyBox container with the volume mounted read-only. Hatch pulls the image
   if needed.
 
 ### Search and commands

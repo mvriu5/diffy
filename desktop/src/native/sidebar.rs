@@ -151,7 +151,7 @@ impl Board {
             (4, "chat", "Chat"),
             (5, "notes", "Notes"),
             (2, "actions", "Actions"),
-            (docker::PAGE, "docker", "Docker"),
+            (docker::PAGE, "docker", "Hatch"),
             (3, "notifications", "Notifications"),
             (7, "settings", "Settings"),
             (profile::PAGE, "profile", "Profile"),

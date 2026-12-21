@@ -33,4 +33,4 @@ Press **Ctrl+K** on Windows or **⌘K** on macOS and choose **Review next PR**. 
 
 With a [coding agent](docs/guide.md#chat-and-local-agents) configured, choose **Build** on an open issue without a linked PR. The agent works in a separate Git worktree. Review the diff before you **Commit and Push**, then open a draft or ready-to-review PR.
 
-[Notes](docs/guide.md#notes) · [Docker](docs/guide.md#docker) · [GitHub Actions](docs/guide.md#actions) · [Notifications](docs/guide.md#dashboard-and-notification-preferences) · [AI and data sharing](docs/guide.md#optional-ai-features)
+[Notes](docs/guide.md#notes) · [Hatch](docs/guide.md#hatch) · [GitHub Actions](docs/guide.md#actions) · [Notifications](docs/guide.md#dashboard-and-notification-preferences) · [AI and data sharing](docs/guide.md#optional-ai-features)

@@ -668,12 +668,27 @@ impl Board {
 
     pub(crate) fn docker_page(&self, cx: &mut Context<Self>) -> Div {
         let d = &self.docker;
+        if !d.hatch_present || engine::binary().is_none() {
+            return div()
+                .w_full()
+                .min_h(px(240.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    submit("Get Hatch on GitHub ↗", self.accent, false)
+                        .id("get-hatch")
+                        .h(px(38.))
+                        .px(px(20.))
+                        .on_click(|_, _, cx| cx.open_url("https://github.com/mvriu5/hatch")),
+                );
+        }
         let mut page = col().gap(px(16.));
         let loading = d.current().loading && d.current().snapshot.is_none();
         let header = row()
             .flex_wrap()
             .gap(px(10.))
-            .child(heading("Docker"))
+            .child(heading("Hatch"))
             .child(div().flex_1())
             .child(
                 ghost()
@@ -697,7 +712,7 @@ impl Board {
                     .id(name)
                     .on_click(cx.listener(move |b, _, _, cx| {
                         if b.docker.tab != tab {
-                            b.change_docker(tab, b.docker.engine.clone(), cx);
+                            b.change_docker(tab, cx);
                         }
                     })),
             );
@@ -717,7 +732,7 @@ impl Board {
                         row()
                             .gap(px(10.))
                             .child(sidebar_icon("docker", MUTED))
-                            .child(heading("Docker unavailable"))
+                            .child(heading("Hatch unavailable"))
                             .child(div().flex_1())
                             .child(retry),
                     )
@@ -725,7 +740,7 @@ impl Board {
                     .child(
                         label(
                             format!(
-                                "Check that the Docker engine is running and reachable via {}.",
+                                "Check your Hatch installation and restart {}.",
                                 d.engine.name()
                             ),
                             MUTED,
@@ -926,7 +941,11 @@ fn docker_skeleton(tab: Tab) -> Div {
 impl Board {
     pub(crate) fn docker_inspector(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
         let d = &self.docker;
-        if d.tab != Tab::Containers || d.expanded.is_empty() {
+        if !d.hatch_present
+            || engine::binary().is_none()
+            || d.tab != Tab::Containers
+            || d.expanded.is_empty()
+        {
             return None;
         }
         let id = &d.expanded;
@@ -1082,7 +1101,7 @@ impl Board {
                             |el, logs| {
                                 el.on_drag(
                                     chat::flow::Source::Logs(
-                                        "Docker logs".into(),
+                                        "Hatch logs".into(),
                                         Arc::new(logs.to_string()),
                                     ),
                                     chat::flow::drag,

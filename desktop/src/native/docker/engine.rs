@@ -10,16 +10,34 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires a running Docker engine"]
-    fn local_inventory() {
-        check_inventory(Engine::Current);
+    fn only_installed_hatch_is_eligible() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("hatch.exe");
+        assert_eq!(select_binary([path.clone()]), None);
+        std::fs::write(root.path().join("docker.exe"), b"").unwrap();
+        assert_eq!(select_binary([path.clone()]), None);
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(select_binary([path.clone()]), Some(path));
     }
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires Docker Engine in Ubuntu on WSL"]
-    fn ubuntu_inventory() {
-        check_inventory(Engine::Ubuntu);
+    #[ignore = "requires Hatch in Ubuntu"]
+    fn hatch_inventory() {
+        check_inventory(Engine::Hatch);
+        let direct = daemon_inventory().expect("Hatch not running");
+        let cli = Engine::Hatch
+            .run(&["ps", "-a", "--no-trunc", "--format", "{{json .}}"], 15)
+            .unwrap();
+        let expected = rows(&cli).unwrap();
+        assert_eq!(direct.len(), expected.len());
+        for row in direct {
+            assert!(
+                expected
+                    .iter()
+                    .any(|v| v["ID"] == row["ID"] && v["Names"] == row["Names"])
+            );
+        }
     }
 
     fn check_inventory(engine: Engine) {
@@ -77,14 +95,14 @@ mod tests {
 
     #[test]
     fn commands_target_exact_resources_without_executing_them() {
-        let engine = Engine::Current;
+        let engine = Engine::Hatch;
         let mut commands = Vec::new();
         for action in [
             Action::Containers("start", vec!["0123456789ab".into(), "123456789abc".into()]),
             Action::Containers("stop", vec!["123456789abc".into()]),
             Action::Containers("restart", vec!["0123456789ab".into()]),
             Action::Containers("rm", vec!["0123456789ab".into()]),
-            Action::Build("demo:v1".into(), "folder with spaces".into()),
+            Action::Build("demo:v1".into(), "C:/folder with spaces".into()),
             Action::Pull("demo:v2".into()),
             Action::RemoveImage("demo:v1".into()),
             Action::RemoveVolume("db".into()),
@@ -106,7 +124,17 @@ mod tests {
         assert_eq!(commands[3], ["container", "rm", "0123456789ab"]);
         assert_eq!(
             commands[4],
-            ["build", "--tag", "demo:v1", "--", "folder with spaces"]
+            [
+                "build",
+                "--tag",
+                "demo:v1",
+                "--",
+                if cfg!(windows) {
+                    "/mnt/c/folder with spaces"
+                } else {
+                    "C:/folder with spaces"
+                }
+            ]
         );
         assert_eq!(commands[5], ["pull", "--", "demo:v2"]);
         assert_eq!(commands[6], ["image", "rm", "--", "demo:v1"]);
@@ -140,66 +168,49 @@ mod tests {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum Engine {
     #[default]
-    Current,
-    Context(String),
+    Hatch,
+}
+
+fn select_binary(
+    candidates: impl IntoIterator<Item = std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    candidates
+        .into_iter()
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+pub(super) fn binary() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
-    Ubuntu,
+    {
+        let adjacent = std::env::current_exe()
+            .ok()
+            .map(|p| p.with_file_name("hatch.exe"));
+        let installed = dirs::data_local_dir().map(|p| p.join("Hatch").join("hatch.exe"));
+        select_binary([adjacent, installed].into_iter().flatten())
+    }
+    #[cfg(not(windows))]
+    select_binary([std::path::PathBuf::from("/opt/hatch/hatch-linux")])
 }
 
 impl Engine {
-    // WSL can suspend a distribution even with systemd-managed containers running.
-    // One session per Linux user survives closing Diffy while services are in use.
-    #[cfg(windows)]
-    pub(super) fn keep_ubuntu_running(&self) {
-        use std::os::windows::process::CommandExt;
-        if *self != Self::Ubuntu {
-            return;
-        }
-        let _ = Command::new("wsl.exe")
-            .args([
-                "--distribution", "Ubuntu", "--cd", "~", "--exec",
-                "/usr/bin/flock", "-n", ".diffy-docker.lock", "/bin/sh", "-c",
-                r#"while :; do sleep 60; [ -n "$(/usr/bin/docker -H unix:///var/run/docker.sock ps -q)" ] || exit 0; done"#,
-            ])
-            .creation_flags(0x08000000)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
-
     pub fn name(&self) -> &str {
-        match self {
-            Self::Current => "Docker CLI",
-            Self::Context(s) => s,
-            #[cfg(windows)]
-            Self::Ubuntu => "Ubuntu · WSL 2",
-        }
+        "Hatch · containerd"
     }
 
-    fn command(&self) -> Command {
+    fn command(&self) -> Output<Command> {
+        let path = binary().ok_or_else(|| "Hatch is not installed.".to_owned())?;
         #[cfg(windows)]
-        if matches!(self, Self::Ubuntu) {
-            let mut cmd = Command::new("wsl.exe");
-            cmd.args([
-                "--distribution",
-                "Ubuntu",
-                "--exec",
-                "/usr/bin/docker",
-                "--host",
-                "unix:///var/run/docker.sock",
-            ]);
-            return cmd;
+        {
+            let mut cmd = Command::new(path);
+            cmd.arg("native");
+            Ok(cmd)
         }
-        let mut cmd = Command::new("docker");
-        if let Self::Context(name) = self {
-            cmd.args(["--context", name]);
-        }
-        cmd
+        #[cfg(not(windows))]
+        Ok(Command::new(path))
     }
 
     fn run(&self, args: &[&str], timeout: u64) -> Output<String> {
-        let mut cmd = self.command();
+        let mut cmd = self.command()?;
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -211,7 +222,7 @@ impl Engine {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Cannot start Docker CLI. {e}"))?;
+            .map_err(|e| format!("Cannot start Hatch. {e}"))?;
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let out = std::thread::spawn(move || read_pipe(stdout));
@@ -226,12 +237,12 @@ impl Engine {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("Docker timed out. Check the engine and refresh.".into());
+                    return Err("Hatch timed out. Check the engine and refresh.".into());
                 }
             }
         };
-        let stdout = out.join().map_err(|_| "Cannot read Docker output.")??;
-        let stderr = err.join().map_err(|_| "Cannot read Docker errors.")??;
+        let stdout = out.join().map_err(|_| "Cannot read Hatch output.")??;
+        let stderr = err.join().map_err(|_| "Cannot read Hatch errors.")??;
         if !status.success() {
             let reason = if stderr.trim().is_empty() {
                 &stdout
@@ -239,7 +250,7 @@ impl Engine {
                 &stderr
             };
             return Err(format!(
-                "Docker failed. {}",
+                "Hatch failed. {}",
                 reason.trim().chars().take(550).collect::<String>()
             ));
         }
@@ -251,23 +262,14 @@ impl Engine {
         Ok(stdout)
     }
 
-    pub fn resolve(&self) -> Output<Self> {
-        if *self == Self::Current {
-            let context = self.run(&["context", "show"], 10)?;
-            if context.trim().is_empty() {
-                return Err("No active Docker context.".into());
-            }
-            // Docker's default context can also point to a DOCKER_HOST override.
-            if context.trim() == "default" && std::env::var_os("DOCKER_HOST").is_some() {
-                return Ok(Self::Current);
-            }
-            return Ok(Self::Context(context.trim().to_owned()));
-        }
-        Ok(self.clone())
+    fn resolve(&self) -> Output<Self> {
+        binary()
+            .map(|_| Self::Hatch)
+            .ok_or_else(|| "Hatch is not installed.".to_string())
     }
 
     fn capacity(&self) -> Capacity {
-        // Query the actual Docker daemon (including WSL and remote contexts).
+        // Read capacity from Hatch.
         // Cache failed lookups too so a missing field never stalls every poll.
         let info = self
             .run(&["info", "--format", "{{.NCPU}} {{.MemTotal}}"], 3)
@@ -297,8 +299,18 @@ impl Engine {
         match tab {
             Tab::Containers => {
                 let format = r#"{{json .}}	{{json (.Label "com.docker.compose.project")}}	{{json (.Label "com.docker.compose.project.working_dir")}}	{{json (.Label "com.docker.compose.service")}}"#;
-                let raw = engine.run(&["ps", "-a", "--no-trunc", "--format", format], 15)?;
-                data.items = containers(&raw)?;
+                #[cfg(windows)]
+                let direct = daemon_inventory();
+                #[cfg(not(windows))]
+                let direct: Option<Vec<V>> = None;
+                data.items = match direct {
+                    Some(items) => items,
+                    None => {
+                        let raw =
+                            engine.run(&["ps", "-a", "--no-trunc", "--format", format], 15)?;
+                        containers(&raw)?
+                    }
+                };
                 if data.items.iter().any(running) {
                     data.capacity = cached
                         .filter(|(source, c)| {
@@ -344,8 +356,8 @@ impl Engine {
             }
             Tab::Volumes => {
                 let raw = engine.run(&["system", "df", "-v", "--format", "{{json .}}"], 90)?;
-                let df: V = serde_json::from_str(&raw)
-                    .map_err(|_| "Invalid Docker disk usage response.")?;
+                let df: V =
+                    serde_json::from_str(&raw).map_err(|_| "Invalid Hatch disk usage response.")?;
                 data.items = nodes(&df["Volumes"]).to_vec();
                 let ids = engine.run(&["ps", "-aq", "--no-trunc"], 15)?;
                 for batch in ids
@@ -387,12 +399,7 @@ impl Engine {
     }
 
     pub fn execute(&self, action: &Action) -> Output<String> {
-        let result = self.execute_with(action, |args, timeout| self.run(args, timeout));
-        #[cfg(windows)]
-        if matches!(action, Action::Containers("start" | "restart", _)) {
-            self.keep_ubuntu_running();
-        }
-        result
+        self.execute_with(action, |args, timeout| self.run(args, timeout))
     }
 
     fn execute_with(
@@ -423,7 +430,7 @@ impl Engine {
                 run(&["build", "--tag", name, "--", &folder], 1800)?;
             }
             Action::Inspect(Tab::Images, id) => {
-                let info = run(
+                return run(
                     &[
                         "image",
                         "inspect",
@@ -431,46 +438,24 @@ impl Engine {
                         r#"Created: {{.Created}}
 Platform: {{.Os}}/{{.Architecture}}
 Tags: {{json .RepoTags}}
-Digests: {{json .RepoDigests}}
-Exposed ports: {{json .Config.ExposedPorts}}
-Working directory: {{.Config.WorkingDir}}
-Layers: {{len .RootFS.Layers}}"#,
+Size: {{.Size}}"#,
                         id,
                     ],
                     15,
-                )?;
-                let users = run(
-                    &[
-                        "ps",
-                        "-a",
-                        "--filter",
-                        &format!("ancestor={id}"),
-                        "--format",
-                        "{{.Names}}   {{.Status}}",
-                    ],
-                    15,
-                )?;
-                return Ok(format!(
-                    "{info}\nContainers using this image or its descendants\n{}",
-                    if users.trim().is_empty() {
-                        "None"
-                    } else {
-                        &users
-                    }
-                ));
+                );
             }
             Action::Inspect(Tab::Volumes, name) => {
+                if !valid_volume(name) {
+                    return Err("Invalid volume".into());
+                }
                 return run(
                     &[
                         "volume",
                         "inspect",
                         "--format",
                         r#"Name: {{.Name}}
-Created: {{.CreatedAt}}
-Driver: {{.Driver}}
-Scope: {{.Scope}}
-Mount point: {{.Mountpoint}}
-Project: {{with .Labels}}{{index . "com.docker.compose.project"}}{{end}}"#,
+Driver: local
+Mount point: {{.Mountpoint}}"#,
                         name,
                     ],
                     15,
@@ -513,15 +498,16 @@ Project: {{with .Labels}}{{index . "com.docker.compose.project"}}{{end}}"#,
 
     fn build_path(&self, path: &str) -> Output<String> {
         #[cfg(windows)]
-        if *self == Self::Ubuntu {
+        {
             let path = path.replace('\\', "/");
             if let Some((drive, tail)) = path.split_once(":/")
                 && drive.len() == 1
             {
                 return Ok(format!("/mnt/{}/{tail}", drive.to_ascii_lowercase()));
             }
-            return Err("Select a folder on a Windows drive.".into());
+            Err("Select a folder on a Windows drive.".into())
         }
+        #[cfg(not(windows))]
         Ok(path.to_owned())
     }
 
@@ -529,7 +515,7 @@ Project: {{with .Labels}}{{index . "com.docker.compose.project"}}{{end}}"#,
         if !valid_id(id) {
             return Err("Invalid container ID.".into());
         }
-        let docker = self.command();
+        let docker = self.command()?;
         #[cfg(windows)]
         let mut cmd = Command::new("wt.exe");
         #[cfg(target_os = "linux")]
@@ -550,7 +536,9 @@ Project: {{with .Labels}}{{index . "com.docker.compose.project"}}{{end}}"#,
         #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = docker;
-            Err(format!("Run docker exec -it {id} /bin/sh in Terminal."))
+            Err(format!(
+                "Run hatch native exec -it {id} /bin/sh in Terminal."
+            ))
         }
     }
 }
@@ -561,7 +549,7 @@ fn read_pipe(mut pipe: impl Read) -> Output<String> {
     loop {
         let n = pipe
             .read(&mut buffer)
-            .map_err(|_| "Docker output unavailable.")?;
+            .map_err(|_| "Hatch output unavailable.")?;
         if n == 0 {
             break;
         }
@@ -586,7 +574,7 @@ fn valid_volume(name: &str) -> bool {
 fn rows(raw: &str) -> Output<Vec<V>> {
     raw.lines()
         .filter(|s| !s.trim().is_empty())
-        .map(|s| serde_json::from_str(s).map_err(|_| "Invalid Docker response.".into()))
+        .map(|s| serde_json::from_str(s).map_err(|_| "Invalid Hatch response.".into()))
         .collect()
 }
 
@@ -596,11 +584,26 @@ fn containers(raw: &str) -> Output<Vec<V>> {
         .map(|s| {
             let mut parts = s.split('\t');
             let mut row: V = serde_json::from_str(parts.next().unwrap_or_default())
-                .map_err(|_| "Invalid Docker container response.")?;
+                .map_err(|_| "Invalid Hatch container response.")?;
             for key in ["Project", "Folder", "Service"] {
                 row[key] = V::String(
                     serde_json::from_str::<String>(parts.next().unwrap_or_default())
                         .unwrap_or_default(),
+                );
+            }
+            if row["State"].is_null() {
+                let status = text(&row, "Status");
+                row["State"] = V::String(
+                    if status.contains("Paused") {
+                        "paused"
+                    } else if status.starts_with("Up") {
+                        "running"
+                    } else if status.starts_with("Created") {
+                        "created"
+                    } else {
+                        "exited"
+                    }
+                    .into(),
                 );
             }
             row["Labels"] = V::Null;
@@ -632,4 +635,59 @@ fn collect_mounts(data: &mut Snapshot, raw: &str) {
                 ));
         }
     }
+}
+
+#[cfg(windows)]
+fn daemon_inventory() -> Option<Vec<V>> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    // Never block the refresh loop on an unresponsive local service.
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let (send, recv) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let result = (|| {
+            let mut pipe = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .security_qos_flags(0x0010_0000) // SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
+                .open(r"\\.\pipe\wsl-inventory-v1")
+                .ok()?;
+            pipe.write_all(b"native\n").ok()?;
+            let mut size = [0; 4];
+            pipe.read_exact(&mut size).ok()?;
+            let n = u32::from_le_bytes(size) as usize;
+            if !(1..=16 * 1024 * 1024).contains(&n) {
+                return None;
+            }
+            let mut bytes = vec![0; n];
+            pipe.read_exact(&mut bytes).ok()?;
+            let response: V = serde_json::from_slice(&bytes).ok()?;
+            if response["version"] != 1 || response["source"] != "Hatch" {
+                return None;
+            }
+            let items = response["items"].as_array()?;
+            if !items.iter().all(|v| {
+                valid_id(text(v, "ID"))
+                    && text(v, "ID").len() == 64
+                    && [
+                        "Names", "State", "Image", "Status", "Ports", "Project", "Folder",
+                        "Service",
+                    ]
+                    .iter()
+                    .all(|k| v[*k].is_string())
+            }) {
+                return None;
+            }
+            Some(items.clone())
+        })();
+        BUSY.store(false, Ordering::Release);
+        let _ = send.send(result);
+    });
+    recv.recv_timeout(Duration::from_millis(1200))
+        .ok()
+        .flatten()
 }

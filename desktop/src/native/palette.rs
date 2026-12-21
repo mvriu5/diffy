@@ -177,7 +177,7 @@ impl Board {
             ("Profile", Action::Section(profile::PAGE)),
             ("Actions", Action::Section(2)),
             ("Notes", Action::Section(5)),
-            ("Docker", Action::Section(docker::PAGE)),
+            ("Hatch", Action::Section(docker::PAGE)),
         ] {
             if matches!(action, Action::Review) && self.data.reviews.is_empty() {
                 continue;

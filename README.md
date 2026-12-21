@@ -1,4 +1,4 @@
-![Diffy — A native GitHub dashboard for Windows and macOS](docs/images/diffy.svg)
+![Diffy — A native GitHub dashboard for Windows and macOS](docs/images/banner.png)
 
 # Diffy
 
@@ -6,7 +6,7 @@ A native GitHub dashboard for **Windows and macOS**. See which pull requests nee
 
 [Releases](https://github.com/mvriu5/diffy/releases) · [Development builds](https://github.com/mvriu5/diffy/actions/workflows/desktop.yml) · [Build from source](docs/guide.md#build-from-source) · [User guide](docs/guide.md)
 
-![Diffy dashboard with two review requests, PR #248 nested under issue #241, and a failed check on PR #187](docs/images/dashboard.jpg)
+![Diffy dashboard with two review requests, PR #252 nested under issue #241, and a failed check on PR #187](docs/images/dashboard.png)
 
 ## Get started
 
@@ -23,13 +23,13 @@ Diffy uses your active GitHub CLI account. If prompted, sign in with the code sh
 
 Press **Ctrl+K** on Windows or **⌘K** on macOS and choose **Review next PR**. You can also search by issue number or repository. Open a pull request to inspect the diff, read CI logs, and leave feedback.
 
-<img src="docs/images/commands.jpg" width="680" alt="Diffy command palette with Review next PR, Switch repository, New note and other actions">
+![Review of PR #248 in Diffy with the changed file, its diff and a form to comment, approve or request changes](docs/images/review.png)
 
-*Both screenshots show the Windows app with sample data.*
+*The screenshots come from the interactive preview on the Diffy website and show sample data.*
 
 ## From issue to pull request
 
-![Pick a GitHub issue, build in a separate Git worktree, review the changed files, then open a linked pull request](docs/images/workflow.svg)
+![Diffy chat where three agents build issue #241 in separate Git worktrees](docs/images/agents.png)
 
 With a [coding agent](docs/guide.md#chat-and-local-agents) configured, choose **Build** on an open issue without a linked PR. The agent works in a separate Git worktree. Review the diff before you **Commit and Push**, then open a draft or ready-to-review PR.
 

@@ -314,3 +314,20 @@ impl Board {
         .detach();
     }
 }
+
+impl Detail {
+    pub(crate) fn extra(&self) -> &V {
+        self.extra.as_ref().unwrap_or(&V::Null)
+    }
+    pub(crate) fn set_message(&mut self, message: Option<&'static str>) {
+        self.message = message
+    }
+    pub(crate) fn loaded(&self) -> bool {
+        self.extra.is_some()
+    }
+    pub(crate) fn set_auto_merge(&mut self, value: V) {
+        if let Some(extra) = &mut self.extra {
+            extra["autoMergeRequest"] = value;
+        }
+    }
+}

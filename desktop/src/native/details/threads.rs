@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) const FRAGMENTS: &str = r#"
 fragment Message on PullRequestReviewComment {
- id url body createdAt diffHunk pullRequestReview{id} author{login avatarUrl(size:40)}
+ __typename id url body createdAt diffHunk pullRequestReview{id} author{login avatarUrl(size:40)} SOCIAL
 }
 fragment Thread on PullRequestReviewThread {
  id path line startLine originalLine originalStartLine isResolved isOutdated viewerCanReply viewerCanResolve viewerCanUnresolve
@@ -40,11 +40,12 @@ pub(super) fn load(api: &api::Backend, item: &V, first: V) -> Result<Vec<V>> {
         &item["id"],
         first,
         "reviewThreads",
-        &format!("{query}\n{FRAGMENTS}"),
+        &social::expand(&format!("{query}\n{FRAGMENTS}")),
     )?;
     let more = r#"query($id:ID!,$cursor:String!){node(id:$id){... on PullRequestReviewThread{
-        comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id url body createdAt author{login avatarUrl(size:40)}}}
+        comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{__typename id url body createdAt author{login avatarUrl(size:40)} SOCIAL}}
     }}}"#;
+    let more = &social::expand(more);
     for t in &mut threads {
         let first = t["comments"].take();
         let comments = pages(api, &t["id"], first, "comments", more)?;
@@ -235,21 +236,28 @@ impl Board {
             view = view
                 .child(
                     row()
+                        .h(px(BUTTON_HEIGHT))
                         .gap(px(6.))
                         .child(self.avatar(&m["author"]).size(px(20.)))
                         .child(
                             label(text(&m["author"], "login").to_owned(), FG, 13.)
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(label(notifications::ago(text(m, "createdAt")), DIM, 12.)),
+                        .child(label(notifications::ago(text(m, "createdAt")), DIM, 12.))
+                        .child(div().flex_1())
+                        .children(self.edit_button(item, m, cx)),
                 )
-                .child(markdown::selectable(
-                    self,
-                    text(m, "id"),
-                    text(m, "body"),
-                    Some(item),
-                    cx,
-                ));
+                .child(match self.comment_editor(&key, m, cx) {
+                    Some(editor) => editor,
+                    None => div().child(markdown::selectable(
+                        self,
+                        text(m, "id"),
+                        text(m, "body"),
+                        Some(item),
+                        cx,
+                    )),
+                })
+                .children(self.reactions(&key, m, cx));
         }
         if let Some(err) = d.thread_errors.get(&id) {
             view = view.child(error_notice(*err));

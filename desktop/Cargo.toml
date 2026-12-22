@@ -28,6 +28,7 @@ keyring = { version = "3.6.3", features = ["windows-native", "apple-native"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
 ttf-parser = "0.25.1"
+yaml-rust2 = { version = "0.10", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

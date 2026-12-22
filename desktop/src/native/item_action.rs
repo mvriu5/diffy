@@ -1,4 +1,6 @@
+mod merge;
 use super::*;
+pub(super) use merge::StepState;
 #[derive(Default)]
 pub(super) struct Action {
     item: V,
@@ -6,6 +8,44 @@ pub(super) struct Action {
     pub busy: bool,
     choice: usize,
     error: Option<&'static str>,
+    auto: bool,
+    message: Option<merge::Message>,
+    pub cancel: Option<workflows::Cancel>,
+    pub dispatch: Option<workflows::Dispatch>,
+}
+impl Action {
+    pub fn cancel_runs(cancel: workflows::Cancel) -> Self {
+        Self {
+            cancel: Some(cancel),
+            ..Default::default()
+        }
+    }
+    pub fn run_workflow(form: workflows::Dispatch) -> Self {
+        Self {
+            dispatch: Some(form),
+            ..Default::default()
+        }
+    }
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+    pub fn set_busy(&mut self, busy: bool) {
+        self.busy = busy
+    }
+    pub fn error(&self) -> Option<&'static str> {
+        self.error
+    }
+    pub fn set_error(&mut self, error: Option<&'static str>) {
+        self.error = error
+    }
+    pub fn picking(&self) -> bool {
+        self.dispatch.as_ref().is_some_and(|d| d.picking())
+    }
+    pub fn close_picker(&mut self) {
+        if let Some(d) = &mut self.dispatch {
+            d.close_picker()
+        }
+    }
 }
 const METHODS: [(&str, &str); 3] = [
     ("MERGE", "mergeCommitAllowed"),
@@ -85,10 +125,18 @@ fn merge_warning(item: &V) -> Option<&'static str> {
     }
 }
 
-fn perform(api: &api::Backend, item: &V, merge: bool, choice: usize) -> Result<()> {
+fn perform(
+    request: &dyn Fn(V) -> Result<V>,
+    item: &V,
+    merge: bool,
+    choice: usize,
+    message: V,
+) -> Result<()> {
     let id = &item["id"];
     let (query, variables, field) = if merge {
-        let latest=api.json("/graphql",Some(json!({"query":"query($id:ID!){node(id:$id){... on PullRequest{state isDraft headRefOid mergeStateStatus mergeable reviewDecision repository{viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}}}}","variables":{"id":id}})))?;
+        let latest = request(
+            json!({"query":"query($id:ID!){node(id:$id){... on PullRequest{state isDraft headRefOid mergeStateStatus mergeable reviewDecision repository{viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}}}}","variables":{"id":id}}),
+        )?;
         let now = &latest["data"]["node"];
         if now["state"] != "OPEN"
             || now["headRefOid"] != item["headRefOid"]
@@ -96,9 +144,13 @@ fn perform(api: &api::Backend, item: &V, merge: bool, choice: usize) -> Result<(
         {
             return Err("The PR changed or cannot be merged. Please refresh.");
         }
+        let mut input = message;
+        input["pullRequestId"] = id.clone();
+        input["mergeMethod"] = METHODS[choice].0.into();
+        input["expectedHeadOid"] = item["headRefOid"].clone();
         (
             "mutation($input:MergePullRequestInput!){mergePullRequest(input:$input){pullRequest{merged}}}",
-            json!({"input":{"pullRequestId":id,"mergeMethod":METHODS[choice].0,"expectedHeadOid":item["headRefOid"]}}),
+            json!({ "input": input }),
             "/data/mergePullRequest/pullRequest/merged",
         )
     } else if pr(item) {
@@ -114,16 +166,14 @@ fn perform(api: &api::Backend, item: &V, merge: bool, choice: usize) -> Result<(
             "/data/closeIssue/issue/closed",
         )
     };
-    let res = api.json(
-        "/graphql",
-        Some(json!({"query":query,"variables":variables})),
-    )?;
+    let res = request(json!({"query":query,"variables":variables}))?;
     if res.pointer(field) == Some(&V::Bool(true)) {
         Ok(())
     } else if merge {
-        Err(
+        Err(merge::refusal(
+            &res,
             "GitHub did not confirm the merge. Check branch rules, required reviews and checks on GitHub.",
-        )
+        ))
     } else {
         Err("GitHub did not confirm the action. Please check status and permissions.")
     }
@@ -207,63 +257,24 @@ impl Board {
         dropdown_right(field, menu)
     }
     pub(super) fn item_buttons(&self, actions: Div, item: &V, cx: &mut Context<Self>) -> Div {
-        let mut actions = actions;
         if pr(item) {
-            if let Some(reason) = merge_blocker(item) {
-                return actions.child(
-                    submit("Merge", self.accent, true)
-                        .id("merge-item")
-                        .side_tip(
-                            format!("merge-blocked-{}", text(item, "id")),
-                            self,
-                            cx,
-                            || {
-                                let open = self
-                                    .details
-                                    .get(text(item, "id"))
-                                    .map_or(0, |d| d.unresolved());
-                                col().gap(px(4.)).child(tooltip_label(reason, FG)).when(
-                                    open > 0,
-                                    |el| {
-                                        el.child(tooltip_label(
-                                            format!("History · Unresolved review threads: {open}"),
-                                            GOLD,
-                                        ))
-                                    },
-                                )
-                            },
-                        ),
-                );
-            }
-            let target = item.clone();
-            let preferred = METHODS
-                .iter()
-                .position(|m| item["repository"]["viewerDefaultMergeMethod"] == m.0)
-                .filter(|i| allowed(item, *i))
-                .or_else(|| (0..METHODS.len()).find(|&i| allowed(item, i)));
-            if let Some(choice) = preferred {
-                actions = actions.child(
-                    submit("Merge", self.accent, false)
-                        .id("merge-item")
-                        .on_click(cx.listener(move |b, _, _, cx| {
-                            b.item_action = Action {
-                                item: target.clone(),
-                                merge: true,
-                                choice,
-                                ..Default::default()
-                            };
-                            b.panel = "item-action".into();
-                            cx.notify()
-                        })),
-                );
-            }
+            self.merge_controls(actions, item, cx)
+        } else {
+            actions
         }
-        actions
     }
     pub(super) fn item_action_panel(&self, cx: &mut Context<Self>) -> Div {
         let a = &self.item_action;
+        if let Some(cancel) = &a.cancel {
+            return self.cancel_run_panel(cancel, cx);
+        }
+        if let Some(form) = &a.dispatch {
+            return self.dispatch_panel(form, cx);
+        }
         let item = &a.item;
-        let title = if a.merge {
+        let title = if a.auto {
+            "Enable auto-merge?"
+        } else if a.merge {
             "Merge pull request?"
         } else if pr(item) {
             "Close pull request"
@@ -272,13 +283,18 @@ impl Board {
         };
         let mut panel = dialog_card()
             .w(px(520.))
+            .max_h_full()
             .child(heading(title))
             .child(div().child(text(item, "title").to_owned()))
             .child(label(format!("{} #{}", repo(item), number(item)), MUTED, 13.).truncate());
-        if a.merge
-            && let Some(warning) = merge_warning(item)
-        {
-            panel = panel.child(label(warning, GOLD, 13.).whitespace_normal());
+        if a.merge {
+            panel = panel.child(
+                div()
+                    .id("merge-fields")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.merge_fields(cx)),
+            );
         }
         let options = if pr(item) {
             vec![]
@@ -287,8 +303,9 @@ impl Board {
         };
         for (i, label) in options {
             panel = panel.child(
-                row()
+                focus::reachable(row())
                     .gap(px(10.))
+                    .rounded(px(SMALL_RADIUS))
                     .cursor_pointer()
                     .id(("choice", i))
                     .child(radio(self.accent, a.choice == i))
@@ -303,6 +320,8 @@ impl Board {
         }
         let confirm = if a.busy {
             "Please wait …"
+        } else if a.auto {
+            "Enable auto-merge"
         } else if a.merge {
             "Merge"
         } else {
@@ -338,12 +357,21 @@ impl Board {
         centered_dialog(panel, cx)
     }
     fn confirm_item(&mut self, cx: &mut Context<Self>) {
+        if self.item_action.auto {
+            return self.confirm_auto(cx);
+        }
         let Some(api) = self.api.clone() else { return };
         let a = &mut self.item_action;
         if a.busy {
             return;
         }
         let (item, merge, choice) = (a.item.clone(), a.merge, a.choice);
+        let message = a
+            .message
+            .as_ref()
+            .map_or_else(|| json!({}), |m| m.input(choice, cx));
+        let delete = merge && a.message.as_ref().is_some_and(|m| m.deletes());
+        a.error = None;
         let id = text(&item, "id").to_owned();
         if self.pending_pulls.hidden(&id) || id.is_empty() {
             return;
@@ -364,9 +392,18 @@ impl Board {
             merge.then(|| (repo(&item).to_owned(), text(&item, "headRefOid").to_owned()));
         let url = text(&item, "url").to_owned();
         let owner = api.clone();
-        let task = cx.background_spawn(async move { perform(&api, &item, merge, choice) });
+        let task = cx.background_spawn(async move {
+            let request = |body| api.json("/graphql", Some(body));
+            let result = perform(&request, &item, merge, choice, message);
+            let cleanup = if delete && result.is_ok() {
+                merge::delete_branch(&request, &item)
+            } else {
+                Ok(())
+            };
+            (result, cleanup)
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, cleanup) = task.await;
             let _ = this.update(cx, |b, cx| {
                 if !b
                     .api
@@ -391,6 +428,10 @@ impl Board {
                 }
                 if let Err(e) = result {
                     b.error = Some(e);
+                    // Reopening the dialog continues with the edited message.
+                    if b.item_action.item["id"] == id {
+                        b.item_action.error = Some(e);
+                    }
                 } else {
                     if let Some((repo, head)) = &merged_tip {
                         b.pulse.merged = Some(std::time::Instant::now());
@@ -402,6 +443,9 @@ impl Board {
                         b.cleanup_merged_pr(&url, cx);
                     }
                     b.refresh(cx);
+                    if let Err(e) = cleanup {
+                        b.error = Some(e);
+                    }
                 }
                 cx.notify()
             });
@@ -462,4 +506,39 @@ fn merge_availability_is_independent_of_check_readiness() {
     }
     item["repository"]["viewerPermission"] = json!("READ");
     assert!(!allowed(&item, 1));
+}
+
+#[test]
+fn merging_rechecks_the_head_and_sends_the_edited_message() {
+    let item = json!({"id":"P","headRefOid":"sha"});
+    let now = json!({"state":"OPEN","isDraft":false,"headRefOid":"sha","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+        "repository":{"viewerPermission":"WRITE","squashMergeAllowed":true}});
+    let sent = std::cell::RefCell::new(vec![]);
+    let run = |now: &V| {
+        sent.borrow_mut().clear();
+        perform(
+            &|body| {
+                let query = text(&body, "query").starts_with("query");
+                sent.borrow_mut().push(body);
+                Ok(if query {
+                    json!({"data":{"node":now}})
+                } else {
+                    json!({"data":{"mergePullRequest":{"pullRequest":{"merged":true}}}})
+                })
+            },
+            &item,
+            true,
+            1,
+            json!({"commitHeadline":"Mine"}),
+        )
+    };
+    assert!(run(&now).is_ok());
+    assert_eq!(
+        sent.borrow()[1]["variables"]["input"],
+        json!({"commitHeadline":"Mine","pullRequestId":"P","mergeMethod":"SQUASH","expectedHeadOid":"sha"})
+    );
+    let mut moved = now.clone();
+    moved["headRefOid"] = json!("new");
+    assert!(run(&moved).is_err());
+    assert_eq!(sent.borrow().len(), 1);
 }

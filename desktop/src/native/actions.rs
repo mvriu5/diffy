@@ -16,8 +16,17 @@ pub(super) struct Feed {
     last: Option<Instant>,
     checked: Option<Instant>,
     repos: HashSet<String>,
+    read_only: HashSet<String>,
 }
 impl Feed {
+    pub fn read_only(&self, repo: &str) -> bool {
+        self.read_only.contains(repo)
+    }
+    pub fn writable(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.repos.difference(&self.read_only).cloned().collect();
+        names.sort_by_cached_key(|n| n.to_lowercase());
+        names
+    }
     pub fn show_loading(&self) -> bool {
         self.checked
             .is_some_and(|t| t.elapsed() >= sync::LOADING_DELAY)
@@ -37,12 +46,14 @@ impl Feed {
     }
 }
 enum Update {
-    Catalog(HashSet<String>, usize, bool),
+    Catalog(HashSet<String>, HashSet<String>, usize, bool),
     Runs(String, Result<Vec<V>>),
     Error(&'static str),
 }
-fn catalog(api: &api::Backend, pages: usize) -> Result<(Vec<String>, bool)> {
+type Catalog = (Vec<String>, HashSet<String>, bool);
+fn catalog(api: &api::Backend, pages: usize) -> Result<Catalog> {
     let mut repos = Vec::new();
+    let mut read_only = HashSet::new();
     let mut seen = HashSet::new();
     let mut more = false;
     for page in 1..=pages {
@@ -56,13 +67,16 @@ fn catalog(api: &api::Backend, pages: usize) -> Result<(Vec<String>, bool)> {
             let name = text(r, "full_name");
             if r["archived"] != true && !name.is_empty() && seen.insert(name.to_owned()) {
                 repos.push(name.to_owned());
+                if r["permissions"]["push"] == false {
+                    read_only.insert(name.to_owned());
+                }
             }
         }
         if !more {
             break;
         }
     }
-    Ok((repos, more))
+    Ok((repos, read_only, more))
 }
 type Heads = HashMap<String, HashSet<String>>;
 
@@ -126,7 +140,7 @@ fn fetch(
     let repos = if let Some(names) = subset {
         names
     } else {
-        let (names, more) = match catalog(api, pages) {
+        let (names, read_only, more) = match catalog(api, pages) {
             Ok(reply) => reply,
             Err(e) => {
                 let _ = tx.send_blocking(Update::Error(e));
@@ -141,7 +155,7 @@ fn fetch(
         }
         let all = names.iter().cloned().collect();
         let pending: Vec<_> = names.into_iter().filter(|n| !known.contains(n)).collect();
-        let _ = tx.send_blocking(Update::Catalog(all, pages, more));
+        let _ = tx.send_blocking(Update::Catalog(all, read_only, pages, more));
         pending
     };
     let queue = std::sync::Mutex::new(repos.into_iter());
@@ -251,7 +265,7 @@ impl Board {
                         let feed = &mut b.feed;
                         match update {
                             Update::Error(e) => feed.error = Some(e),
-                            Update::Catalog(names, pages, more) => {
+                            Update::Catalog(names, read_only, pages, more) => {
                                 feed.pages = pages;
                                 feed.more = more;
                                 feed.failed.clear();
@@ -259,6 +273,7 @@ impl Board {
                                     names.contains(text(&r["repository"], "full_name"))
                                 });
                                 feed.repos = names;
+                                feed.read_only = read_only;
                             }
                             Update::Runs(name, reply) => {
                                 feed.failed.retain(|r| r != &name);
@@ -362,7 +377,16 @@ impl Board {
                 );
             field = dropdown_right(field, menu);
         }
-        head = head.child(div().flex_1()).child(field);
+        head = head
+            .child(div().flex_1())
+            .when(!feed.writable().is_empty(), |el| {
+                el.child(
+                    button("Run workflow")
+                        .id("run-workflow")
+                        .on_click(cx.listener(|b, _, _, cx| b.dispatch_from_feed(cx))),
+                )
+            })
+            .child(field);
         let mut view = col().gap(px(8.)).child(head);
         if let Some(e) = feed.error {
             view = view.child(retry_row("retry-feed", e, cx, |b, cx| {

@@ -15,6 +15,7 @@ mod data;
 mod details;
 mod editors;
 mod factory;
+mod focus;
 #[path = "../github.rs"]
 mod github;
 mod insights;
@@ -1091,7 +1092,8 @@ impl Board {
                 })
             }
         }
-        if let Some(field) = self.autofocus.take() {
+        if self.apply_focus(window, cx) {
+        } else if let Some(field) = self.autofocus.take() {
             let handle = self.fields[&field].read(cx).focus_handle().clone();
             handle.focus(window, cx)
         } else if let Some(f) = &self.focus
@@ -1102,6 +1104,9 @@ impl Board {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.flow_key(&e.keystroke, window, cx) {
+            return;
+        }
         if self.row_menu.take().is_some() || self.tabs.menu_position.take().is_some() {
             cx.notify();
             if e.keystroke.key == "escape" {
@@ -2008,7 +2013,8 @@ impl Board {
         if self.panel == "finish" {
             self.overlay(content_size(window), cx).into_any_element()
         } else {
-            motion::backdrop(self.overlay(content_size(window), cx)).into_any_element()
+            motion::backdrop(self.trap_focus(self.overlay(content_size(window), cx)))
+                .into_any_element()
         }
     }
     /// A panel that just closed fades and slides out instead of vanishing.

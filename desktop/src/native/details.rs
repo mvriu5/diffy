@@ -1,8 +1,11 @@
 mod conversation;
 mod loading;
+mod metadata;
 mod overview;
+mod social;
 mod threads;
 use super::*;
+pub(super) use social::Draft;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Default)]
@@ -30,30 +33,35 @@ pub(super) struct Detail {
     open: HashSet<usize>,
     previews: std::cell::RefCell<HashMap<usize, review::PatchCache>>,
     generation: usize,
-    rerunning: bool,
     message: Option<&'static str>,
+    reacting: HashSet<(String, String)>,
+    changing: HashSet<String>,
+    pub(super) step: Option<item_action::StepState>,
+    pub(super) step_error: Option<&'static str>,
 }
 
 const PIPELINE: &str = r#"fragment Pipeline on PullRequest {headRefOid
  commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{
- ... on CheckRun{name status conclusion detailsUrl startedAt completedAt checkSuite{workflowRun{databaseId workflow{name}}}}
+ ... on CheckRun{name status conclusion detailsUrl startedAt completedAt checkSuite{status workflowRun{databaseId workflow{name}}}}
  ... on StatusContext{context state targetUrl}
  }}}}}}
 }"#;
 
 const CONVERSATION: &str = r#"
-fragment C on IssueComment { id url body createdAt author {login avatarUrl(size:40)} }
+fragment C on IssueComment { __typename id url body createdAt author {login avatarUrl(size:40)} SOCIAL }
 query Comments($id:ID!,$cursor:String){
  node(id:$id) {
- ... on Issue {body comments(last:100){nodes{...C}}}
+ ... on Issue {body META comments(last:100){nodes{...C}}}
  ... on PullRequest {
- body headRefName baseRefName additions deletions
+ body headRefName baseRefName additions deletions META
+ isCrossRepository viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+ autoMergeRequest{mergeMethod enabledBy{login}} repository{autoMergeAllowed}
  ...Pipeline
  reviewThreads(first:50){pageInfo{hasNextPage endCursor} nodes{...Thread}}
  timelineItems(last:100,itemTypes:[ISSUE_COMMENT,PULL_REQUEST_REVIEW,PULL_REQUEST_COMMIT]){nodes{
  ... on IssueComment{...C}
  ... on PullRequestCommit{id url commit{abbreviatedOid messageHeadline committedDate author{name user{login avatarUrl(size:40)}}}}
- ... on PullRequestReview{id url state body createdAt:submittedAt author{login avatarUrl(size:40)}
+ ... on PullRequestReview{__typename id url state body createdAt:submittedAt author{login avatarUrl(size:40)} SOCIAL
  }
  }}
  }
@@ -116,7 +124,7 @@ fn history_interleaves_commits_and_reviews_newest_first() {
 fn conversation(api: &api::Backend, item: &V) -> Result<(V, Vec<V>)> {
     let mut result = api.json(
         "/graphql",
-        Some(json!({"query":format!("{PIPELINE}\n{CONVERSATION}\n{}", threads::FRAGMENTS),"variables":{"id":item["id"]}})),
+        Some(json!({"query":social::expand(&format!("{PIPELINE}\n{CONVERSATION}\n{}", threads::FRAGMENTS)),"variables":{"id":item["id"]}})),
     )?;
     let key = if pr(item) {
         "timelineItems"
@@ -686,17 +694,18 @@ impl Board {
         list
     }
     fn pipeline(&self, item: &V, d: &Detail, cx: &mut Context<Self>) -> Div {
+        let extra = d.extra();
         let steps = sorted_checks(d.extra.as_ref().unwrap_or(item));
-        let mut ids = Vec::new();
+        let states = workflows::run_states(&steps);
+        let blocker = workflows::pull_blocker(item, extra);
         let mut failed_runs = Vec::new();
         let mut list = card();
         for (i, step) in steps.iter().enumerate() {
             let run = &step["checkSuite"]["workflowRun"];
-            if let Some(id) = run["databaseId"].as_u64()
-                && !ids.contains(&id)
-            {
-                ids.push(id)
-            }
+            let job = run["databaseId"]
+                .as_u64()
+                .filter(|id| blocker.is_none() && states.iter().any(|s| s.id == *id && s.complete))
+                .zip(step["detailsUrl"].as_str().and_then(workflows::job_id));
             if check_color(step) == RED
                 && let Some(run_id) = run["databaseId"].as_u64()
                 && !failed_runs.contains(&run_id)
@@ -736,13 +745,20 @@ impl Board {
                     .child(label(text(&run["workflow"], "name").to_owned(), DIM, 12.).truncate())
                     .child(div().flex_1())
                     .child(label(elapsed, MUTED, 12.))
+                    .when_some(job, |el, (run, job)| {
+                        el.child(self.job_button(
+                            repo(item),
+                            run,
+                            job,
+                            Some(text(item, "id").to_owned()),
+                            cx,
+                        ))
+                    })
                     .when(url.starts_with("https://"), |el| {
                         el.child(self.link("Log", url, i))
                     }),
             );
         }
-        let key = text(item, "id").to_owned();
-        let repo = repo(item).to_owned();
         let status = text(checks(item), "state");
         let summary = d.message.unwrap_or(match status {
             "SUCCESS" => "All steps succeeded",
@@ -751,7 +767,9 @@ impl Board {
         });
         let failures = steps.iter().filter(|s| check_color(s) == RED).count();
         let head = row()
-            .h(px(BUTTON_HEIGHT))
+            .min_h(px(BUTTON_HEIGHT))
+            .flex_wrap()
+            .gap(px(CONTROL_GAP))
             .justify_between()
             .child(if failures > 0 && d.message.is_none() {
                 label(
@@ -767,65 +785,13 @@ impl Board {
             } else {
                 label(summary, MUTED, 12.)
             })
-            .when(
-                !ids.is_empty() && matches!(status, "SUCCESS" | "FAILURE" | "ERROR"),
-                |el| {
-                    el.child(
-                        pending_button("Restart all", d.rerunning)
-                            .id("rerun-all")
-                            .when(!d.rerunning, |el| {
-                                el.on_click(cx.listener(move |b, _, _, cx| {
-                                    let Some(api) = b.api.clone() else { return };
-                                    let Some(detail) = b.details.get_mut(&key) else {
-                                        return;
-                                    };
-                                    if detail.rerunning {
-                                        return;
-                                    }
-                                    detail.rerunning = true;
-                                    detail.message = None;
-                                    cx.notify();
-                                    let ids = ids.clone();
-                                    let key = key.clone();
-                                    let repo = repo.clone();
-                                    let task = cx.background_spawn(async move {
-                                        ids.iter()
-                                            .map(|run| {
-                                                api.json(
-                                                    &format!(
-                                                        "/repos/{repo}/actions/runs/{run}/rerun"
-                                                    ),
-                                                    Some(json!({})),
-                                                )
-                                                .is_err()
-                                            })
-                                            .filter(|failed| *failed)
-                                            .count()
-                                    });
-                                    cx.spawn(async move |this, cx| {
-                                        let errors = task.await;
-                                        let _ = this.update(cx, |b, cx| {
-                                            if let Some(detail) = b.details.get_mut(&key) {
-                                                detail.rerunning = false;
-                                                detail.message = Some(if errors == 0 {
-                                                    "Restart requested."
-                                                } else {
-                                                    "Not all workflows could be started."
-                                                });
-                                            }
-                                            b.refresh(cx);
-                                            cx.notify()
-                                        });
-                                    })
-                                    .detach()
-                                }))
-                            }),
-                    )
-                },
-            );
+            .child(self.pull_controls(item, extra, &states, cx));
         col()
             .gap(px(10.))
             .child(head)
+            .when_some(blocker.filter(|_| !states.is_empty()), |el, reason| {
+                el.child(label(reason, MUTED, 12.).whitespace_normal())
+            })
             .when(!failed_runs.is_empty(), |el| {
                 el.child(
                     self.failure_panel(
@@ -1037,12 +1003,12 @@ impl Board {
         self.panel.clear();
         let (body, path) = if let Some(id) = thread {
             (
-                json!({"query":"mutation($input:AddPullRequestReviewThreadReplyInput!){addPullRequestReviewThreadReply(input:$input){comment{id body url createdAt author{login avatarUrl(size:40)}}}}","variables":{"input":{"pullRequestReviewThreadId":id,"body":text}}}),
+                json!({"query":social::expand("mutation($input:AddPullRequestReviewThreadReplyInput!){addPullRequestReviewThreadReply(input:$input){comment{__typename id body url createdAt author{login avatarUrl(size:40)} SOCIAL}}}"),"variables":{"input":{"pullRequestReviewThreadId":id,"body":text}}}),
                 "/data/addPullRequestReviewThreadReply/comment",
             )
         } else {
             (
-                json!({"query":"mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{id body url createdAt author{login avatarUrl(size:40)}}}}}","variables":{"input":{"subjectId":subject,"body":text}}}),
+                json!({"query":social::expand("mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{__typename id body url createdAt author{login avatarUrl(size:40)} SOCIAL}}}}"),"variables":{"input":{"subjectId":subject,"body":text}}}),
                 "/data/addComment/commentEdge/node",
             )
         };

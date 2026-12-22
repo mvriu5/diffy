@@ -195,6 +195,7 @@ pub(super) struct Preferences {
     pub github_images: bool,
     pub external_images: bool,
     pub animate_gifs: bool,
+    pub split_diff: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -221,6 +222,7 @@ impl Default for Preferences {
             github_images: true,
             external_images: false,
             animate_gifs: false,
+            split_diff: false,
         }
     }
 }

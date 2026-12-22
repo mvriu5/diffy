@@ -100,6 +100,7 @@ pub(super) struct Change {
     lines: Vec<String>,
     columns: usize,
     truncated: bool,
+    colors: review::PatchColors,
 }
 fn parse(names: &str, patch: &str) -> Result<Vec<Change>> {
     let names = names.split_terminator('\0').collect::<Vec<_>>();
@@ -119,6 +120,7 @@ fn parse(names: &str, patch: &str) -> Result<Vec<Change>> {
                 lines: Vec::new(),
                 columns: 0,
                 truncated: false,
+                colors: Default::default(),
             });
             hunk = false;
             continue;
@@ -248,6 +250,7 @@ impl Preview {
                 columns: file.columns,
                 truncated: truncated || lines.len() < file.added + file.removed,
                 lines,
+                colors: Default::default(),
             });
         }
         (count > 0).then_some(Self {
@@ -287,13 +290,13 @@ impl Preview {
                     .py(px(6.))
                     .child(file.title()),
             );
-            for line in &file.lines {
+            for (i, line) in file.lines.iter().enumerate() {
                 let color = if line.starts_with('+') { GREEN } else { RED };
                 panel = panel.child(
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(FG))
-                        .child(review::code_line(line))
+                        .child(file.colors.line(&file.name, &file.lines, i))
                         .font_family("Geist Mono")
                         .line_height(px(19.))
                         .px(px(10.))
@@ -817,7 +820,7 @@ impl Board {
                                 .text_color(rgb(FG))
                                 .text_size(px(12.))
                                 .whitespace_nowrap()
-                                .child(review::code_line(text))
+                                .child(file.colors.line(&file.name, &file.lines, line - 1))
                                 .into_any_element()
                         })
                         .collect()

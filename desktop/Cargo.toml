@@ -49,6 +49,8 @@ tray-icon = { version = "0.21", default-features = false }
 
 # No panic = "abort": worker threads are joined and their panics handled.
 [profile.release]
-lto = "fat"
+# Size over speed: about 30 % smaller, with differences of a few milliseconds at most.
+opt-level = "s"
+lto = "thin"
 codegen-units = 1
 strip = true

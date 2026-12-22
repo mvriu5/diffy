@@ -8,6 +8,8 @@ use gpui::{Entity, StyleRefinement, WeakEntity};
 #[derive(Clone, Copy)]
 enum Kind {
     Strip,
+    /// Other systems show it in the sidebar.
+    #[cfg(windows)]
     Mascot,
     Sidebar,
     Overlay,
@@ -26,6 +28,7 @@ impl Render for Part {
         self.board
             .update(cx, |b, cx| match kind {
                 Kind::Strip => b.tab_strip(window, cx).unwrap_or_else(div),
+                #[cfg(windows)]
                 Kind::Mascot => b.mascot(window, cx),
                 Kind::Sidebar => b.sidebar(window, cx),
                 Kind::Overlay => b.overlays(window, cx),

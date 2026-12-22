@@ -470,6 +470,7 @@ impl Graph {
                             .child(plot)
                             .when(!cx.reduce_motion(), |el| {
                                 use gpui::AnimationExt;
+                                let at = motion::entrance();
                                 el.child(
                                     div()
                                         .absolute()
@@ -482,7 +483,7 @@ impl Graph {
                                             gpui::Animation::new(std::time::Duration::from_millis(
                                                 440,
                                             )),
-                                            |el, t| el.w(relative((1. - t).powi(3))),
+                                            move |el, t| el.w(relative((1. - at(t)).powi(3))),
                                         ),
                                 )
                             })

@@ -3,11 +3,122 @@ use gpui::{FontStyle, HighlightStyle, StyledText};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
+/// Colors are resolved while rendering, so parsed text outlives a theme change.
+#[derive(Clone, Copy)]
+struct Look {
+    bold: bool,
+    italic: bool,
+    link: bool,
+    code: bool,
+}
+impl Look {
+    fn style(self) -> HighlightStyle {
+        HighlightStyle {
+            color: Some(rgb(if self.link { 0x58a6ff } else { FG }).into()),
+            font_weight: self.bold.then_some(FontWeight::SEMIBOLD),
+            font_style: self.italic.then_some(FontStyle::Italic),
+            background_color: self.code.then_some(rgb(LINE).into()),
+            ..Default::default()
+        }
+    }
+}
+
+/// Parsed text by content. The least recently used half goes first.
+pub(super) struct Cache<T> {
+    entries: HashMap<u64, (String, std::rc::Rc<T>, u64)>,
+    bytes: usize,
+    clock: u64,
+    max: usize,
+}
+impl<T> Cache<T> {
+    pub(super) fn new(max: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            clock: 0,
+            max,
+        }
+    }
+    pub(super) fn get(&mut self, source: &str, parse: impl FnOnce(&str) -> T) -> std::rc::Rc<T> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        // Short table cells still cost an entry.
+        const OVERHEAD: usize = 256;
+        let mut hasher = DefaultHasher::new();
+        source.hash(&mut hasher);
+        let key = hasher.finish();
+        self.clock += 1;
+        if let Some((text, value, used)) = self.entries.get_mut(&key)
+            && text == source
+        {
+            *used = self.clock;
+            return value.clone();
+        }
+        let value = std::rc::Rc::new(parse(source));
+        self.bytes += source.len() + OVERHEAD;
+        if let Some((text, ..)) = self
+            .entries
+            .insert(key, (source.to_owned(), value.clone(), self.clock))
+        {
+            self.bytes -= text.len() + OVERHEAD;
+        }
+        if self.bytes > self.max {
+            let mut ages: Vec<_> = self.entries.values().map(|e| e.2).collect();
+            let middle = ages.len() / 2;
+            let limit = *ages.select_nth_unstable(middle).1;
+            self.entries.retain(|_, e| e.2 >= limit);
+            self.bytes = self.entries.values().map(|e| e.0.len() + OVERHEAD).sum();
+        }
+        value
+    }
+    #[cfg(test)]
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
+
+thread_local! {
+    static BLOCKS: std::cell::RefCell<Cache<Vec<Block>>> =
+        std::cell::RefCell::new(Cache::new(6 << 20));
+    // Growing answers would push finished ones out of the cache.
+    static LIVE: std::cell::RefCell<Cache<Vec<Block>>> =
+        std::cell::RefCell::new(Cache::new(1 << 18));
+}
+fn blocks(source: &str, live: bool) -> std::rc::Rc<Vec<Block>> {
+    if live { &LIVE } else { &BLOCKS }.with_borrow_mut(|cache| cache.get(source, parse))
+}
+#[cfg(test)]
+pub(super) fn clear_cache() {
+    BLOCKS.with_borrow_mut(Cache::clear);
+    LIVE.with_borrow_mut(Cache::clear);
+}
+
+#[test]
+fn cache_reuses_equal_text_and_stays_bounded() {
+    let parsed = std::cell::Cell::new(0);
+    let mut cache = Cache::new(4096);
+    let mut get = |s: &str| {
+        cache.get(s, |s| {
+            parsed.set(parsed.get() + 1);
+            s.len()
+        })
+    };
+    assert_eq!((*get("a"), *get("a"), parsed.get()), (1, 1, 1));
+    for i in 0..200 {
+        get(&format!("entry {i}"));
+        get("a");
+    }
+    assert_eq!(parsed.get(), 201, "recently used text stays");
+    assert!(cache.bytes <= 4096 && cache.entries.len() <= 16);
+    // One long text over the limit is still returned.
+    assert_eq!(*cache.get(&"x".repeat(9000), str::len), 9000);
+}
+
 #[derive(Default)]
 struct Block {
     image: Option<String>,
     text: String,
-    ranges: Vec<(Range<usize>, HighlightStyle)>,
+    ranges: Vec<(Range<usize>, Look)>,
     bold: bool,
     italic: bool,
     link: bool,
@@ -24,12 +135,11 @@ impl Block {
         if !part.is_empty() && (self.bold || self.italic || inline_code || self.link) {
             self.ranges.push((
                 start..self.text.len(),
-                HighlightStyle {
-                    color: Some(rgb(if self.link { 0x58a6ff } else { FG }).into()),
-                    font_weight: self.bold.then_some(FontWeight::SEMIBOLD),
-                    font_style: self.italic.then_some(FontStyle::Italic),
-                    background_color: inline_code.then_some(rgb(LINE).into()),
-                    ..Default::default()
+                Look {
+                    bold: self.bold,
+                    italic: self.italic,
+                    link: self.link,
+                    code: inline_code,
                 },
             ))
         }
@@ -40,14 +150,20 @@ impl Block {
         }
         *self = Self::default()
     }
+    fn styles(&self) -> Vec<(Range<usize>, HighlightStyle)> {
+        self.ranges
+            .iter()
+            .map(|(range, look)| (range.clone(), look.style()))
+            .collect()
+    }
     fn render(
-        self,
+        &self,
+        ranges: Vec<(Range<usize>, HighlightStyle)>,
         first: bool,
         second: bool,
         selected: Option<Range<usize>>,
     ) -> (Div, StyledText) {
-        let styled =
-            StyledText::new(self.text.clone()).with_highlights(merge(self.ranges, selected));
+        let styled = StyledText::new(self.text.clone()).with_highlights(merge(ranges, selected));
         let el = div()
             .flex_none()
             .text_size(px(TITLE))
@@ -154,7 +270,7 @@ impl Selection {
     }
     /// The selected plain text, one line per block.
     pub fn text(&self) -> String {
-        parse(&self.source)
+        blocks(&self.source, false)
             .iter()
             .enumerate()
             .filter_map(|(i, b)| self.within(i, b.text.len()).map(|r| b.text[r].to_owned()))
@@ -319,8 +435,8 @@ fn formatted_links_keep_distinct_click_targets_and_byte_ranges() {
 // Plain quotes stay text-only.
 pub(super) fn body(source: &str) -> Div {
     let mut out = col();
-    for (i, block) in parse(source).into_iter().enumerate() {
-        let (el, styled) = block.render(i == 0, i == 1, None);
+    for (i, block) in blocks(source, false).iter().enumerate() {
+        let (el, styled) = block.render(block.styles(), i == 0, i == 1, None);
         out = out.child(el.child(styled))
     }
     out
@@ -334,7 +450,7 @@ pub(super) fn selectable(
     item: Option<&V>,
     cx: &mut Context<Board>,
 ) -> Div {
-    stream_text(board, key, source, item, None, cx)
+    stream_text(board, key, source, item, None, false, cx)
 }
 pub(super) fn stream_text(
     board: &Board,
@@ -342,11 +458,13 @@ pub(super) fn stream_text(
     source: &str,
     item: Option<&V>,
     fade: Option<(std::time::Instant, usize)>,
+    live: bool,
     cx: &mut Context<Board>,
 ) -> Div {
     let selection = board.text_sel.as_ref().filter(|s| s.key == key);
     let mut out = col();
-    let blocks = parse(source);
+    let blocks = blocks(source, live);
+    let source: gpui::SharedString = source.to_owned().into();
     let mut gallery = Vec::new();
     let mut images = HashMap::new();
     if let Some(item) = item {
@@ -362,7 +480,8 @@ pub(super) fn stream_text(
     }
     let gallery = Arc::new(gallery);
     let total = blocks.len();
-    for (i, mut block) in blocks.into_iter().enumerate() {
+    for (i, block) in blocks.iter().enumerate() {
+        let mut styles = block.styles();
         if let Some(&index) = images.get(&i) {
             out = out.child(board.inline_image(
                 format!("image-{key}-{i}"),
@@ -392,15 +511,11 @@ pub(super) fn stream_text(
                 let word = rest.rsplit(char::is_whitespace).next().unwrap_or("");
                 let start = end - word.len();
                 rest = &rest[..start];
-                if block
-                    .ranges
-                    .iter()
-                    .any(|(r, _)| r.start < end && r.end > start)
-                {
+                if styles.iter().any(|(r, _)| r.start < end && r.end > start) {
                     continue;
                 }
                 let light = (progress + j as f32 / (n * 2) as f32).min(1.);
-                block.ranges.push((
+                styles.push((
                     start..end,
                     HighlightStyle {
                         color: Some(tinted(FG, (90. + 165. * light) as u8).into()),
@@ -408,18 +523,18 @@ pub(super) fn stream_text(
                     },
                 ))
             }
-            block.ranges.sort_by_key(|(r, _)| r.start)
+            styles.sort_by_key(|(r, _)| r.start)
         }
         let selected = selection.and_then(|s| s.within(i, block.text.len()));
-        let plain = block.text.clone();
-        let links = std::mem::take(&mut block.links);
-        let (el, styled) = block.render(i == 0, i == 1, selected);
+        let parsed = blocks.clone();
+        let (el, styled) = block.render(styles, i == 0, i == 1, selected);
         let layout = styled.layout().clone();
-        let (ranges, urls): (Vec<_>, Vec<_>) = links
-            .into_iter()
+        let (ranges, urls): (Vec<_>, Vec<_>) = block
+            .links
+            .iter()
             .filter_map(|(range, href)| {
-                let url = chat::browser::http_url(&href)?;
-                Some((range, url))
+                let url = chat::browser::http_url(href)?;
+                Some((range.clone(), url))
             })
             .unzip();
         let styled = if urls.is_empty() {
@@ -446,13 +561,14 @@ pub(super) fn stream_text(
         let at =
             move |p: gpui::Point<gpui::Pixels>| layout.index_for_position(p).unwrap_or_else(|i| i);
         let move_at = at.clone();
-        let (key, source) = (key.to_owned(), source.to_owned());
+        let (key, source) = (key.to_owned(), source.clone());
         let drag_key = key.clone();
         out = out.child(
             el.cursor(gpui::CursorStyle::IBeam)
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
+                        let plain = parsed[i].text.as_str();
                         let index = at(e.position).min(plain.len());
                         let (anchor, head) = match e.click_count {
                             1 if e.modifiers.shift
@@ -462,14 +578,14 @@ pub(super) fn stream_text(
                             }
                             1 => ((i, index), (i, index)),
                             2 => {
-                                let w = word_at(&plain, index);
+                                let w = word_at(plain, index);
                                 ((i, w.start), (i, w.end))
                             }
                             _ => ((i, 0), (i, plain.len())),
                         };
                         b.text_sel = Some(Selection {
                             key: key.clone(),
-                            source: source.clone(),
+                            source: source.to_string(),
                             anchor,
                             head,
                             dragging: e.click_count == 1,

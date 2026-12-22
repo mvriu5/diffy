@@ -49,7 +49,7 @@ impl Board {
                         if b.chat.has_running_session() || b.keep_in_tray() {
                             return true;
                         }
-                        if b.chat.save().is_ok() && b.notes.flush() && b.tabs.save(b.tab).is_ok() {
+                        if b.chat.flush() && b.notes.flush() && b.tabs.save(b.tab).is_ok() {
                             #[cfg(windows)]
                             pip::taskbar::clear(window);
                             cx.quit();

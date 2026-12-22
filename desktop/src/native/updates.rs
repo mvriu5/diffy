@@ -242,7 +242,7 @@ impl Board {
             self.error = Some("Wait for active chats and review submissions before quitting.");
         } else if self.notes.flush()
             && self.tabs.save(self.tab).is_ok()
-            && (self.api.is_none() || self.chat.save().is_ok())
+            && (self.api.is_none() || self.chat.flush())
         {
             return true;
         } else {

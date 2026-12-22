@@ -677,7 +677,7 @@ impl Board {
                         cx.notify();
                         return false;
                     }
-                    if b.notes.flush() && b.tabs.save(b.tab).is_ok() {
+                    if b.notes.flush() && b.chat.flush() && b.tabs.save(b.tab).is_ok() {
                         #[cfg(any(windows, target_os = "macos"))]
                         if b.chat.has_running_session() || b.keep_in_tray() {
                             b.run_in_background(_window, cx);
@@ -687,7 +687,8 @@ impl Board {
                         pip::taskbar::clear(_window);
                         return true;
                     }
-                    b.error = Some("Could not save notes or review drafts. Retry before closing.");
+                    b.error =
+                        Some("Could not save notes, chats or review drafts. Retry before closing.");
                     cx.notify();
                     false
                 })

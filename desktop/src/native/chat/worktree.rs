@@ -465,6 +465,7 @@ impl Board {
     }
 
     pub(crate) fn sync_worktree(&mut self, cx: &mut Context<Self>) {
+        self.watch_storage(cx);
         let active = self
             .tabs
             .current()

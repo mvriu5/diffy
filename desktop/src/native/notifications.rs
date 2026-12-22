@@ -184,6 +184,7 @@ fn transitions(old: &V, p: &V) -> Vec<&'static str> {
 impl Board {
     pub(super) fn reset_notifications(&mut self) {
         self.notifications = Menu::default();
+        self.toasts.forget();
         self.unread = None;
         self.bell_time = None;
         self.notification_request += 1;
@@ -195,6 +196,41 @@ impl Board {
         if keys.iter().any(|k| self.preferences.sounds.contains(*k)) {
             sound();
         }
+    }
+    fn notify_event(&self, key: &str, n: &V) {
+        if self.preferences.muted.contains(key) {
+            return;
+        }
+        let subject = &n["subject"];
+        let repo = text(&n["repository"], "full_name");
+        let title = text(subject, "title");
+        let name = match key {
+            "failed" => "Pipeline failed",
+            "dependency" => "Dependency update",
+            _ => reason(text(n, "reason")),
+        };
+        // GitHub sends no address for a workflow run.
+        let to = if matches!(text(subject, "type"), "CheckSuite" | "WorkflowRun") {
+            toasts::Destination::Run {
+                repo: repo.into(),
+                title: title.into(),
+            }
+        } else {
+            toasts::Destination::Item {
+                url: url(n),
+                thread: text(n, "id").into(),
+            }
+        };
+        self.notify_desktop(toasts::Alert {
+            kind: toasts::Kind::GitHub,
+            title: if repo.is_empty() {
+                name.into()
+            } else {
+                format!("{name} · {repo}")
+            },
+            body: title.into(),
+            to,
+        });
     }
     pub(super) fn observe_pulls(&mut self, data: &Overview) {
         let Some(old) = self.notifications.previous.replace(data.clone()) else {
@@ -222,7 +258,9 @@ impl Board {
                 keys.push(event);
                 let id = format!("local:{}:{event}", text(p, "id"));
                 self.notifications.local.retain(|n| n["id"] != id);
-                self.notifications.local.insert(0,json!({"id":id,"updated_at":jiff::Timestamp::now().to_string(),"reason":event,"target":p["url"],"repository":{"full_name":repo(p)},"subject":{"type":"PullRequest","title":p["title"]}}));
+                let notice = json!({"id":id,"updated_at":jiff::Timestamp::now().to_string(),"reason":event,"target":p["url"],"repository":{"full_name":repo(p)},"subject":{"type":"PullRequest","title":p["title"]}});
+                self.notify_event(event, &notice);
+                self.notifications.local.insert(0, notice);
             }
         }
         self.notifications.local.truncate(50);
@@ -249,6 +287,7 @@ impl Board {
                 .is_some_and(|old| old.get(&id) != Some(&updated))
             {
                 keys.push(key);
+                self.notify_event(key, n);
             }
             current.insert(id, updated);
         }
@@ -270,9 +309,6 @@ impl Board {
             .cloned()
             .collect();
         items.sort_by(|a, b| text(b, "updated_at").cmp(text(a, "updated_at")));
-        if menu.history.record(&items).is_err() {
-            self.error = Some("Could not save activity history.");
-        }
         menu.items = V::Array(items);
     }
 }
@@ -283,7 +319,6 @@ pub(super) struct Menu {
     over_list: bool,
     close_timer: Option<gpui::Task<()>>,
     pub items: V,
-    pub history: History,
     remote: Vec<V>,
     local: Vec<V>,
     previous: Option<Overview>,
@@ -419,6 +454,14 @@ impl Board {
             });
         })
         .detach();
+    }
+    pub(super) fn read_notification(&mut self, thread: String, cx: &mut Context<Self>) {
+        self.mark_notification(Some(thread), cx)
+    }
+    pub(super) fn open_notifications(&mut self, cx: &mut Context<Self>) {
+        self.notifications.open = true;
+        self.refresh_notifications(cx);
+        cx.notify();
     }
     pub(super) fn close_notifications(&mut self, cx: &mut Context<Self>) {
         let menu = &mut self.notifications;
@@ -637,66 +680,4 @@ fn cues_are_complete_pcm_waves() {
         u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize,
         data.len() - 44
     );
-}
-
-#[derive(Default)]
-pub(super) struct History {
-    path: Option<std::path::PathBuf>,
-    rows: Vec<V>,
-    dirty: bool,
-}
-impl History {
-    pub(super) fn load(path: std::path::PathBuf) -> Self {
-        let rows = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        Self {
-            path: Some(path),
-            rows,
-            dirty: false,
-        }
-    }
-    fn record(&mut self, items: &[V]) -> std::io::Result<()> {
-        let Some(path) = &self.path else {
-            return Ok(());
-        };
-        for n in items {
-            if self.rows.iter().any(|r| {
-                r["id"] == n["id"]
-                    && r["updated_at"] == n["updated_at"]
-                    && r["reason"] == n["reason"]
-            }) {
-                continue;
-            }
-            self.rows.push(json!({"id":n["id"],"updated_at":n["updated_at"],"reason":n["reason"],
- "repository":{"full_name":n["repository"]["full_name"],"html_url":n["repository"]["html_url"]},
- "subject":{"title":n["subject"]["title"],"type":n["subject"]["type"],"url":n["subject"]["url"],"latest_comment_url":n["subject"]["latest_comment_url"]},"target":n["target"]}));
-            self.dirty = true;
-        }
-        if self.dirty {
-            self.rows
-                .sort_by(|a, b| text(b, "updated_at").cmp(text(a, "updated_at")));
-            self.rows.truncate(250);
-            let dir = path.parent().unwrap();
-            std::fs::create_dir_all(dir)?;
-            let tmp = tempfile::NamedTempFile::new_in(dir)?;
-            serde_json::to_writer(tmp.as_file(), &self.rows)?;
-            tmp.persist(path)?;
-            self.dirty = false;
-        }
-        Ok(())
-    }
-}
-#[test]
-fn history_survives_read_and_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("activity.json");
-    let mut h = History::load(path.clone());
-    let n = json!({"id":"42","updated_at":"2026","reason":"mention","private":"secret"});
-    h.record(&[n.clone(), n]).unwrap();
-    h.record(&[]).unwrap();
-    let h = History::load(path);
-    assert_eq!(h.rows.len(), 1);
-    assert!(h.rows[0].get("private").is_none());
 }

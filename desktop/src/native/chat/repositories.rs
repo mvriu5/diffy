@@ -106,6 +106,7 @@ impl Board {
             .gap(px(12.))
             .p(px(22.))
             .id("repository-folders")
+            .track_scroll(&self.settings_search.scroll)
             .overflow_y_scroll();
         let scan = submit("Scan directory", self.accent, false)
             .id("scan")
@@ -128,7 +129,7 @@ impl Board {
         let folders = settings::group()
             .child(heading("Local repositories"))
             .child(label(help, MUTED, 13.).whitespace_normal())
-            .child(row().gap(px(8.)).child(scan).child(locate))
+            .child(self.setting("scan", row().gap(px(8.)).child(scan).child(locate), cx))
             .child(
                 label("Clone from GitHub", FG, 13.)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -137,10 +138,14 @@ impl Board {
                     .border_color(rgb(LINE)),
             )
             .child(
-                row()
-                    .gap(px(8.))
-                    .child(div().flex_1().min_w_0().child(self.input(Field::RepoName)))
-                    .child(clone),
+                self.setting(
+                    "clone",
+                    row()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(self.input(Field::RepoName)))
+                        .child(clone),
+                    cx,
+                ),
             )
             .when(!self.chat.status.is_empty(), |el| {
                 el.child(

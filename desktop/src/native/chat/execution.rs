@@ -433,6 +433,9 @@ impl Board {
                                             }
                                             if !b.preferences.muted.contains("chat-done") {
                                                 b.chat.completed.insert(id);
+                                                if !needs_input {
+                                                    b.notify_chat(id, toasts::Kind::Reply);
+                                                }
                                             }
                                             if b.preferences.chat_sound && !needs_input {
                                                 notifications::sound();

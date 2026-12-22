@@ -45,6 +45,7 @@ impl Board {
             Field::HatchName => &mut self.docker.resource,
             Field::HatchPath => &mut self.docker.directory,
             Field::NotesSearch => &mut self.notes.query,
+            Field::SettingsSearch => &mut self.settings_search.query,
             Field::Title => &mut self.form.title,
             Field::Body => &mut self.form.body,
             Field::Comment => &mut self.comment.body,
@@ -67,6 +68,7 @@ impl Board {
         match field {
             Field::AgentSummary => self.save_chat(),
             Field::Palette => self.filter_palette(),
+            Field::SettingsSearch => self.settings_search.changed(),
             Field::CommitMessage => self.chat_mut().edit_commit_message(),
             Field::Prompt if self.chat_mut().can_pick_context() => {
                 self.chat_mut().prompt.pop();

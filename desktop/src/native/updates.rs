@@ -36,7 +36,7 @@ fn version(raw: &str) -> Option<[u32; 3]> {
     }
     parts.next().is_none().then_some(v)
 }
-fn supported() -> bool {
+pub(super) fn supported() -> bool {
     #[cfg(windows)]
     {
         cfg!(target_arch = "x86_64") && pip::taskbar::unpackaged()
@@ -254,7 +254,8 @@ impl Board {
         let mut group = settings::group().child(label(format!("Diffy {CURRENT}"), FG, 14.));
         #[cfg(any(windows, target_os = "macos"))]
         if self.tray.is_some() {
-            group = group.child(
+            group = group.child(self.setting(
+                "tray",
                 preferences::pref_row("Keep running in tray when closed").child(
                     self.preference_toggle(
                         "tray".into(),
@@ -263,7 +264,8 @@ impl Board {
                         cx,
                     ),
                 ),
-            );
+                cx,
+            ));
         }
         if !supported() {
             return group.child(label(
@@ -272,14 +274,16 @@ impl Board {
                 12.,
             ));
         }
-        group = group.child(
+        group = group.child(self.setting(
+            "auto-update",
             preferences::pref_row("Check for updates automatically").child(self.preference_toggle(
                 "auto-update".into(),
                 self.preferences.automatic_updates,
                 |p| p.automatic_updates = !p.automatic_updates,
                 cx,
             )),
-        );
+            cx,
+        ));
         let mut actions = row().gap(px(8.)).flex_wrap();
         if !self.updates.busy {
             actions = actions.child(

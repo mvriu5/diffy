@@ -69,12 +69,7 @@ impl Board {
                         "show" | "quit" => {}
                         _ => return,
                     }
-                    b.backgrounded = false;
-                    #[cfg(windows)]
-                    win::show(window, true);
-                    cx.activate(true);
-                    window.activate_window();
-                    cx.notify();
+                    b.bring_forward(window, cx);
                 });
                 if result.is_err() {
                     break;

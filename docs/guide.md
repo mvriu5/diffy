@@ -183,15 +183,27 @@ opens the history. The **More** dropdown on issues and PRs offers Copy link and,
 Open PRs show **Merge** even when it is disabled. Hover over the disabled
 button to see why, for example a missing required review or a merge conflict.
 A PR without checks can still be merged if GitHub reports it is ready.
-The confirmation dialog warns about pending or failed checks. Diffy uses
-the preferred enabled merge method automatically. Merging or closing a PR
+Drafts and outdated branches offer **Ready for review** and **Update branch**.
+The merge dialog warns about pending or failed checks and lets you pick the
+method, edit the commit message and delete the branch. **Enable auto-merge**
+waits for open requirements. Merging or closing a PR
 immediately removes it from the dashboard and restores it if the request fails. GitHub enforces branch rules when you confirm.
 Diff views render the visible lines as you scroll.
 
 - Choose **Review next PR** in the command palette to open the most recently updated review request, prioritizing ready PRs over drafts.
 - Find pull requests assigned to you for review, inspect files and comment on selected lines
+- Click or drag lines to comment. Comments appear below their line, and those without a visible line at the top of the file.
+- Tick **Viewed** (`V`) to track progress. GitHub unticks files that change.
+- **Split** shows old and new side by side, **Hide whitespace** hides whitespace-only changes, and the blue bars reveal more lines.
+- Ctrl+F (Cmd+F on macOS) searches the file or all files.
+- **Since my last review** shows only newer changes.
+- Edit your own comments in place (Ctrl/Cmd+Enter saves, Escape keeps the draft) and add reactions.
+- Change labels and assignees with the pencil in the detail view.
 
 The interface is in English.
+
+Restart failed jobs, a single job or everything, cancel a run, or choose
+**Run workflow** to start one manually.
 
 Choose **Diagnose locally** on a failed job in Actions or a failed PR
 pipeline to see likely causes, matching log lines and troubleshooting steps.

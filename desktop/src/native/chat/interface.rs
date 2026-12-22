@@ -113,6 +113,114 @@ fn source_url(query: &str, kind: Option<bool>) -> Option<String> {
     }
     Some(url)
 }
+
+/// One answer, split at tables and code blocks.
+enum Part {
+    Text(std::ops::Range<usize>),
+    Table(usize, Table),
+    Code(CodeBlock),
+}
+struct CodeBlock {
+    span: std::ops::Range<usize>,
+    lang: String,
+    code: Arc<String>,
+}
+
+fn split(body: &str) -> Vec<Part> {
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+    let mut out = vec![];
+    let mut offset = 0;
+    let mut code = None;
+    let mut table = Table::default();
+    for (event, span) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::Table(_) | Tag::CodeBlock(_))) && span.start > offset {
+            out.push(Part::Text(offset..span.start));
+        }
+        if let Event::Start(Tag::Table(align)) = event {
+            table = Table::new(align);
+            continue;
+        }
+        if !table.align.is_empty() {
+            if matches!(event, Event::End(TagEnd::Table)) {
+                offset = span.end;
+                out.push(Part::Table(span.start, std::mem::take(&mut table)));
+            } else {
+                table.push(event);
+            }
+            continue;
+        }
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let lang = match kind {
+                    CodeBlockKind::Fenced(tag) => tag.into_string(),
+                    _ => String::new(),
+                };
+                code = Some((lang, String::new()));
+            }
+            Event::Text(s) => {
+                if let Some((_, code)) = &mut code {
+                    code.push_str(&s);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                offset = span.end;
+                let (lang, code) = code.take().unwrap_or_default();
+                out.push(Part::Code(CodeBlock {
+                    span,
+                    lang,
+                    code: Arc::new(code),
+                }));
+            }
+            _ => {}
+        }
+    }
+    if offset < body.len() {
+        out.push(Part::Text(offset..body.len()));
+    }
+    out
+}
+
+type Parts = std::cell::RefCell<markdown::Cache<Vec<Part>>>;
+thread_local! {
+    static PARTS: Parts = std::cell::RefCell::new(markdown::Cache::new(6 << 20));
+    static LIVE_PARTS: Parts = std::cell::RefCell::new(markdown::Cache::new(1 << 18));
+}
+fn parts(body: &str, live: bool) -> std::rc::Rc<Vec<Part>> {
+    if live { &LIVE_PARTS } else { &PARTS }.with_borrow_mut(|cache| cache.get(body, split))
+}
+#[cfg(test)]
+pub(super) fn clear_cache() {
+    PARTS.with_borrow_mut(markdown::Cache::clear);
+    LIVE_PARTS.with_borrow_mut(markdown::Cache::clear);
+}
+
+#[test]
+fn answers_split_into_text_tables_and_code() {
+    let body =
+        "Intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nBetween\n\n```rust\nfn a() {}\n```\n\nEnd ✓";
+    let parts = split(body);
+    let [
+        Part::Text(intro),
+        Part::Table(_, table),
+        Part::Text(between),
+        Part::Code(code),
+        Part::Text(end),
+    ] = parts.as_slice()
+    else {
+        panic!("unexpected parts");
+    };
+    assert_eq!(body[intro.clone()].trim(), "Intro");
+    assert_eq!(table.rows, [["A", "B"], ["1", "2"]]);
+    assert_eq!(body[between.clone()].trim(), "Between");
+    assert_eq!(
+        (code.lang.as_str(), code.code.as_str()),
+        ("rust", "fn a() {}\n")
+    );
+    assert_eq!(body[end.clone()].trim(), "End ✓");
+    assert_eq!(end.end, body.len());
+    assert!(split("").is_empty());
+}
+
 impl Board {
     pub(crate) fn dismiss_chat_popup(&mut self, cx: &mut Context<Self>) -> bool {
         if self.panel.is_empty()
@@ -137,7 +245,7 @@ impl Board {
         }
         false
     }
-    fn user_message(&self, thread: &Thread, idx: usize, cx: &mut Context<Self>) -> Div {
+    pub(super) fn user_message(&self, thread: &Thread, idx: usize, cx: &mut Context<Self>) -> Div {
         let thread_id = thread.id;
         let (text, attachments, queued) = if let Some(turn) = thread.turns.get(idx) {
             (&turn.text, turn.attachment_names.as_slice(), false)
@@ -178,7 +286,7 @@ impl Board {
                 bubble.child(files)
             })
             .child(label(text.clone(), FG, 14.).whitespace_normal())
-            .when(queued, |bubble| bubble.child(muted("In Warteschlange")))
+            .when(queued, |bubble| bubble.child(muted("Queued")))
             .bg(rgb(self.accent.dark))
             .rounded(px(12.))
             .py(px(10.))
@@ -218,7 +326,7 @@ impl Board {
             )
     }
 
-    fn response(
+    pub(super) fn response(
         &self,
         thread: &Thread,
         index: usize,
@@ -523,86 +631,56 @@ impl Board {
         tail: Option<(&Thread, usize, bool)>,
         cx: &mut Context<Self>,
     ) -> Div {
-        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
         let streaming = tail.is_some_and(|(_, _, live)| live);
         let mut answer = col().gap(px(10.)).min_w_0();
-        let mut offset = 0;
-        let mut code = String::new();
-        let mut lang = String::new();
-        let mut in_code = false;
-        let mut table = Table::default();
-        for (event, span) in
-            Parser::new_ext(body, pulldown_cmark::Options::ENABLE_TABLES).into_offset_iter()
-        {
-            if let Event::Start(Tag::Table(align)) = &event {
-                if span.start > offset {
+        let parts = parts(body, streaming);
+        for part in parts.iter() {
+            match part {
+                Part::Text(range) if range.end < body.len() => {
                     answer = answer.child(markdown::selectable(
                         self,
-                        &format!("{key}-{offset}"),
-                        &body[offset..span.start],
+                        &format!("{key}-{}", range.start),
+                        &body[range.clone()],
                         None,
                         cx,
                     ));
                 }
-                table = Table::new(align.clone());
-                continue;
-            }
-            if !table.align.is_empty() {
-                if matches!(event, Event::End(TagEnd::Table)) {
-                    offset = span.end;
-                    answer = answer.child(std::mem::take(&mut table).render(
+                Part::Text(range) => {
+                    answer = answer.child(markdown::stream_text(
                         self,
-                        &format!("{key}-table-{}", span.start),
+                        &format!("{key}-{}", range.start),
+                        &body[range.clone()],
+                        None,
+                        tail.filter(|(t, _, live)| {
+                            *live && !t.partial.active && !cx.reduce_motion()
+                        })
+                        .and_then(|(t, _, _)| t.studio.delta),
+                        streaming,
                         cx,
                     ));
-                } else {
-                    table.push(event);
                 }
-                continue;
-            }
-            match event {
-                Event::Start(Tag::CodeBlock(kind)) => {
-                    if span.start > offset {
-                        answer = answer.child(markdown::selectable(
-                            self,
-                            &format!("{key}-{offset}"),
-                            &body[offset..span.start],
-                            None,
-                            cx,
-                        ));
-                    }
-                    lang = match kind {
-                        pulldown_cmark::CodeBlockKind::Fenced(tag) => tag.into_string(),
-                        _ => String::new(),
-                    };
-                    in_code = true;
+                Part::Table(start, table) => {
+                    answer = answer.child(table.render(self, &format!("{key}-table-{start}"), cx));
                 }
-                Event::Text(s) if in_code => code.push_str(&s),
-                Event::End(TagEnd::CodeBlock) => {
-                    offset = span.end;
-                    if lang == "diffy"
-                        && let Some(view) = doc.inline(
-                            base + span.start,
-                            self,
-                            &format!("{key}-component-{}", span.start),
-                            cx,
-                        )
+                Part::Code(block) => {
+                    let start = block.span.start;
+                    if block.lang == "diffy"
+                        && let Some(view) =
+                            doc.inline(base + start, self, &format!("{key}-component-{start}"), cx)
                     {
                         answer = answer.child(view);
-                        code.clear();
-                        in_code = false;
                         continue;
                     }
                     if streaming
-                        && lang == "diffy"
-                        && !body[span.clone()].trim_end().ends_with("\x60\x60\x60")
+                        && block.lang == "diffy"
+                        && !body[block.span.clone()]
+                            .trim_end()
+                            .ends_with("\x60\x60\x60")
                     {
                         answer = answer.child(motion::activity("Building preview…"));
-                        code.clear();
-                        in_code = false;
                         continue;
                     }
-                    let id = format!("{key}-code-{}", span.start);
+                    let id = format!("{key}-code-{start}");
                     let bar = row()
                         .justify_between()
                         .px(px(10.))
@@ -610,13 +688,16 @@ impl Board {
                         .id(gpui::SharedString::from(format!("drag-{id}")))
                         .cursor(gpui::CursorStyle::OpenHand)
                         .on_drag(
-                            flow::Source::Logs(format!("Snippet · {lang}"), Arc::new(code.clone())),
+                            flow::Source::Logs(
+                                format!("Snippet · {}", block.lang),
+                                block.code.clone(),
+                            ),
                             flow::drag,
                         )
-                        .child(label(lang.clone(), MUTED, 12.).truncate())
+                        .child(label(block.lang.clone(), MUTED, 12.).truncate())
                         .child(self.copy_button(
                             id.clone(),
-                            code.clone(),
+                            block.code.to_string(),
                             gpui::SharedString::from(id.clone()),
                             cx,
                         ));
@@ -627,7 +708,7 @@ impl Board {
                         .overflow_scroll()
                         .font_family("Geist Mono")
                         .text_size(px(12.));
-                    for (line_no, line) in code.lines().enumerate() {
+                    for (line_no, line) in block.code.lines().enumerate() {
                         let row = div()
                             .flex_none()
                             .whitespace_nowrap()
@@ -640,22 +721,8 @@ impl Board {
                         };
                     }
                     answer = answer.child(card().child(bar).child(lines));
-                    code.clear();
-                    in_code = false;
                 }
-                _ => {}
             }
-        }
-        if offset < body.len() {
-            answer = answer.child(markdown::stream_text(
-                self,
-                &format!("{key}-{offset}"),
-                &body[offset..],
-                None,
-                tail.filter(|(t, _, live)| *live && !t.partial.active && !cx.reduce_motion())
-                    .and_then(|(t, _, _)| t.studio.delta),
-                cx,
-            ));
         }
         if streaming {
             if !self.conversation().partial.active {
@@ -1819,6 +1886,11 @@ impl Board {
     pub(super) fn scroll_chat_end(&self) {
         if let Some(page) = self.tabs.current() {
             let scroll = &page.scroll;
+            self.conversation()
+                .studio
+                .track
+                .borrow_mut()
+                .go(timeline::Goal::End);
             scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
             scroll.scroll_to_bottom()
         }
@@ -2071,6 +2143,9 @@ impl Board {
     pub(crate) fn chat_page(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let mut page = col().w_full().max_w(px(820.)).mx_auto().gap(px(16.));
+        if let Some(message) = self.chat.unreadable {
+            page = page.child(error_notice(message));
+        }
         if self.tabs.chat_id().is_some() && t.id == 0 {
             return page.child(muted(
                 "This conversation is unavailable. Open Chat to start another.",
@@ -2157,72 +2232,7 @@ impl Board {
             }
             return page;
         }
-        if let Some(parent) = &t.parent
-            && let Some(chat) = self.chat.get(parent.id)
-        {
-            page = page.child(self.related_chat(chat, "Parent chat", cx));
-        }
-        let mut pending = 0;
-        for (idx, turn) in t.turns.iter().enumerate() {
-            if turn.user && turn.sent_at.is_some() {
-                pending += 1;
-                continue;
-            }
-            let messages = &t.turns[idx - pending..idx];
-            pending = 0;
-            if turn.user {
-                // A failed or interrupted run may have no assistant response.
-                for i in idx - messages.len()..idx {
-                    page = page.child(self.user_message(t, i, cx));
-                }
-                page = page.child(self.user_message(t, idx, cx));
-                if let Some(preview) = &turn.preview
-                    && !(idx + 1 == t.turns.len() && t.cancel.is_some())
-                {
-                    page = page.child(preview.render(false));
-                }
-            } else {
-                page = page.child(self.response(t, idx, messages, cx));
-                if let Some(draft) = t.review_draft.as_ref().filter(|d| d.turn == idx) {
-                    page = page.child(self.agent_review_panel(t, draft, cx));
-                }
-                for child in self.chat.store.threads.iter().rev().filter(|child| {
-                    child
-                        .parent
-                        .as_ref()
-                        .is_some_and(|p| p.id == t.id && p.turn == idx)
-                }) {
-                    let status = if child.busy {
-                        "Running"
-                    } else if child.needs_attention {
-                        "Needs attention"
-                    } else if child.turns.last().is_some_and(|turn| !turn.user) {
-                        "Finished"
-                    } else {
-                        "Stopped"
-                    };
-                    page = page.child(self.related_chat(child, status, cx));
-                }
-            }
-        }
-        let messages = &t.turns[t.turns.len() - pending..];
-        if t.busy && t.cancel.is_some() {
-            page = page.child(self.response(t, t.turns.len(), messages, cx));
-            if let Some(preview) = t.turns.last().and_then(|turn| turn.preview.as_ref()) {
-                page = page.child(preview.render(true));
-            }
-        } else {
-            for i in t.turns.len() - pending..t.turns.len() {
-                page = page.child(self.user_message(t, i, cx));
-            }
-        }
-        if let Some(card) = self.comparison_card(t, cx) {
-            page = page.child(card)
-        }
-        for i in 0..t.queued.len() {
-            page = page.child(self.queue_row(t, i, cx));
-        }
-        page
+        page.child(self.timeline(t, cx))
     }
 }
 
@@ -2289,13 +2299,13 @@ impl Table {
             _ => {}
         }
     }
-    fn render(self, board: &Board, key: &str, cx: &mut Context<Board>) -> Div {
+    fn render(&self, board: &Board, key: &str, cx: &mut Context<Board>) -> Div {
         use pulldown_cmark::Alignment;
         let mut grid = col()
             .min_w(px(140. * self.align.len() as f32))
             .w_full()
             .flex_none();
-        for (i, cells) in self.rows.into_iter().enumerate() {
+        for (i, cells) in self.rows.iter().enumerate() {
             let mut line = div()
                 .flex()
                 .flex_none()

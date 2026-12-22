@@ -384,7 +384,7 @@ impl Board {
                     d.sending = false;
                     d.submitted = result.is_ok();
                     d.error = result.err();
-                    b.save_chat();
+                    b.save_chat_now();
                 }
                 if result.is_ok() {
                     b.refresh(cx);

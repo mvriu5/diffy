@@ -226,7 +226,7 @@ impl Board {
                 if action == Action::RenameBranch {
                     b.chat.other_watch = None;
                 }
-                b.save_chat();
+                b.save_chat_now();
                 if let Some(update) = pull_update {
                     b.request_stale_reviews(&update.0, &update.1, cx);
                 }

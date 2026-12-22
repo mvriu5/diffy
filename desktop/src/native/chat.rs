@@ -34,7 +34,9 @@ mod picker;
 pub(super) mod preview_server;
 mod projects;
 mod repositories;
+mod storage;
 mod studio;
+mod timeline;
 mod worktree;
 use projects::{Project, Tree};
 
@@ -73,6 +75,8 @@ impl PrTask {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Turn {
+    #[serde(skip)]
+    stored: storage::Stored,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     interrupted: bool,
     // Position in the following assistant response when this live message was sent.
@@ -198,6 +202,9 @@ pub(super) struct Thread {
     moved: Option<(usize, usize, std::time::Instant)>,
     #[serde(skip)]
     queued: std::collections::VecDeque<QueuedPrompt>,
+    /// Attachment names from before a restart, until the chat mentions them.
+    #[serde(skip)]
+    lost_files: Vec<String>,
 }
 struct LiveInput {
     effort: String,
@@ -205,6 +212,8 @@ struct LiveInput {
     model: String,
     inbox: ai::chat_cli::Followups,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct QueuedPrompt {
     effort: String,
     provider: String,
@@ -238,6 +247,7 @@ impl Thread {
             return None;
         }
         Some(Turn {
+            stored: Default::default(),
             interrupted: true,
             user: false,
             text: p.text.clone(),
@@ -325,7 +335,9 @@ struct Store {
     last_model: Option<(String, String)>,
     #[serde(default)]
     editor: String,
+    #[serde(default)]
     projects: Vec<Project>,
+    #[serde(default)]
     threads: Vec<Thread>,
 }
 #[derive(Default)]
@@ -333,6 +345,12 @@ pub(super) struct State {
     #[cfg(windows)]
     dictation: Option<dictation::Recording>,
     file: PathBuf,
+    db: Option<storage::Database>,
+    storage_watch: Option<gpui::Task<()>>,
+    unsent: u64,
+    unsent_timer: Option<gpui::Task<()>>,
+    /// Why the saved history could not be opened. Nothing is written then.
+    unreadable: Option<&'static str>,
     store: Store,
     draft: Thread,
     watch: Option<worktree::Watch>,
@@ -355,6 +373,9 @@ impl Drop for State {
             if let Some(c) = &t.cancel {
                 c.store(true, Ordering::Relaxed);
             }
+        }
+        if self.db.is_some() {
+            let _ = self.save();
         }
     }
 }
@@ -470,20 +491,30 @@ impl State {
     pub fn load(file: PathBuf) -> Self {
         let mut state = Self::default();
         state.editors = editor::detect();
-        if let Ok(bytes) = std::fs::read(&file) {
-            match serde_json::from_slice(&bytes) {
-                Ok(v) => state.store = v,
-                Err(_) => {
-                    state.status =
-                        "Cannot read chat history. Back up the chat file and restart.".into();
-                    return state;
-                }
+        match storage::Database::open(&file) {
+            Ok(loaded) => {
+                state.db = Some(loaded.db);
+                state.store = loaded.store;
+                state.draft = loaded.draft;
+            }
+            Err(error) => {
+                eprintln!("Diffy: chat history unavailable: {error}");
+                let message = "Cannot read chat history. Back up the chat files and restart.";
+                state.status = message.into();
+                state.unreadable = Some(message);
+                return state;
             }
         }
-        for t in &mut state.store.threads {
+        for t in state.store.threads.iter_mut().chain([&mut state.draft]) {
             if let Some(answer) = t.paused_answer.take() {
                 t.turns.push(answer)
             }
+            if !t.lost_files.is_empty()
+                && let Some(db) = &mut state.db
+            {
+                db.forget_unsent(t.id);
+            }
+            t.restore_unsent();
         }
         state.file = file;
         state
@@ -499,16 +530,22 @@ impl State {
     pub(super) fn stop_dictation(&mut self) {
         self.dictation = None;
     }
-    pub(super) fn save(&self) -> std::io::Result<()> {
-        let dir = self
-            .file
+    /// Returns once every change so far is committed.
+    pub(super) fn save(&mut self) -> std::io::Result<()> {
+        self.file
             .parent()
             .ok_or_else(|| std::io::Error::other("Missing chat directory"))?;
-        std::fs::create_dir_all(dir)?;
-        let f = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(f.as_file(), &self.store)?;
-        f.persist(&self.file)?;
-        Ok(())
+        let saved = self
+            .db
+            .as_mut()
+            .is_some_and(|db| db.write(&mut self.store, &mut self.draft, true));
+        saved
+            .then_some(())
+            .ok_or_else(|| std::io::Error::other("Could not write chat history"))
+    }
+    /// Saves before the window closes. Without an open history there is nothing to keep.
+    pub(super) fn flush(&mut self) -> bool {
+        self.db.is_none() || self.save().is_ok()
     }
     fn delete_thread(&mut self, id: u64) -> std::io::Result<bool> {
         let Some(index) = self
@@ -546,6 +583,7 @@ enum Action {
     Pr { draft: bool },
     Remove,
 }
+const SAVE_FAILED: &str = "Could not save chat history or repository mappings.";
 enum Event {
     ProjectStatus(bool),
     Tree(Tree),
@@ -596,9 +634,16 @@ impl Board {
             .detach();
         }
     }
+    /// Writes changes in the background. Use `save_chat_now` when a lost write would
+    /// misreport something that already happened outside this chat.
     pub(super) fn save_chat(&mut self) {
+        if !self.chat.queue_save() {
+            self.error = Some(SAVE_FAILED);
+        }
+    }
+    pub(super) fn save_chat_now(&mut self) {
         if self.chat.save().is_err() {
-            self.error = Some("Could not save chat history or repository mappings.");
+            self.error = Some(SAVE_FAILED);
         }
     }
     pub(super) fn chat_mut(&mut self) -> &mut Thread {

@@ -506,7 +506,7 @@ impl Board {
                         linked_issue,
                         text(&created, "html_url"),
                     ) {
-                        b.save_chat();
+                        b.save_chat_now();
                     }
                     b.push_generation += 1;
                     b.pushes.retain(|p| p.repo != repo_name || p.branch != head);

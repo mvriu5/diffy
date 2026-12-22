@@ -14,6 +14,7 @@ pub(super) struct Scene {
     pub index: Option<(PathBuf, std::collections::BTreeMap<String, Vec<String>>)>,
     pub anchors: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<usize, f32>>>,
     pub scroll: std::cell::Cell<Option<(f32, f32, Instant)>>,
+    pub track: std::rc::Rc<std::cell::RefCell<timeline::Track>>,
 }
 impl Scene {
     pub fn begin(&mut self) {
@@ -820,12 +821,12 @@ impl Board {
             .rfind(|(_, v)| **v <= y + 45.)
             .map(|(&i, _)| i);
         let stride = anchors.len().div_ceil(22).max(1);
-        for (&i, &pos) in anchors.iter().step_by(stride) {
+        for &i in anchors.keys().step_by(stride) {
             let Some(turn) = t.turns.get(i).filter(|t| t.user) else {
                 continue;
             };
             let text = turn.text.chars().take(64).collect::<String>();
-            let scroll = scroll.clone();
+            let track = t.studio.track.clone();
             let current = active == Some(i);
             map = map.child(
                 row()
@@ -847,7 +848,7 @@ impl Board {
                     })
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.conversation().studio.scroll.set(None);
-                        scroll.set_offset(gpui::point(px(0.), px(-(pos - 16.).clamp(0., max))));
+                        track.borrow_mut().go(timeline::Goal::Turn(i));
                         cx.notify()
                     })),
             );

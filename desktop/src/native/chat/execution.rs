@@ -412,6 +412,7 @@ impl Board {
                                         }
                                         t.files.clear();
                                         t.turns.push(Turn {
+                                            stored: Default::default(),
                                             interrupted: false,
                                             sent_at: None,
                                             components: Arc::new(document).into(),

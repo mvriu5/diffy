@@ -16,8 +16,10 @@ fn background_window_reopens_and_exits_after_save() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("chat.json");
-    let path = file.clone();
+    let path = dir.path().join("chat.json");
+    let file = path.clone();
+    let timeout = Arc::new(AtomicBool::new(false));
+    let expired = timeout.clone();
     gpui_platform::application().run(move |cx| {
         let opened = cx.open_window(
             WindowOptions {
@@ -31,7 +33,7 @@ fn background_window_reopens_and_exits_after_save() {
                         ..Default::default()
                     };
                     board.watch_chat_input(window, cx);
-                    board.chat.file = path;
+                    board.chat = State::load(path);
                     board.chat.store.threads.push(Thread {
                         id: 17,
                         busy: true,
@@ -78,12 +80,13 @@ fn background_window_reopens_and_exits_after_save() {
                 })
                 .unwrap();
             executor.timer(Duration::from_secs(3)).await;
+            expired.store(true, Ordering::Relaxed);
             cx.update(|cx| cx.quit());
         })
         .detach();
     });
     assert!(
-        file.exists(),
+        !timeout.load(Ordering::Relaxed) && State::load(file).get(17).is_some(),
         "window did not reopen and finish the session"
     );
 }
@@ -257,12 +260,13 @@ fn pause_preserves_live_answer_and_restores_once_after_restart() {
     assert_eq!(t.partial.text, text);
     state.store.threads.push(t);
     state.save().unwrap();
-    assert!(
-        !std::fs::read_to_string(&file)
-            .unwrap()
-            .contains("local-only")
-    );
-    let restored = State::load(file.clone());
+    assert!(std::fs::read_dir(dir.path()).unwrap().all(|entry| {
+        let path = entry.unwrap().path();
+        // The shared-memory index holds no text and stays locked.
+        path.to_string_lossy().ends_with("-shm")
+            || !String::from_utf8_lossy(&std::fs::read(path).unwrap()).contains("local-only")
+    }));
+    let mut restored = State::load(file.clone());
     restored.save().unwrap();
     let next = State::load(file);
     let recovered = next.get(17).unwrap();

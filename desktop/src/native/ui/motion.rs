@@ -2,6 +2,20 @@ use super::*;
 use gpui::{Animation, AnimationExt};
 use std::time::Duration;
 
+thread_local! { static SETTLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Builds content that was already shown once, without its entrance animations.
+pub(crate) fn settled<T>(value: bool, build: impl FnOnce() -> T) -> T {
+    let before = SETTLED.replace(value);
+    let view = build();
+    SETTLED.set(before);
+    view
+}
+/// Animation progress, or the end of it for settled content.
+pub(crate) fn entrance() -> impl Fn(f32) -> f32 + 'static {
+    let settled = SETTLED.get();
+    move |t| if settled { 1. } else { t }
+}
+
 pub(crate) const HOVER_MS: u64 = 120;
 pub(crate) const COLOR_MS: u64 = 120;
 pub(crate) const FOLD_MS: u64 = 180;
@@ -422,11 +436,12 @@ pub(crate) fn bell(icon: gpui::Svg, seq: usize) -> impl IntoElement {
     )
 }
 pub(crate) fn tick(color: u32) -> impl IntoElement {
+    let at = entrance();
     div().size(px(16.)).child(
         div()
             .overflow_hidden()
             .child(icon("check", color).flex_none())
-            .with_animation("tick", ease(180), |el, t| el.w(px(16. * t))),
+            .with_animation("tick", ease(180), move |el, t| el.w(px(16. * at(t)))),
     )
 }
 pub(crate) fn chip(name: &'static str, index: usize, view: Div) -> impl IntoElement {
@@ -557,11 +572,12 @@ pub(crate) fn progress(id: &'static str, amount: f32, color: u32) -> impl IntoEl
 }
 pub(crate) fn row_entry(i: usize, line: Div) -> impl IntoElement {
     let wait = i.min(9) as f32 * 22.;
+    let at = entrance();
     line.with_animation(
         ("table-row", i),
         Animation::new(Duration::from_millis(wait as u64 + 160)),
         move |el, t| {
-            let p = ((t * (wait + 160.) - wait) / 160.).clamp(0., 1.);
+            let p = ((at(t) * (wait + 160.) - wait) / 160.).clamp(0., 1.);
             el.relative().top(px(4. * (1. - p))).opacity(p)
         },
     )

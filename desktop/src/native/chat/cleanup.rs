@@ -137,7 +137,7 @@ impl Board {
                         Ok(()) => {
                             t.worktree_removed();
                             b.tabs.close_changes(id);
-                            b.save_chat();
+                            b.save_chat_now();
                         }
                         Err(reason) => t.notice = format!("PR merged. Worktree kept. {reason}"),
                     }

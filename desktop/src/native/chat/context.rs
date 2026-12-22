@@ -507,6 +507,7 @@ fn link_validation() {
 fn latest_request_is_separate_from_multilingual_context() {
     let turns = [
         Turn {
+            stored: Default::default(),
             interrupted: false,
             sent_at: None,
             components: Default::default(),
@@ -518,6 +519,7 @@ fn latest_request_is_separate_from_multilingual_context() {
             text: "Hola".into(),
         },
         Turn {
+            stored: Default::default(),
             interrupted: false,
             sent_at: None,
             components: Default::default(),

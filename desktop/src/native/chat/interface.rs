@@ -708,12 +708,15 @@ impl Board {
                         .overflow_scroll()
                         .font_family("Geist Mono")
                         .text_size(px(12.));
-                    for (line_no, line) in block.code.lines().enumerate() {
+                    for (line_no, line) in review::code_block(&block.lang, &block.code)
+                        .into_iter()
+                        .enumerate()
+                    {
                         let row = div()
                             .flex_none()
                             .whitespace_nowrap()
                             .min_h(px(18.))
-                            .child(review::code_line(line));
+                            .child(line);
                         lines = if streaming && !cx.reduce_motion() {
                             lines.child(motion::chip("code-line", line_no, row))
                         } else {

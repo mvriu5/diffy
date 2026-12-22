@@ -146,6 +146,7 @@ impl Board {
                 })
             }));
         }
+        self.load_viewed(id, &item, &api, cx);
         let head = text(&item, "headRefOid").to_owned();
         let client = api.clone();
         let pull = item.clone();

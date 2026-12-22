@@ -46,6 +46,7 @@ impl Board {
             Field::HatchPath => &mut self.docker.directory,
             Field::NotesSearch => &mut self.notes.query,
             Field::SettingsSearch => &mut self.settings_search.query,
+            Field::DiffSearch => &mut self.tabs.review_mut().search.query,
             Field::Title => &mut self.form.title,
             Field::Body => &mut self.form.body,
             Field::Comment => &mut self.comment.body,
@@ -83,6 +84,7 @@ impl Board {
                 }
             }
             Field::IssueBlocker => self.search_blockers(cx),
+            Field::DiffSearch => self.search_diff(cx),
             _ => {}
         }
     }

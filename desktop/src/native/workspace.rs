@@ -24,7 +24,13 @@ pub(super) fn page_scroll_track(
     fade: Rc<Cell<ScrollFade>>,
     cx: &mut Context<Board>,
 ) -> impl IntoElement + use<> {
-    track(scroll, false, "page-track", Some(fade), cx)
+    track(
+        Scroller::Page(scroll.clone()),
+        false,
+        "page-track",
+        Some(fade),
+        cx,
+    )
 }
 
 pub(super) fn scroll_track(
@@ -33,19 +39,70 @@ pub(super) fn scroll_track(
     id: &'static str,
     cx: &mut Context<Board>,
 ) -> impl IntoElement + use<> {
+    track(Scroller::Page(scroll.clone()), horizontal, id, None, cx)
+}
+
+/// The diff scrolls its rows vertically and only the code inside them horizontally.
+pub(super) fn diff_track(
+    list: &gpui::ListState,
+    side: Option<(Rc<Cell<f32>>, f32)>,
+    id: &'static str,
+    cx: &mut Context<Board>,
+) -> impl IntoElement + use<> {
+    let horizontal = side.is_some();
+    let scroll = match side {
+        Some((x, max)) => Scroller::Code(list.clone(), x, max),
+        None => Scroller::Rows(list.clone()),
+    };
     track(scroll, horizontal, id, None, cx)
+}
+
+#[derive(Clone)]
+enum Scroller {
+    Page(gpui::ScrollHandle),
+    Rows(gpui::ListState),
+    Code(gpui::ListState, Rc<Cell<f32>>, f32),
+}
+impl Scroller {
+    fn bounds(&self) -> Bounds<gpui::Pixels> {
+        match self {
+            Self::Page(s) => s.bounds(),
+            Self::Rows(s) | Self::Code(s, ..) => s.viewport_bounds(),
+        }
+    }
+    fn max_offset(&self) -> gpui::Point<gpui::Pixels> {
+        match self {
+            Self::Page(s) => s.max_offset(),
+            Self::Rows(s) => s.max_offset_for_scrollbar(),
+            Self::Code(_, _, max) => gpui::point(px(*max), px(0.)),
+        }
+    }
+    fn offset(&self) -> gpui::Point<gpui::Pixels> {
+        match self {
+            Self::Page(s) => s.offset(),
+            Self::Rows(s) => s.scroll_px_offset_for_scrollbar(),
+            Self::Code(_, x, _) => gpui::point(px(-x.get()), px(0.)),
+        }
+    }
+    fn set_offset(&self, offset: gpui::Point<gpui::Pixels>) {
+        match self {
+            Self::Page(s) => s.set_offset(offset),
+            Self::Rows(s) => s.set_offset_from_scrollbar(offset),
+            Self::Code(_, x, _) => x.set(-f32::from(offset.x)),
+        }
+    }
 }
 
 // Paint after layout so the thumb follows the scroll offset even during wheel gestures.
 fn track(
-    scroll: &gpui::ScrollHandle,
+    scroll: Scroller,
     horizontal: bool,
     id: &'static str,
     fade: Option<Rc<Cell<ScrollFade>>>,
     cx: &mut Context<Board>,
 ) -> impl IntoElement + use<> {
     let handle = scroll.clone();
-    let metrics = move |s: &gpui::ScrollHandle| {
+    let metrics = move |s: &Scroller| {
         let bounds = s.bounds();
         let (view, max, off, origin) = if horizontal {
             (
@@ -111,7 +168,7 @@ fn track(
         },
     )
     .size_full();
-    let seek = move |s: &gpui::ScrollHandle, p: gpui::Point<gpui::Pixels>| {
+    let seek = move |s: &Scroller, p: gpui::Point<gpui::Pixels>| {
         let (max, thumb, travel, _, origin) = metrics(s);
         let at = f32::from(if horizontal { p.x } else { p.y });
         let value = px(-max * ((at - origin - 2. - thumb / 2.) / travel.max(1.)).clamp(0., 1.));
@@ -124,7 +181,7 @@ fn track(
         s.set_offset(offset);
     };
     let down = scroll.clone();
-    let drag = scroll.clone();
+    let drag = scroll;
     div()
         .id(id)
         .when(horizontal, |el| el.w_full().h(px(10.)).flex_none())
@@ -258,14 +315,23 @@ fn tree<'a>(files: &'a [V], folded: &HashSet<String>) -> Vec<TreeRow<'a>> {
     }
     entries
 }
+/// Folders before files, in the order of the tree.
+pub(super) fn arrange(files: Vec<V>) -> Vec<V> {
+    let mut root = Folder::default();
+    for f in files {
+        root.insert(f)
+    }
+    let mut sorted = vec![];
+    root.flatten(&mut sorted);
+    sorted
+}
 impl review::ReviewState {
     pub(super) fn set_files(&mut self, files: Vec<V>) {
-        let mut root = Folder::default();
-        for f in files {
-            root.insert(f)
-        }
-        self.files.clear();
-        root.flatten(&mut self.files);
+        self.since = None;
+        self.since_error = None;
+        self.merge_base = None;
+        self.files = arrange(files);
+        self.reset_view();
     }
     pub(super) fn reveal_file(&mut self) {
         if let Some(f) = self.files.get(self.file) {
@@ -309,6 +375,16 @@ impl Board {
                     })
                     .when(enabled, |el| {
                         el.on_click(cx.listener(move |b, _, _, cx| b.action(name, cx)))
+                    })
+                    .side_tip(format!("{name}-file"), self, cx, move || {
+                        tooltip_label(
+                            if name == "left" {
+                                "Previous file (←)"
+                            } else {
+                                "Next file (→)"
+                            },
+                            FG,
+                        )
                     }),
             );
         }
@@ -352,6 +428,7 @@ impl Board {
                 .hover(|s| s.bg(rgb(self.accent.dark)));
             list = list.child(if let Some(i) = file {
                 let active = i == self.tabs.review().file;
+                let viewed = self.viewed_box(("viewed", i), path, false, cx);
                 line.child(
                     entry
                         .id(("file", i))
@@ -370,6 +447,7 @@ impl Board {
                             cx.notify()
                         })),
                 )
+                .children(viewed)
             } else {
                 let path = path.to_owned();
                 let folded = self.tabs.review().folded.contains(&path);
@@ -471,13 +549,16 @@ impl Board {
         header = header.child(self.summary_panel(item, true, cx)).child(
             row()
                 .flex_none()
+                .flex_wrap()
                 .mt(px(20.))
                 .mb(px(12.))
                 .gap(px(CONTROL_GAP))
                 .child(label(format!("{n} files changed"), MUTED, 13.))
                 .child(label(format!("+{}", total("additions")), GREEN, 13.))
                 .child(label(format!("−{}", total("deletions")), RED, 13.))
+                .children(self.viewed_progress().map(|el| el.ml(px(8.))))
                 .child(div().flex_1())
+                .child(self.since_button(cx))
                 .when(self.tabs.review().selected.is_none(), |el| {
                     el.child(button("Submit review").id("finish").on_click(cx.listener(
                         |b, _, _, cx| {
@@ -489,7 +570,11 @@ impl Board {
                     )))
                 }),
         );
-        let page = page.child(header);
+        let state = self.tabs.review();
+        let page = page.child(header).children(self.since_notices()).when(
+            state.submitted && !state.unsaved() && state.selected.is_none(),
+            |el| el.child(success_notice("Review submitted to GitHub").mb(px(10.))),
+        );
         let Some(f) = self.tabs.review().files.get(self.tabs.review().file) else {
             return page.child("No files available.");
         };
@@ -501,16 +586,14 @@ impl Board {
                 .gap(px(8.))
                 .child(files.h(gpui::relative(0.28)).max_h(px(170.)).flex_none())
                 .child(diff)
-                .child(self.comments_panel(None, cx))
         } else {
             body.gap(px(20.))
                 .child(files.w(px((width * 0.18).clamp(180., 320.))).flex_none())
                 .child(diff)
-                .child(self.comments_panel(Some((width * 0.23).clamp(270., 380.)), cx))
         })
     }
 }
-/// The review page's shape while it loads: summary row, file tree, diff and comments.
+/// The review page's shape while it loads: summary row, file tree and diff.
 fn review_skeleton(width: f32, narrow: bool) -> Div {
     let summary = row()
         .flex_none()
@@ -596,21 +679,14 @@ fn review_skeleton(width: f32, narrow: bool) -> Div {
                 .child(bone(26., 12.)),
         )
         .child(lines);
-    let comments = col()
-        .flex_none()
-        .gap(px(GROUP_GAP))
-        .child(bone(80., 13.))
-        .child(bone(200., 11.));
     let body = div().flex().gap(px(20.));
     col().child(summary).child(if narrow {
         body.flex_col()
             .child(files.h(px(170.)).overflow_hidden())
             .child(diff)
-            .child(comments)
     } else {
         body.child(files.w(px((width * 0.18).clamp(180., 320.))))
             .child(diff)
-            .child(comments.w(px((width * 0.23).clamp(270., 380.))))
     })
 }
 #[test]

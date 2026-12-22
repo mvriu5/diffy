@@ -22,6 +22,13 @@ impl Draft {
         s.draft_path.clone_from(&self.path);
     }
 }
+impl Tabs {
+    /// The pull request and review of a tab, also while another tab is in front.
+    pub(crate) fn review_page(&mut self, id: usize) -> Option<(Arc<V>, &mut ReviewState)> {
+        let page = self.by_id(id)?;
+        Some((page.value.clone()?, page.review.as_deref_mut()?))
+    }
+}
 fn pending(p: &Page) -> Option<&ReviewState> {
     p.review.as_deref().filter(|s| p.target.pull && s.unsaved())
 }
@@ -87,6 +94,7 @@ pub(super) fn reconcile(s: &mut ReviewState, head: &str) {
     } else if let Some(i) = file {
         s.file = i;
         s.reveal_file();
+        s.reveal.set(s.selected.is_some());
     }
     s.draft_head = head.into();
 }

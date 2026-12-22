@@ -906,6 +906,11 @@ impl Widget {
                     .bg(rgb(BG))
                     .font_family("Geist Mono")
                     .text_size(px(12.));
+                let mut code = match self {
+                    Self::Code { language, .. } => review::code_block(language, text),
+                    _ => vec![],
+                }
+                .into_iter();
                 for line in text.lines() {
                     let color = match line.as_bytes().first() {
                         Some(b'+') if diff => GREEN,
@@ -924,12 +929,10 @@ impl Widget {
                                     .border_l_2()
                                     .border_color(rgb(color))
                             })
-                            .when(matches!(self, Self::Code { .. }), |el| {
-                                el.child(review::code_line(line))
-                            })
-                            .when(!matches!(self, Self::Code { .. }), |el| {
-                                el.child(line.to_owned())
-                            }),
+                            .child(code.next().map_or_else(
+                                || line.to_owned().into_any_element(),
+                                IntoElement::into_any_element,
+                            )),
                     );
                 }
                 let fold_key = format!("fold-{key}");

@@ -245,8 +245,9 @@ enum Field {
     HatchPath,
     NotesSearch,
     SettingsSearch,
+    DiffSearch,
 }
-const FIELDS: [(Field, &str, bool); 23] = [
+const FIELDS: [(Field, &str, bool); 24] = [
     (Field::SettingsSearch, "Search settings", false),
     (Field::Palette, "Search work or type > for commands", false),
     (
@@ -277,6 +278,7 @@ const FIELDS: [(Field, &str, bool); 23] = [
         false,
     ),
     (Field::NotesSearch, "Search titles and notes…", false),
+    (Field::DiffSearch, "Search in the diff…", false),
     (Field::Title, "Title", false),
     (Field::Body, "Description · Markdown", true),
     (Field::Comment, "Write a comment … · Markdown", true),
@@ -1154,6 +1156,9 @@ impl Board {
             return;
         }
         if self.palette_key(&e.keystroke, content_size(window).height, cx) {
+            return;
+        }
+        if self.review_key(e, window, cx) {
             return;
         }
         let typing = self.field_focused(window, cx);

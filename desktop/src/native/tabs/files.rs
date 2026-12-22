@@ -33,7 +33,7 @@ fn entries(tree: &V, parent: &str) -> Result<Vec<Entry>> {
 
 enum Content {
     Folder(Vec<Entry>),
-    Code(Arc<Vec<String>>),
+    Code(Arc<review::Document>),
     Notice(&'static str),
 }
 
@@ -51,9 +51,10 @@ fn decode(entry: &Entry, object: &V) -> Result<Content> {
     if source.is_empty() {
         return Ok(Content::Notice("Empty file"));
     }
-    Ok(Content::Code(Arc::new(
-        source.lines().map(str::to_owned).collect(),
-    )))
+    Ok(Content::Code(Arc::new(review::Document::new(
+        &entry.path,
+        source,
+    ))))
 }
 
 fn fetch(api: &api::Backend, repo: &str, entry: &Entry) -> Result<Content> {
@@ -302,7 +303,7 @@ impl Board {
                                                     div()
                                                         .flex_none()
                                                         .pr(px(16.))
-                                                        .child(review::source_line(&lines[i])),
+                                                        .child(lines.line(i)),
                                                 )
                                         })
                                         .collect()
@@ -353,7 +354,8 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(lines.as_slice(), ["  let x = 1;", ""]);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.text(0), "  let x = 1;");
         for object in [
             json!({"isBinary":true}),
             json!({"isTruncated":true,"text":"partial"}),

@@ -56,6 +56,35 @@ fn app_id(exe: &HSTRING) -> String {
     format!("Diffy.Desktop.{}", &hash[..16])
 }
 
+/// The identity that toasts share with the taskbar button. Packages have their own.
+pub(crate) fn identity() -> String {
+    let exe = std::env::current_exe().unwrap_or_default();
+    app_id(&HSTRING::from(exe.as_path()))
+}
+
+/// Windows shows this icon on toasts of an app without a Start menu shortcut.
+fn register_toast_icon(id: &str, icon: &Path) {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+    let key = HSTRING::from(format!(r"Software\Classes\AppUserModelId\{id}"));
+    let value: Vec<u16> = icon
+        .display()
+        .to_string()
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: all strings are null-terminated and outlive the call.
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            windows_sys::w!("IconUri"),
+            REG_SZ,
+            value.as_ptr().cast(),
+            (value.len() * 2) as u32,
+        );
+    }
+}
+
 fn set_string(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> windows::core::Result<()> {
     let mut wide = PROPVARIANT::default();
     // SAFETY: the shell copies the UTF-16 string before the variant is dropped.
@@ -301,6 +330,7 @@ pub(super) fn update(hwnd: isize, png: &[u8]) -> Result<()> {
     // SAFETY: this is Diffy's live window on its owning GPUI thread.
     let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(HWND(hwnd as _))? };
     window_properties(&store, &exe, &icon)?;
+    register_toast_icon(&app_id(&exe), &icon);
     let Some(wake) = WAKE.get_or_init(|| {
         // SAFETY: unnamed auto-reset event, exclusively owned until process exit.
         let raw = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };

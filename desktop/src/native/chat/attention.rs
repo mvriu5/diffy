@@ -37,6 +37,7 @@ impl Board {
                     return;
                 }
                 b.pulse.agent(id, true);
+                b.notify_chat(id, toasts::Kind::Decision);
                 if b.preferences.sounds.contains("agent-ask") {
                     notifications::cue("agent-ask")
                 }

@@ -18,6 +18,7 @@ mod factory;
 #[path = "../github.rs"]
 mod github;
 mod insights;
+mod instance;
 mod item_action;
 mod login;
 mod lookups;
@@ -29,6 +30,7 @@ mod palette;
 mod panels;
 mod pip;
 mod pipeline;
+mod placement;
 mod portable;
 mod preferences;
 mod profile;
@@ -36,11 +38,13 @@ mod pulse;
 mod pushes;
 use pulse::Press;
 mod settings;
+mod settings_search;
 mod tabs;
 use tabs::{TabLink, TabMode};
 mod textfield;
 mod tips;
 use tips::SideTip;
+mod toasts;
 mod ui;
 mod updates;
 use ui::*;
@@ -240,8 +244,10 @@ enum Field {
     HatchName,
     HatchPath,
     NotesSearch,
+    SettingsSearch,
 }
-const FIELDS: [(Field, &str, bool); 22] = [
+const FIELDS: [(Field, &str, bool); 23] = [
+    (Field::SettingsSearch, "Search settings", false),
     (Field::Palette, "Search work or type > for commands", false),
     (
         Field::Prompt,
@@ -363,6 +369,9 @@ struct Board {
     settings_pending: bool,
     settings_tab: settings::Tab,
     settings_loaded: bool,
+    settings_search: settings_search::State,
+    toasts: toasts::State,
+    placement: placement::State,
     usage: HashMap<String, Result<ai::usage::Usage>>,
     media: media::State,
     usage_request: usize,
@@ -660,6 +669,9 @@ impl Board {
         .detach();
         #[cfg(any(windows, target_os = "macos"))]
         board.install_tray(window, cx);
+        board.watch_instance(window, cx);
+        board.watch_placement(window, cx);
+        board.watch_toasts(window, cx);
         board.schedule_updates(cx);
         board.init_fields(cx);
         board.refresh(cx);
@@ -808,6 +820,8 @@ impl Board {
                 self.options_open = false;
                 self.settings_loaded = false;
                 self.settings_tab = settings::Tab::Appearance;
+                self.settings_search = Default::default();
+                self.autofocus = Some(Field::SettingsSearch);
                 self.check_disk(false, cx);
             }
             _ => self.panel = name.into(),
@@ -1139,6 +1153,9 @@ impl Board {
         }
         let typing = self.field_focused(window, cx);
         let k = &e.keystroke;
+        if self.settings_search_key(k, typing == Some(Field::SettingsSearch), cx) {
+            return;
+        }
 
         if typing.is_none()
             && k.key == "c"
@@ -2032,8 +2049,7 @@ impl Board {
     }
 }
 fn main() {
-    #[cfg(windows)]
-    if background::reopen() {
+    if !instance::claim() {
         return;
     }
     launch(Board::new, 1160., 800.);
@@ -2050,12 +2066,23 @@ fn launch(create: fn(&mut Window, &mut Context<Board>) -> Board, width: f32, hei
             std::borrow::Cow::Borrowed(include_bytes!("GeistMono600.ttf")),
         ]);
         textfield::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        #[cfg(windows)]
+        if !cfg!(test) {
+            cx.set_app_identity(&pip::taskbar::identity(), "Diffy");
+        }
+        let (display_id, window_bounds) = match placement::restore(cx) {
+            Some((display, bounds)) => (Some(display), bounds),
+            None => (
+                None,
+                WindowBounds::centered(None, size(px(width), px(height)), cx),
+            ),
+        };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(540.), px(360.))),
+                window_bounds: Some(window_bounds),
+                display_id,
+                window_min_size: Some(size(px(placement::MIN_SIZE.0), px(placement::MIN_SIZE.1))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Diffy".into()),
                     appears_transparent: cfg!(windows),

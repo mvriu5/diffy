@@ -119,7 +119,7 @@ impl Accent {
             .unwrap_or_default()
     }
 }
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
     Appearance,
@@ -127,6 +127,18 @@ pub(super) enum Tab {
     Notifications,
     Repositories,
     Ai,
+}
+
+impl Tab {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Dashboard => "Dashboard",
+            Self::Notifications => "Notifications",
+            Self::Repositories => "Repositories",
+            Self::Ai => "AI",
+        }
+    }
 }
 
 // Both tracks start at the bottom with a small gap at each end.
@@ -526,38 +538,46 @@ impl Board {
         }
         let images = group()
             .child(caption("Images"))
-            .child(
+            .child(self.setting(
+                "gh-images",
                 preferences::pref_row("Load GitHub images").child(self.preference_toggle(
                     "gh-images".into(),
                     self.preferences.github_images,
                     |p| p.github_images = !p.github_images,
                     cx,
                 )),
-            )
+                cx,
+            ))
             .child(
-                col()
-                    .child(preferences::pref_row("Load external images").child(
-                        self.preference_toggle(
-                            "external-images".into(),
-                            self.preferences.external_images,
-                            |p| p.external_images = !p.external_images,
-                            cx,
-                        ),
-                    ))
-                    .child(hint(
-                        "External hosts can see your IP address when images load.",
-                    )),
+                self.setting(
+                    "external-images",
+                    col()
+                        .child(preferences::pref_row("Load external images").child(
+                            self.preference_toggle(
+                                "external-images".into(),
+                                self.preferences.external_images,
+                                |p| p.external_images = !p.external_images,
+                                cx,
+                            ),
+                        ))
+                        .child(hint(
+                            "External hosts can see your IP address when images load.",
+                        )),
+                    cx,
+                ),
             )
-            .child(
+            .child(self.setting(
+                "animate-gifs",
                 preferences::pref_row("Play animated GIFs").child(self.preference_toggle(
                     "animate-gifs".into(),
                     self.preferences.animate_gifs,
                     |p| p.animate_gifs = !p.animate_gifs,
                     cx,
                 )),
-            )
+                cx,
+            ))
             .child(
-                self.cache_control(cx)
+                self.setting("image-cache", self.cache_control(cx), cx)
                     .pt(px(9.))
                     .border_t_1()
                     .border_color(rgb(LINE)),
@@ -571,11 +591,19 @@ impl Board {
             .flex_none()
             .p(px(22.))
             .gap(px(16.))
-            .child(col().gap(px(10.)).child(heading("Theme")).child(themes))
-            .child(group().child(caption("Accent color")).child(choices))
+            .child(self.setting(
+                "theme",
+                col().gap(px(10.)).child(heading("Theme")).child(themes),
+                cx,
+            ))
+            .child(self.setting(
+                "accent",
+                group().child(caption("Accent color")).child(choices),
+                cx,
+            ))
             .child(self.update_settings(cx))
             .child(images)
-            .child(file)
+            .child(self.setting("settings-file", file, cx))
     }
 
     pub(super) fn settings_drawer(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> Div {
@@ -590,6 +618,7 @@ impl Board {
             .child(sidebar_icon("settings", MUTED))
             .child(heading("Settings"))
             .child(div().flex_1())
+            .child(self.settings_search_box())
             .child(
                 dismiss()
                     .id("dismiss")
@@ -609,14 +638,16 @@ impl Board {
         .flex_none()
         .border_color(rgb(LINE))
         .bg(rgb(SURFACE));
-        for (tab, name, symbol) in [
-            (Tab::Appearance, "Appearance", "appearance"),
-            (Tab::Dashboard, "Dashboard", "home"),
-            (Tab::Notifications, "Notifications", "bell"),
-            (Tab::Repositories, "Repositories", "repo"),
-            (Tab::Ai, "AI", "spark"),
+        let searching = self.settings_search.active();
+        for (tab, symbol) in [
+            (Tab::Appearance, "appearance"),
+            (Tab::Dashboard, "home"),
+            (Tab::Notifications, "bell"),
+            (Tab::Repositories, "repo"),
+            (Tab::Ai, "spark"),
         ] {
-            let active = self.settings_tab == tab;
+            let name = tab.title();
+            let active = !searching && self.settings_tab == tab;
             let ink = if active { self.accent.light } else { MUTED };
             tabs = tabs.child(
                 row()
@@ -644,21 +675,15 @@ impl Board {
                             .font_weight(FontWeight::MEDIUM),
                         active,
                     ))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        b.options_open = false;
-                        b.settings_tab = tab;
-                        if tab == Tab::Ai && !b.settings_loaded {
-                            b.settings_loaded = true;
-                            b.setting_request(json!({"action":"settings"}), cx);
-                        }
-                        cx.notify()
-                    })),
+                    .on_click(cx.listener(move |b, _, _, cx| b.show_settings_tab(tab, cx))),
             );
         }
         let content = match self.settings_tab {
+            _ if searching => self.settings_results(cx),
             Tab::Appearance => col().min_h_0().flex_1().child(
                 col()
                     .id("appearance-body")
+                    .track_scroll(&self.settings_search.scroll)
                     .overflow_y_scroll()
                     .min_h_0()
                     .child(self.color_picker(cx)),
@@ -680,7 +705,14 @@ impl Board {
             .child(header)
             .child(layout.flex_1().min_h_0().child(tabs).child(reveal(
                 col().min_w_0().min_h_0().flex_1().child(content),
-                ("settings-page", self.settings_tab as usize),
+                (
+                    "settings-page",
+                    if searching {
+                        5
+                    } else {
+                        self.settings_tab as usize
+                    },
+                ),
                 cx.reduce_motion(),
             )));
         div()
@@ -1022,7 +1054,10 @@ impl Board {
         let connected = self.connected(&self.provider);
         let default = self.settings["active"] == self.provider;
         let changed = text(&self.settings["models"], &self.provider) != self.model;
-        let mut details = group().gap(px(7.)).child(self.model_field(service, cx));
+        let mut details =
+            group()
+                .gap(px(7.))
+                .child(self.setting("model", self.model_field(service, cx), cx));
         if connected {
             let actions = row()
                 .gap(px(8.))
@@ -1068,7 +1103,7 @@ impl Board {
             };
             details = details
                 .child(
-                    self.usage_view(cx)
+                    self.setting("usage", self.usage_view(cx), cx)
                         .border_t_1()
                         .border_color(rgb(LINE))
                         .pt(px(6.)),
@@ -1109,6 +1144,7 @@ impl Board {
         let intro = "Select a provider to configure it. New chats and AI actions use the default.";
         let body = col()
             .id("settings-body")
+            .track_scroll(&self.settings_search.scroll)
             .overflow_y_scroll()
             .min_h_0()
             .flex_1()
@@ -1121,13 +1157,13 @@ impl Board {
                     .child(heading("AI providers"))
                     .child(hint(intro)),
             )
-            .child(self.provider_choices(cx))
+            .child(self.setting("providers", self.provider_choices(cx), cx))
             .child(reveal(
                 details,
                 ("provider-details", claude as usize),
                 cx.reduce_motion(),
             ))
-            .child(access);
+            .child(self.setting("agent-access", access, cx));
         let action = if !connected {
             "Check and enable"
         } else if changed {

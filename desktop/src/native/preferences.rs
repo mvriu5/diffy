@@ -81,6 +81,13 @@ mod tests {
         assert!(loaded.sort == Sort::Age && loaded.muted.contains("comment"));
     }
     #[test]
+    fn older_files_enable_desktop_notifications() {
+        let old: Preferences = serde_json::from_str(r#"{"chat_sound":false}"#).unwrap();
+        assert!(old.desktop_notifications && !old.chat_sound);
+        let off: Preferences = serde_json::from_str(r#"{"desktop_notifications":false}"#).unwrap();
+        assert!(!off.desktop_notifications);
+    }
+    #[test]
     fn round_trip_and_filter_without_mutating_source() {
         let mut b = Board::default();
         b.preferences.order.swap(1, 2);
@@ -188,6 +195,7 @@ pub(super) struct Preferences {
     sort: Sort,
     pub muted: HashSet<String>,
     pub sounds: HashSet<String>,
+    pub desktop_notifications: bool,
     pub chat_sound: bool,
     pub close_to_tray: bool,
     pub automatic_updates: bool,
@@ -214,6 +222,7 @@ impl Default for Preferences {
             sort: Default::default(),
             muted: Default::default(),
             sounds: Default::default(),
+            desktop_notifications: true,
             chat_sound: true,
             close_to_tray: false,
             automatic_updates: true,
@@ -439,53 +448,68 @@ impl Board {
                 .child(label("Sound", MUTED, 12.).w(px(44.)).text_center()),
         );
         for (key, name) in notifications::EVENTS {
-            list = list.child(
-                pref_row(name)
-                    .child(self.preference_toggle(
-                        format!("show-{key}"),
-                        !self.preferences.muted.contains(key),
-                        move |p| toggle(&mut p.muted, key),
-                        cx,
-                    ))
-                    .child(self.preference_toggle(
-                        format!("sound-{key}"),
-                        self.preferences.sounds.contains(key),
-                        move |p| toggle(&mut p.sounds, key),
-                        cx,
-                    )),
-            );
-        }
-        list = list.child(
-            pref_row("Chat response complete")
+            let line = pref_row(name)
                 .child(self.preference_toggle(
-                    "show-chat-done".into(),
-                    !self.preferences.muted.contains("chat-done"),
-                    |p| toggle(&mut p.muted, "chat-done"),
+                    format!("show-{key}"),
+                    !self.preferences.muted.contains(key),
+                    move |p| toggle(&mut p.muted, key),
                     cx,
                 ))
                 .child(self.preference_toggle(
-                    "sound-chat-done".into(),
-                    self.preferences.chat_sound,
-                    |p| p.chat_sound = !p.chat_sound,
+                    format!("sound-{key}"),
+                    self.preferences.sounds.contains(key),
+                    move |p| toggle(&mut p.sounds, key),
+                    cx,
+                ));
+            list = list.child(self.setting(key, line, cx));
+        }
+        let line = pref_row("Chat response complete")
+            .child(self.preference_toggle(
+                "show-chat-done".into(),
+                !self.preferences.muted.contains("chat-done"),
+                |p| toggle(&mut p.muted, "chat-done"),
+                cx,
+            ))
+            .child(self.preference_toggle(
+                "sound-chat-done".into(),
+                self.preferences.chat_sound,
+                |p| p.chat_sound = !p.chat_sound,
+                cx,
+            ));
+        list = list.child(self.setting("chat-done", line, cx));
+        let desktop = settings::group()
+            .gap(px(4.))
+            .child(
+                pref_row("Desktop notifications").child(self.preference_toggle(
+                    "desktop-notifications".into(),
+                    self.preferences.desktop_notifications,
+                    |p| p.desktop_notifications = !p.desktop_notifications,
                     cx,
                 )),
-        );
+            )
+            .child(
+                label("Appear while another window is in front. Includes the events shown below and agents that need a decision.", MUTED, 12.)
+                    .line_height(px(18.))
+                    .whitespace_normal(),
+            );
         let mut sounds = settings::group().child(pref_heading("Sound only"));
         for (key, name) in [
             ("build-pass", "Build passed"),
             ("merge-done", "Merge completed"),
             ("agent-ask", "Agent needs a decision"),
         ] {
-            sounds = sounds.child(pref_row(name).child(self.preference_toggle(
+            let line = pref_row(name).child(self.preference_toggle(
                 format!("sound-{key}"),
                 self.preferences.sounds.contains(key),
                 move |p| toggle(&mut p.sounds, key),
                 cx,
-            )));
+            ));
+            sounds = sounds.child(self.setting(key, line, cx));
         }
-        scroll_settings("event-settings", col().gap(px(14.))
+        self.scroll_settings("event-settings", col().gap(px(14.))
             .child(heading("Notifications"))
-            .child(label("Show controls the inbox and badge. Sounds play independently while Diffy is running.",MUTED,12.).whitespace_normal())
+            .child(self.setting("desktop-notifications", desktop, cx))
+            .child(label("Show controls the inbox, badge and desktop notifications. Sounds play independently while Diffy is running.",MUTED,12.).whitespace_normal())
             .child(list).child(sounds))
     }
     fn exclusion_picker(&self, cx: &mut Context<Self>) -> Div {
@@ -653,8 +677,16 @@ impl Board {
             ));
         }
         let sorting = settings::group()
-            .child(pref_heading("Sort within groups"))
-            .child(sorts)
+            .child(
+                self.setting(
+                    "sort",
+                    col()
+                        .gap(px(10.))
+                        .child(pref_heading("Sort within groups"))
+                        .child(sorts),
+                    cx,
+                ),
+            )
             .when(p.sort == Sort::Priority, |l| {
                 l.child(
                     label(
@@ -665,24 +697,36 @@ impl Board {
                     .whitespace_normal(),
                 )
             })
-            .child(
+            .child(self.setting(
+                "blocked",
                 pref_row("Move blocked issues to the bottom").child(self.preference_toggle(
                     "blocked".into(),
                     p.blocked_last,
                     |p| p.blocked_last = !p.blocked_last,
                     cx,
                 )),
-            )
-            .child(
+                cx,
+            ))
+            .child(self.setting(
+                "drafts",
                 pref_row("Hide draft pull requests").child(self.preference_toggle(
                     "drafts".into(),
                     p.drafts,
                     |p| p.drafts = !p.drafts,
                     cx,
                 )),
-            )
-            .child(pref_heading("Dependabot & Renovate"))
-            .child(bots);
+                cx,
+            ))
+            .child(
+                self.setting(
+                    "bots",
+                    col()
+                        .gap(px(10.))
+                        .child(pref_heading("Dependabot & Renovate"))
+                        .child(bots),
+                    cx,
+                ),
+            );
         let mut exclusions = settings::group().child(pref_heading("Exclude from dashboard"));
         exclusions = exclusions.child(self.exclusion_picker(cx));
         for (index, name) in p
@@ -711,13 +755,13 @@ impl Board {
                 ),
             );
         }
-        scroll_settings(
+        self.scroll_settings(
             "dashboard-settings",
             col()
                 .gap(px(14.))
-                .child(list)
+                .child(self.setting("sections", list, cx))
                 .child(sorting)
-                .child(exclusions),
+                .child(self.setting("exclusions", exclusions, cx)),
         )
     }
 }
@@ -771,14 +815,17 @@ pub(super) fn pref_row(title: &str) -> Div {
 fn pref_heading(title: &str) -> Div {
     label(title.to_owned(), FG, 14.).font_weight(FontWeight::SEMIBOLD)
 }
-fn scroll_settings(id: &'static str, list: Div) -> Div {
-    col().min_h_0().flex_1().child(
-        col()
-            .id(id)
-            .overflow_y_scroll()
-            .min_h_0()
-            .flex_1()
-            .p(px(22.))
-            .child(list.flex_none()),
-    )
+impl Board {
+    fn scroll_settings(&self, id: &'static str, list: Div) -> Div {
+        col().min_h_0().flex_1().child(
+            col()
+                .id(id)
+                .track_scroll(&self.settings_search.scroll)
+                .overflow_y_scroll()
+                .min_h_0()
+                .flex_1()
+                .p(px(22.))
+                .child(list.flex_none()),
+        )
+    }
 }

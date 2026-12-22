@@ -57,12 +57,7 @@ impl Board {
                         }
                         b.error = Some("Could not save chat history or notes. Diffy stayed open.");
                     }
-                    b.backgrounded = false;
-                    #[cfg(windows)]
-                    win::show(window, true);
-                    cx.activate(true);
-                    window.activate_window();
-                    cx.notify();
+                    b.bring_forward(window, cx);
                     false
                 });
                 if !matches!(keep_waiting, Ok(true)) {
@@ -82,10 +77,11 @@ pub(super) mod win {
         System::Threading::{
             CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
         },
-        UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindowAsync},
+        UI::WindowsAndMessaging::{IsIconic, SW_HIDE, SW_SHOW, ShowWindowAsync},
     };
 
-    // Local to the interactive Windows session, present only while hidden.
+    // Local to the interactive Windows session, present only while hidden. The
+    // instance lock covers later starts; versions without it still use this event.
     #[cfg(not(test))]
     pub(super) const NAME: *const u16 = windows_sys::w!(r"Local\Diffy.Reopen");
     #[cfg(test)]
@@ -144,6 +140,16 @@ pub(super) mod win {
         unsafe {
             FlashWindowEx(&info);
         }
+    }
+
+    pub(crate) fn minimized(window: &gpui::Window) -> bool {
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return false;
+        };
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+            return false;
+        };
+        unsafe { IsIconic(raw.hwnd.get() as _) != 0 }
     }
 
     pub(crate) fn show(window: &gpui::Window, visible: bool) -> bool {

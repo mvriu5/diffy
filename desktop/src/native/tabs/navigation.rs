@@ -28,8 +28,6 @@ impl Board {
         if let Some(dir) = crate::config_root() {
             self.tabs = Tabs::load(dir.join(format!("tabs-{login}.json")));
             self.tab = self.tabs.sidebar;
-            self.notifications.history =
-                notifications::History::load(dir.join(format!("activity-{login}.json")));
             self.notes = notes::State::load(dir.join(format!("notes-{login}.sqlite3")));
             self.chat = chat::State::load(dir.join(format!("chat-{login}.json")));
             self.chat.restore_editor();

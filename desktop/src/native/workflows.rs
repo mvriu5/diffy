@@ -950,6 +950,189 @@ impl Board {
         filters
     }
 
+    fn run_row(
+        &self,
+        r: &V,
+        id: u64,
+        divided: bool,
+        (ordinary, done): (bool, bool),
+        now: &Zoned,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let repo = text(&r["repository"], "full_name");
+        let open = self.jobs.run == Some(id);
+        let url = text(r, "html_url").to_string();
+        let workflow = text(r, "name");
+        let mut title = text(r, "display_title").to_owned();
+        if title.is_empty() {
+            title = workflow.to_owned();
+        }
+        let show_workflow = !workflow.is_empty() && workflow != title;
+        if let Some(attempt) = r["run_attempt"].as_u64()
+            && attempt > 1
+        {
+            title.push_str(&format!(" · Attempt {attempt}"))
+        }
+        let branch = text(r, "head_branch");
+        let end = text(r, "updated_at");
+        let finished = end
+            .parse::<Timestamp>()
+            .ok()
+            .map(|t| t.to_zoned(now.time_zone().clone()))
+            .map(|t| {
+                if t.date() == now.date() {
+                    notifications::ago(end)
+                } else {
+                    format!("{:02}:{:02}", t.hour(), t.minute())
+                }
+            })
+            .unwrap_or_default();
+        let duration = elapsed(r, true);
+        let running = r["status"] == "in_progress";
+        let started = text(r, "run_started_at").parse::<Timestamp>().ok();
+        let guess = if running {
+            estimate(&self.runs, r)
+        } else {
+            None
+        };
+        let left = guess
+            .zip(run_seconds(r))
+            .map(|(total, now)| remaining(now, total));
+        let timing = if !ordinary {
+            "Approval required".to_string()
+        } else if done {
+            duration
+        } else if run_status(r) == Some(RunStatus::Waiting) {
+            "waiting".to_string()
+        } else {
+            format!("running for {duration}")
+        };
+        let mut controls = row()
+            .w(px(if self.compact { 76. } else { 96. }))
+            .justify_end();
+        if !workflow_approval(r)
+            && !self.feed.read_only(repo)
+            && (!done || color(r) == RED || r["conclusion"] == "cancelled")
+        {
+            let busy = self.jobs.blocked(id, !done);
+            let (repo, name) = (repo.to_owned(), title.clone());
+            controls = controls.child(
+                pending_button(if done { "Restart" } else { "Cancel" }, busy)
+                    .id("run-command")
+                    .text_color(rgb(if done { self.accent.light } else { RED }))
+                    .border_color(rgb(if done { self.accent.dark } else { CONTROL_LINE }))
+                    .when(done, |el| el.bg(rgb(self.accent.dark)))
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        cx.stop_propagation();
+                        if busy {
+                        } else if done {
+                            b.control_runs(&repo, vec![(id, control::Command::Restart)], None, cx)
+                        } else {
+                            b.confirm_cancel(&repo, vec![id], name.clone(), None, cx)
+                        }
+                    })),
+            );
+        }
+        let header = focus::reachable(row())
+            .id(gpui::SharedString::from(format!("run-{id}")))
+            .when(!url.is_empty(), |el| {
+                el.on_drag(chat::flow::Source::Link(url.clone()), chat::flow::drag)
+            })
+            .relative()
+            .h(px(60.))
+            .px(px(INSET))
+            .gap(px(GROUP_GAP))
+            .cursor_pointer()
+            .when(open, |el| el.bg(rgb(HOVER)))
+            .when(self.panel.is_empty(), |el| {
+                el.child(self.hover.spot(open, self.accent))
+            })
+            .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_hover(|_, w, _| w.refresh())
+            .when(ordinary, |el| {
+                el.child(self.run_dot(repo, id, color(r), cx))
+            })
+            .when(!ordinary, |el| el.child(warning()))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .items_start()
+                    .child(
+                        row()
+                            .id("run-title")
+                            .max_w_full()
+                            .gap(px(CONTROL_GAP))
+                            .hover(|s| s.underline())
+                            .when(show_workflow, |el| {
+                                el.child(
+                                    label(workflow.to_owned(), MUTED, TITLE)
+                                        .max_w(gpui::relative(0.35))
+                                        .truncate(),
+                                )
+                            })
+                            .child(
+                                label(title, FG, TITLE)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate(),
+                            )
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.open_url(&url)
+                            }),
+                    )
+                    .child(
+                        row()
+                            .max_w_full()
+                            .gap(px(10.))
+                            .child(self.repo_link(repo, DIM, 12., cx))
+                            .when(!branch.is_empty(), |el| {
+                                el.child(
+                                    label(branch.to_owned(), MUTED, 11.)
+                                        .font_family("Geist Mono")
+                                        .line_height(px(16.))
+                                        .border_1()
+                                        .border_color(rgb(LINE))
+                                        .bg(rgb(SURFACE))
+                                        .rounded(px(SMALL_RADIUS))
+                                        .px(px(5.))
+                                        .truncate(),
+                                )
+                            })
+                            .child(label(event(text(r, "event")).to_owned(), DIM, 12.)),
+                    ),
+            )
+            .child(
+                col()
+                    .items_end()
+                    .child(label(timing, MUTED, 12.))
+                    .when(done, |el| el.child(label(finished, DIM, 12.)))
+                    .when_some(left, |el, (hint, over)| {
+                        el.child(label(hint, if over { GOLD } else { DIM }, 12.))
+                    }),
+            )
+            .when(running, |el| {
+                el.child(estimate_bar(id, started, guess, cx.reduce_motion()))
+            })
+            .child(controls)
+            .child(
+                row()
+                    .w(px(24.))
+                    .justify_center()
+                    .child(motion::chevron(open, DIM)),
+            )
+            .on_click(cx.listener(move |b, _, _, cx| b.toggle_run(id, cx)));
+        col()
+            .flex_none()
+            .when(divided, |el| el.border_t_1().border_color(rgb(LINE)))
+            .child(header)
+            .when(!ordinary, |el| el.child(self.approval_panel(r, id, cx)))
+            .children(self.foldable(&format!("run-{id}"), open, || {
+                div().child(self.run_details(repo, cx))
+            }))
+    }
+
     pub(super) fn actions(&self, cx: &mut Context<Self>) -> Div {
         let now = Zoned::now();
         let mut groups = BTreeMap::new();
@@ -1016,185 +1199,18 @@ impl Board {
             let mut list = card();
             for (i, r) in runs.iter().enumerate() {
                 let Some(id) = r["id"].as_u64() else { continue };
-                let repo = text(&r["repository"], "full_name");
-                let open = self.jobs.run == Some(id);
-                let url = text(r, "html_url").to_string();
-                let workflow = text(r, "name");
-                let mut title = text(r, "display_title").to_owned();
-                if title.is_empty() {
-                    title = workflow.to_owned();
-                }
-                let show_workflow = !workflow.is_empty() && workflow != title;
-                if let Some(attempt) = r["run_attempt"].as_u64()
-                    && attempt > 1
-                {
-                    title.push_str(&format!(" · Attempt {attempt}"))
-                }
-                let branch = text(r, "head_branch");
-                let end = text(r, "updated_at");
-                let finished = end
-                    .parse::<Timestamp>()
-                    .ok()
-                    .map(|t| t.to_zoned(now.time_zone().clone()))
-                    .map(|t| {
-                        if t.date() == now.date() {
-                            notifications::ago(end)
-                        } else {
-                            format!("{:02}:{:02}", t.hour(), t.minute())
-                        }
-                    })
-                    .unwrap_or_default();
-                let duration = elapsed(r, true);
-                let running = r["status"] == "in_progress";
-                let started = text(r, "run_started_at").parse::<Timestamp>().ok();
-                let guess = if running {
-                    estimate(&self.runs, r)
+                let key = format!("run-{id}");
+                // Only plain rows keep their height.
+                let plain =
+                    ordinary && self.jobs.run != Some(id) && !self.folding.contains_key(&key);
+                list = if plain && self.runs.len() > 20 {
+                    list.child(lazily(key, i > 0, || {
+                        self.run_row(r, id, i > 0, (ordinary, done), &now, cx)
+                            .into_any_element()
+                    }))
                 } else {
-                    None
+                    list.child(self.run_row(r, id, i > 0, (ordinary, done), &now, cx))
                 };
-                let left = guess
-                    .zip(run_seconds(r))
-                    .map(|(total, now)| remaining(now, total));
-                let timing = if !ordinary {
-                    "Approval required".to_string()
-                } else if done {
-                    duration
-                } else if run_status(r) == Some(RunStatus::Waiting) {
-                    "waiting".to_string()
-                } else {
-                    format!("running for {duration}")
-                };
-                let mut controls = row()
-                    .w(px(if self.compact { 76. } else { 96. }))
-                    .justify_end();
-                if !workflow_approval(r)
-                    && !self.feed.read_only(repo)
-                    && (!done || color(r) == RED || r["conclusion"] == "cancelled")
-                {
-                    let busy = self.jobs.blocked(id, !done);
-                    let (repo, name) = (repo.to_owned(), title.clone());
-                    controls = controls.child(
-                        pending_button(if done { "Restart" } else { "Cancel" }, busy)
-                            .id("run-command")
-                            .text_color(rgb(if done { self.accent.light } else { RED }))
-                            .border_color(rgb(if done { self.accent.dark } else { CONTROL_LINE }))
-                            .when(done, |el| el.bg(rgb(self.accent.dark)))
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                cx.stop_propagation();
-                                if busy {
-                                } else if done {
-                                    b.control_runs(
-                                        &repo,
-                                        vec![(id, control::Command::Restart)],
-                                        None,
-                                        cx,
-                                    )
-                                } else {
-                                    b.confirm_cancel(&repo, vec![id], name.clone(), None, cx)
-                                }
-                            })),
-                    );
-                }
-                let header = focus::reachable(row())
-                    .id(gpui::SharedString::from(format!("run-{id}")))
-                    .when(!url.is_empty(), |el| {
-                        el.on_drag(chat::flow::Source::Link(url.clone()), chat::flow::drag)
-                    })
-                    .relative()
-                    .h(px(60.))
-                    .px(px(INSET))
-                    .gap(px(GROUP_GAP))
-                    .cursor_pointer()
-                    .when(open, |el| el.bg(rgb(HOVER)))
-                    .when(self.panel.is_empty(), |el| {
-                        el.child(self.hover.spot(open, self.accent))
-                    })
-                    .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()))
-                    .on_hover(|_, w, _| w.refresh())
-                    .when(ordinary, |el| {
-                        el.child(self.run_dot(repo, id, color(r), cx))
-                    })
-                    .when(!ordinary, |el| el.child(warning()))
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .items_start()
-                            .child(
-                                row()
-                                    .id("run-title")
-                                    .max_w_full()
-                                    .gap(px(CONTROL_GAP))
-                                    .hover(|s| s.underline())
-                                    .when(show_workflow, |el| {
-                                        el.child(
-                                            label(workflow.to_owned(), MUTED, TITLE)
-                                                .max_w(gpui::relative(0.35))
-                                                .truncate(),
-                                        )
-                                    })
-                                    .child(
-                                        label(title, FG, TITLE)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .truncate(),
-                                    )
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.open_url(&url)
-                                    }),
-                            )
-                            .child(
-                                row()
-                                    .max_w_full()
-                                    .gap(px(10.))
-                                    .child(self.repo_link(repo, DIM, 12., cx))
-                                    .when(!branch.is_empty(), |el| {
-                                        el.child(
-                                            label(branch.to_owned(), MUTED, 11.)
-                                                .font_family("Geist Mono")
-                                                .line_height(px(16.))
-                                                .border_1()
-                                                .border_color(rgb(LINE))
-                                                .bg(rgb(SURFACE))
-                                                .rounded(px(SMALL_RADIUS))
-                                                .px(px(5.))
-                                                .truncate(),
-                                        )
-                                    })
-                                    .child(label(event(text(r, "event")).to_owned(), DIM, 12.)),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .items_end()
-                            .child(label(timing, MUTED, 12.))
-                            .when(done, |el| el.child(label(finished, DIM, 12.)))
-                            .when_some(left, |el, (hint, over)| {
-                                el.child(label(hint, if over { GOLD } else { DIM }, 12.))
-                            }),
-                    )
-                    .when(running, |el| {
-                        el.child(estimate_bar(id, started, guess, cx.reduce_motion()))
-                    })
-                    .child(controls)
-                    .child(
-                        row()
-                            .w(px(24.))
-                            .justify_center()
-                            .child(motion::chevron(open, DIM)),
-                    )
-                    .on_click(cx.listener(move |b, _, _, cx| b.toggle_run(id, cx)));
-                list = list.child(
-                    col()
-                        .flex_none()
-                        .when(i > 0, |el| el.border_t_1().border_color(rgb(LINE)))
-                        .child(header)
-                        .when(!ordinary, |el| el.child(self.approval_panel(r, id, cx)))
-                        .children(self.foldable(&format!("run-{id}"), open, || {
-                            div().child(self.run_details(repo, cx))
-                        })),
-                );
             }
             area = area.child(motion::section(
                 col().gap(px(CONTROL_GAP)).child(head).child(list),

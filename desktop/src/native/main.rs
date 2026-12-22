@@ -2071,6 +2071,7 @@ fn main() {
     if !instance::claim() {
         return;
     }
+    github::prepare();
     launch(Board::new, 1160., 800.);
 }
 

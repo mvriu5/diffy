@@ -510,3 +510,64 @@ fn deleting_only_removes_the_confirmed_idle_chat_and_rolls_back_on_error() {
 fn title_is_compact() {
     assert_eq!(title("  test   idea\nplease "), "test idea please");
 }
+
+/// Work on the UI thread around chats: opening the history, saving and streaming.
+#[test]
+#[ignore = "local performance measurement"]
+fn measure_history() {
+    let time = |name: &str, run: &mut dyn FnMut()| {
+        let mut times: Vec<_> = (0..15)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                run();
+                start.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        println!("{name}: median {:?}, slowest {:?}", times[7], times[14]);
+    };
+    time("detect editors", &mut || drop(editor::detect()));
+    time("GitHub client", &mut || {
+        drop(crate::api::Backend::client().unwrap())
+    });
+    let answer = "Some **bold** text with `code` and a [link](https://example.com).\n\n```rust\nlet value = compute(1);\n```\n\n";
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("chat.json");
+    let mut state = State::load(file.clone());
+    for id in 1..=60 {
+        let mut thread = Thread {
+            id,
+            title: format!("Chat {id}"),
+            ..Default::default()
+        };
+        for turn in 0..40 {
+            thread.turns.push(Turn {
+                stored: Default::default(),
+                interrupted: false,
+                sent_at: None,
+                components: Default::default(),
+                preview: None,
+                attachment_names: vec![],
+                steps: vec![],
+                details: Default::default(),
+                user: turn % 2 == 0,
+                text: answer.repeat(if turn % 2 == 0 { 1 } else { 30 }),
+            });
+        }
+        state.store.threads.push(thread);
+    }
+    state.save().unwrap();
+    time("save without changes", &mut || {
+        assert!(state.queue_save());
+    });
+    drop(state);
+    time("open history", &mut || {
+        drop(storage::Database::open(&file).unwrap())
+    });
+    for size in [5, 50] {
+        let text = answer.repeat(size * 1024 / answer.len());
+        time(&format!("parse {size} kB answer"), &mut || {
+            drop(components::Document::parse(&text, true))
+        });
+    }
+}

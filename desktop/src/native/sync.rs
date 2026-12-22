@@ -268,7 +268,7 @@ impl Board {
                     b.avatars.extend(avatar);
                     b.data = data;
                     b.polling.snapshot = Some(at);
-                    b.restore_tabs();
+                    b.restore_tabs(cx);
                     b.fill_tabs_from_snapshot();
                     cx.notify();
                 }
@@ -288,7 +288,7 @@ impl Board {
                     data.viewer = viewer;
                     rows.retain(|v| !b.pending_pulls.hidden(text(v, "id")));
                     data.include(part, rows);
-                    b.restore_tabs();
+                    b.restore_tabs(cx);
                     cx.notify();
                 });
             }
@@ -451,7 +451,7 @@ impl Board {
                             b.warm_statistics(false, cx)
                         }
                         b.recheck_merge_status(data.assigned.iter().chain(&data.reviews), cx);
-                        b.restore_tabs();
+                        b.restore_tabs(cx);
                         b.edits.settle(seq);
                         b.sync_details(cx);
                         if snapshot {

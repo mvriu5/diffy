@@ -181,7 +181,25 @@ pub fn decline_projects(login: &str) -> Result<()> {
         .map_err(|_| failed)
 }
 
+type Lookup = std::thread::JoinHandle<Result<Option<String>>>;
+static EARLY: std::sync::Mutex<Option<Lookup>> = std::sync::Mutex::new(None);
+
+/// Asks gh for the token while the window opens. The first `token` call takes the answer.
+pub fn prepare() {
+    if !signed_out() {
+        *EARLY.lock().unwrap() = Some(std::thread::spawn(read_token));
+    }
+}
+
 pub fn token() -> Result<Option<String>> {
+    let early = EARLY.lock().unwrap().take();
+    match early.map(Lookup::join) {
+        Some(Ok(answer)) => answer,
+        _ => read_token(),
+    }
+}
+
+fn read_token() -> Result<Option<String>> {
     let output = cli()
         .args(["auth", "token", "--hostname", "github.com"])
         .output()

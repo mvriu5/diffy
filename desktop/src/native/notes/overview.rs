@@ -211,7 +211,14 @@ impl Board {
             };
             let mut count = 0;
             for doc in visible.iter().filter(|d| d.pinned == pinned) {
-                list = list.child(self.note_entry(doc, count, cx));
+                list = if visible.len() > 20 {
+                    let content = (notes.cards, columns, count > 0, doc.failed);
+                    list.child(lazily(("note", doc.id), content, || {
+                        self.note_entry(doc, count, cx).into_any_element()
+                    }))
+                } else {
+                    list.child(self.note_entry(doc, count, cx))
+                };
                 count += 1;
             }
             if count != 0 {

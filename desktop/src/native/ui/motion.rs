@@ -445,7 +445,9 @@ pub(crate) fn tick(color: u32) -> impl IntoElement {
     )
 }
 pub(crate) fn chip(name: &'static str, index: usize, view: Div) -> impl IntoElement {
-    view.with_animation((name, index), ease(160), |el, t| {
+    let entrance = entrance();
+    view.with_animation((name, index), ease(160), move |el, t| {
+        let t = entrance(t);
         el.relative().top(px(4. * (1. - t))).opacity(t)
     })
 }

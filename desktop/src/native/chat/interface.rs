@@ -120,6 +120,15 @@ enum Part {
     Table(usize, Table),
     Code(CodeBlock),
 }
+impl Part {
+    fn start(&self) -> usize {
+        match self {
+            Self::Text(range) => range.start,
+            Self::Table(start, _) => *start,
+            Self::Code(block) => block.span.start,
+        }
+    }
+}
 struct CodeBlock {
     span: std::ops::Range<usize>,
     lang: String,
@@ -634,42 +643,37 @@ impl Board {
         let streaming = tail.is_some_and(|(_, _, live)| live);
         let mut answer = col().gap(px(10.)).min_w_0();
         let parts = parts(body, streaming);
-        for part in parts.iter() {
+        let build = |part: &Part, cx: &mut Context<Self>| -> gpui::AnyElement {
             match part {
-                Part::Text(range) if range.end < body.len() => {
-                    answer = answer.child(markdown::selectable(
-                        self,
-                        &format!("{key}-{}", range.start),
-                        &body[range.clone()],
-                        None,
-                        cx,
-                    ));
-                }
-                Part::Text(range) => {
-                    answer = answer.child(markdown::stream_text(
-                        self,
-                        &format!("{key}-{}", range.start),
-                        &body[range.clone()],
-                        None,
-                        tail.filter(|(t, _, live)| {
-                            *live && !t.partial.active && !cx.reduce_motion()
-                        })
+                Part::Text(range) if range.end < body.len() => markdown::selectable(
+                    self,
+                    &format!("{key}-{}", range.start),
+                    &body[range.clone()],
+                    None,
+                    cx,
+                )
+                .into_any_element(),
+                Part::Text(range) => markdown::stream_text(
+                    self,
+                    &format!("{key}-{}", range.start),
+                    &body[range.clone()],
+                    None,
+                    tail.filter(|(t, _, live)| *live && !t.partial.active && !cx.reduce_motion())
                         .and_then(|(t, _, _)| t.studio.delta),
-                        streaming,
-                        cx,
-                    ));
-                }
-                Part::Table(start, table) => {
-                    answer = answer.child(table.render(self, &format!("{key}-table-{start}"), cx));
-                }
+                    streaming,
+                    cx,
+                )
+                .into_any_element(),
+                Part::Table(start, table) => table
+                    .render(self, &format!("{key}-table-{start}"), cx)
+                    .into_any_element(),
                 Part::Code(block) => {
                     let start = block.span.start;
                     if block.lang == "diffy"
                         && let Some(view) =
                             doc.inline(base + start, self, &format!("{key}-component-{start}"), cx)
                     {
-                        answer = answer.child(view);
-                        continue;
+                        return view.into_any_element();
                     }
                     if streaming
                         && block.lang == "diffy"
@@ -677,8 +681,7 @@ impl Board {
                             .trim_end()
                             .ends_with("\x60\x60\x60")
                     {
-                        answer = answer.child(motion::activity("Building preview…"));
-                        continue;
+                        return motion::activity("Building preview…").into_any_element();
                     }
                     let id = format!("{key}-code-{start}");
                     let bar = row()
@@ -723,9 +726,31 @@ impl Board {
                             lines.child(row)
                         };
                     }
-                    answer = answer.child(card().child(bar).child(lines));
+                    card().child(bar).child(lines).into_any_element()
                 }
             }
+        };
+        // Long answers are drawn in groups, so that only the ones near the viewport are built.
+        const GROUP: usize = 8;
+        let last = parts.len().saturating_sub(1) / GROUP;
+        for (index, group) in parts.chunks(GROUP).enumerate() {
+            // Components change their size on their own, and the end is still being written.
+            let fixed = index < last
+                && !group
+                    .iter()
+                    .any(|part| matches!(part, Part::Code(block) if block.lang == "diffy"));
+            if !fixed {
+                answer = answer.children(group.iter().map(|part| build(part, cx)));
+                continue;
+            }
+            let span = group[0].start()..parts[(index + 1) * GROUP].start();
+            answer = answer.child(lazily(("answer", key, index), &body[span], || {
+                col()
+                    .gap(px(10.))
+                    .min_w_0()
+                    .children(group.iter().map(|part| build(part, cx)))
+                    .into_any_element()
+            }));
         }
         if streaming {
             if !self.conversation().partial.active {

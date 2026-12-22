@@ -17,6 +17,19 @@ fn pull(id: usize) -> Arc<V> {
     }))
 }
 
+fn run(id: usize) -> V {
+    let conclusion = ["success", "failure", "cancelled"][id % 3];
+    json!({
+        "id": id, "name": "Desktop", "display_title": format!("Improve the loading of page {id}"),
+        "status": "completed", "conclusion": conclusion, "event": "push", "head_branch": "main",
+        "run_number": id, "head_sha": format!("{id:040}"), "run_attempt": 1,
+        "html_url": format!("https://github.com/org/r/actions/runs/{id}"),
+        "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:05:00Z",
+        "run_started_at": "2026-12-01T10:00:00Z", "actor": {"login": "me"},
+        "repository": {"full_name": format!("org/r{}", id % 6)}
+    })
+}
+
 fn board(items: usize, cx: &mut Context<Board>) -> Board {
     let mut b = Board {
         focus: Some(cx.focus_handle()),
@@ -65,7 +78,11 @@ async fn draw(
 }
 
 /// Median and slowest of 100 frames after the entrance animations ended.
+/// `DIFFY_BENCH=chat,home` limits the run to the cases whose name contains one of these.
 async fn measure(name: &str, window: gpui::WindowHandle<Board>, cx: &mut gpui::AsyncApp) {
+    if std::env::var("DIFFY_BENCH").is_ok_and(|only| !only.split(',').any(|s| name.contains(s))) {
+        return;
+    }
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(700) {
         draw(window, Change::Board, cx).await;
@@ -238,6 +255,14 @@ fn measure_frames() {
                 b.tabs.sample("chat:17", None, vec![]);
             });
             measure("chat, 300 messages", handle, cx).await;
+            for size in [5, 50] {
+                view.update(cx, |b, _| {
+                    let text = "Some **bold** words with `code` and a [link](https://example.com).\n\n```rust\nlet value = compute(1);\n```\n\n";
+                    b.chat.sample_answer(size as u64, &text.repeat(size * 1024 / text.len()));
+                    b.tabs.sample(&format!("chat:{size}"), None, vec![]);
+                });
+                measure(&format!("running answer, {size} kB"), handle, cx).await;
+            }
             for files in [1, 40, 300] {
                 view.update(cx, |b, _| {
                     let item = pull(files);
@@ -255,6 +280,24 @@ fn measure_frames() {
                 });
                 measure(&format!("note, {size} kB"), handle, cx).await;
             }
+            view.update(cx, |b, _| {
+                b.tabs = Default::default();
+                for _ in 0..200 {
+                    b.notes.sample("Some **bold** text\n\n- [ ] with a task\n- and `code`");
+                }
+                b.tab = 5;
+            });
+            measure("notes overview, 200", handle, cx).await;
+            view.update(cx, |b, _| {
+                b.runs = (0..150).map(run).collect();
+                b.tab = 2;
+            });
+            measure("workflows, 150 runs", handle, cx).await;
+            view.update(cx, |b, _| {
+                b.tab = 0;
+                b.panel = "settings".into();
+            });
+            measure("settings", handle, cx).await;
             cx.update(|cx| cx.quit());
         })
         .detach();

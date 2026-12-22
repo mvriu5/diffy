@@ -224,13 +224,17 @@ impl Backend {
         }
     }
 
-    pub fn new(token: String) -> Result<Self, &'static str> {
-        let client = Client::builder()
+    pub fn client() -> Result<Client, &'static str> {
+        Client::builder()
             .user_agent("Diffy-Desktop")
             .https_only(true)
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|_| "The GitHub client could not start.")?;
+            .map_err(|_| "The GitHub client could not start.")
+    }
+
+    pub fn new(token: String) -> Result<Self, &'static str> {
+        let client = Self::client()?;
         let cache = Cache::open(&token);
         Ok(Self::assemble(token, client, cache))
     }

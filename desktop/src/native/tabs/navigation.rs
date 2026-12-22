@@ -13,7 +13,7 @@ impl Board {
         cx.notify();
     }
 
-    pub(crate) fn restore_tabs(&mut self) {
+    pub(crate) fn restore_tabs(&mut self, cx: &mut Context<Self>) {
         if self.tabs.session_path.is_some() {
             return;
         }
@@ -31,6 +31,7 @@ impl Board {
             self.notes = notes::State::load(dir.join(format!("notes-{login}.sqlite3")));
             self.chat = chat::State::load(dir.join(format!("chat-{login}.json")));
             self.chat.restore_editor();
+            self.find_editors(cx);
         }
     }
     pub(crate) fn sync_tabs(&mut self, cx: &mut Context<Self>) {

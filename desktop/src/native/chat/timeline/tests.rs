@@ -348,6 +348,50 @@ fn long_conversations_scroll_jump_and_follow() {
     });
 }
 
+/// Parts of a long answer are left out while they are far away. Nobody may notice.
+#[test]
+#[ignore = "requires a desktop graphics session"]
+fn long_answers_keep_their_height_and_show_no_gaps() {
+    with_page(2, |board, window, cx| {
+        board.update(cx, |b, _| {
+            let mut text = String::new();
+            for i in 0..200 {
+                text += &format!("## Part {i}\n\n{}\n\n- one\n- **two**\n\n", "Words to wrap. ".repeat(i % 30));
+                if i % 3 == 0 {
+                    text += "```rust\nlet a = 1;\nlet b = 2;\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n";
+                }
+            }
+            // One text without code or tables is a single part of many blocks.
+            text += &"Another paragraph.\n\n".repeat(300);
+            b.chat.get_mut(17).unwrap().turns.push(answer(&text));
+        });
+        let handle = scroll(board, cx);
+        draw(board, window, cx);
+        draw(board, window, cx);
+        lazy::take_gaps();
+        draw(board, window, cx);
+        let height = handle.max_offset().y;
+        assert!(height > px(15000.), "too short: {height:?}");
+        assert!(lazy::take_gaps()[0] > 10, "everything was built");
+        while -handle.offset().y < height - px(1.) {
+            handle.set_offset(handle.offset() - gpui::point(px(0.), px(240.)));
+            draw(board, window, cx);
+            assert_eq!(lazy::take_gaps()[1], 0, "gap at {:?}", handle.offset().y);
+            let now = handle.max_offset().y;
+            assert!(
+                (now - height).abs() < px(1.),
+                "height {height:?} became {now:?}"
+            );
+        }
+        // A jump is complete one frame later.
+        handle.set_offset(gpui::point(px(0.), px(-3000.)));
+        draw(board, window, cx);
+        lazy::take_gaps();
+        draw(board, window, cx);
+        assert_eq!(lazy::take_gaps()[1], 0);
+    });
+}
+
 #[test]
 #[ignore = "local performance measurement"]
 fn measure_long_chat() {

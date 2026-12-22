@@ -24,8 +24,10 @@ mod primitives;
 pub(crate) use primitives::*;
 mod colors;
 mod inputs;
+pub(crate) mod lazy;
 mod spacing;
 mod typography;
+pub(crate) use lazy::lazily;
 pub(crate) use {badges::*, buttons::*, cards::*, colors::*, inputs::*, spacing::*, typography::*};
 
 pub(crate) mod motion;

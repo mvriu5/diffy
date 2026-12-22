@@ -135,6 +135,8 @@ impl Board {
                 self.sync_note(window, cx);
             }
         }
+        let scale = window.scale_factor().to_bits();
+        lazy::layout((width.to_bits(), scale, self.compact));
         let page = self.page_content(width, window, cx);
         self.tabs.rendering = None;
         page

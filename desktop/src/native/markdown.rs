@@ -4,7 +4,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
 /// Colors are resolved while rendering, so parsed text outlives a theme change.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 struct Look {
     bold: bool,
     italic: bool,
@@ -126,6 +126,14 @@ struct Block {
     heading: usize,
     bullet: bool,
     code: bool,
+}
+
+/// Everything that decides how tall a block is.
+impl std::hash::Hash for Block {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (&self.text, &self.ranges).hash(state);
+        (self.heading, self.bullet, self.code).hash(state);
+    }
 }
 
 impl Block {
@@ -480,21 +488,21 @@ pub(super) fn stream_text(
     }
     let gallery = Arc::new(gallery);
     let total = blocks.len();
-    for (i, block) in blocks.iter().enumerate() {
+    let build = |i: usize, block: &Block, cx: &mut Context<Board>| -> gpui::AnyElement {
         let mut styles = block.styles();
         if let Some(&index) = images.get(&i) {
-            out = out.child(board.inline_image(
-                format!("image-{key}-{i}"),
-                gallery.clone(),
-                index,
-                &block.text,
-                cx,
-            ));
-            continue;
+            return board
+                .inline_image(
+                    format!("image-{key}-{i}"),
+                    gallery.clone(),
+                    index,
+                    &block.text,
+                    cx,
+                )
+                .into_any_element();
         }
         if block.image.is_some() && block.text.is_empty() {
-            out = out.child(label("Image unavailable", DIM, 12.));
-            continue;
+            return label("Image unavailable", DIM, 12.).into_any_element();
         }
         if i + 1 == total
             && let Some((at, n)) = fade
@@ -563,54 +571,73 @@ pub(super) fn stream_text(
         let move_at = at.clone();
         let (key, source) = (key.to_owned(), source.clone());
         let drag_key = key.clone();
-        out = out.child(
-            el.cursor(gpui::CursorStyle::IBeam)
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
-                        let plain = parsed[i].text.as_str();
-                        let index = at(e.position).min(plain.len());
-                        let (anchor, head) = match e.click_count {
-                            1 if e.modifiers.shift
-                                && b.text_sel.as_ref().is_some_and(|s| s.key == key) =>
-                            {
-                                (b.text_sel.as_ref().unwrap().anchor, (i, index))
-                            }
-                            1 => ((i, index), (i, index)),
-                            2 => {
-                                let w = word_at(plain, index);
-                                ((i, w.start), (i, w.end))
-                            }
-                            _ => ((i, 0), (i, plain.len())),
-                        };
-                        b.text_sel = Some(Selection {
-                            key: key.clone(),
-                            source: source.to_string(),
-                            anchor,
-                            head,
-                            dragging: e.click_count == 1,
-                        });
-                        cx.notify()
-                    }),
-                )
-                .on_mouse_move(cx.listener(move |b, e: &gpui::MouseMoveEvent, _, cx| {
-                    if let Some(s) = b.text_sel.as_mut()
-                        && s.key == drag_key
-                        && s.dragging
-                    {
-                        if !e.dragging() {
-                            s.dragging = false;
-                            return;
+        el.cursor(gpui::CursorStyle::IBeam)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
+                    let plain = parsed[i].text.as_str();
+                    let index = at(e.position).min(plain.len());
+                    let (anchor, head) = match e.click_count {
+                        1 if e.modifiers.shift
+                            && b.text_sel.as_ref().is_some_and(|s| s.key == key) =>
+                        {
+                            (b.text_sel.as_ref().unwrap().anchor, (i, index))
                         }
-                        let head = (i, move_at(e.position));
-                        if s.head != head {
-                            s.head = head;
-                            cx.notify()
+                        1 => ((i, index), (i, index)),
+                        2 => {
+                            let w = word_at(plain, index);
+                            ((i, w.start), (i, w.end))
                         }
+                        _ => ((i, 0), (i, plain.len())),
+                    };
+                    b.text_sel = Some(Selection {
+                        key: key.clone(),
+                        source: source.to_string(),
+                        anchor,
+                        head,
+                        dragging: e.click_count == 1,
+                    });
+                    cx.notify()
+                }),
+            )
+            .on_mouse_move(cx.listener(move |b, e: &gpui::MouseMoveEvent, _, cx| {
+                if let Some(s) = b.text_sel.as_mut()
+                    && s.key == drag_key
+                    && s.dragging
+                {
+                    if !e.dragging() {
+                        s.dragging = false;
+                        return;
                     }
-                }))
-                .child(styled),
-        )
+                    let head = (i, move_at(e.position));
+                    if s.head != head {
+                        s.head = head;
+                        cx.notify()
+                    }
+                }
+            }))
+            .child(styled)
+            .into_any_element()
+    };
+    // Long texts are drawn in groups, so that only the ones near the viewport are built.
+    const GROUP: usize = 8;
+    let last = total.saturating_sub(1) / GROUP;
+    for (index, group) in blocks.chunks(GROUP).enumerate() {
+        let first = index * GROUP;
+        let mut views = || {
+            let group = group.iter().enumerate();
+            group
+                .map(|(i, block)| build(first + i, block, cx))
+                .collect::<Vec<_>>()
+        };
+        // Images change their height once they are loaded, and the end may still be written.
+        if index == last || group.iter().any(|block| block.image.is_some()) {
+            out = out.children(views());
+            continue;
+        }
+        out = out.child(lazily(("text", key, index), group, || {
+            col().min_w_0().children(views()).into_any_element()
+        }));
     }
     out
 }

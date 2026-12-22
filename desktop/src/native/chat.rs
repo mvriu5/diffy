@@ -490,7 +490,6 @@ impl State {
 
     pub fn load(file: PathBuf) -> Self {
         let mut state = Self::default();
-        state.editors = editor::detect();
         match storage::Database::open(&file) {
             Ok(loaded) => {
                 state.db = Some(loaded.db);
@@ -880,6 +879,21 @@ impl Board {
     }
 }
 
+impl Board {
+    /// Reading the icons of other programs can take more than half a second.
+    pub(super) fn find_editors(&self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async { editor::detect() });
+        cx.spawn(async move |this, cx| {
+            let editors = task.await;
+            let _ = this.update(cx, |b, cx| {
+                b.chat.editors = editors;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
 impl State {
     pub(super) fn restore_editor(&mut self) {
         let editor = portable::load().editor;
@@ -937,6 +951,18 @@ impl State {
             "```diffy\n{{\"id\":\"site\",\"title\":\"App\",\"target\":\"preview\"}}\n{{\"type\":\"web\",\"url\":\"{url}\"}}\n```"
         );
         t.inspector.update_components(&t.prompt, false);
+    }
+
+    /// A chat whose agent has written this much of its answer.
+    pub(super) fn sample_answer(&mut self, id: u64, text: &str) {
+        self.store.threads.retain(|t| t.id != id);
+        self.sample(id, 1);
+        let t = self.get_mut(id).unwrap();
+        t.busy = true;
+        t.cancel = Some(Default::default());
+        t.started = Some(std::time::Instant::now());
+        t.partial.text = text.to_owned();
+        t.partial.active = true;
     }
 
     pub(super) fn sample(&mut self, id: u64, turns: usize) {

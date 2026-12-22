@@ -192,18 +192,17 @@ impl Backend {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, &'static str> {
-        let response = self.request(Call {
-            method: method.into(),
-            path: path.into(),
-            body: body.map(|v| v.to_string()),
-        })?;
-        if !(200..300).contains(&response.status) {
-            return Err("GitHub rejected the request.");
-        }
-        if response.body.trim().is_empty() {
+        let body = self
+            .request(Call {
+                method: method.into(),
+                path: path.into(),
+                body: body.map(|v| v.to_string()),
+            })?
+            .accepted()?;
+        if body.trim().is_empty() {
             return Ok(serde_json::Value::Null);
         }
-        serde_json::from_str(&response.body).map_err(|_| "Invalid GitHub response.")
+        serde_json::from_str(&body).map_err(|_| "Invalid GitHub response.")
     }
 
     pub fn uses_token(&self, token: &str) -> bool {

@@ -11,8 +11,8 @@ A lean dashboard for your work on GitHub: assigned issues and pull requests, rev
 - A separate "review requested" section and optional grouping for Dependabot and Renovate
 - Live status via GitHub polling: CI, merge conflicts, reviews and comments
 - Details right in the row: description, comments, changes (diff with syntax highlighting), pipeline with job logs
-- Actions: merge, close and reopen (with undo), reviews, comments
-- Edit project status and sprint (GitHub Projects) and "blocked by" inline
+- Actions: merge, close, reviews, comments
+- Edit project status and sprint (GitHub Projects) and "blocked by" inline. This needs GitHub's project permission: choose **Allow project access** on the dashboard and enter the code on GitHub.
 - Create issues, including several in a row
 - After a push: a prompt with a dialog to open the pull request
 - Notifications, rate-limit display, keyboard shortcuts
@@ -190,7 +190,6 @@ Diff views render the visible lines as you scroll.
 
 - Choose **Review next PR** in the command palette to open the most recently updated review request, prioritizing ready PRs over drafts.
 - Find pull requests assigned to you for review, inspect files and comment on selected lines
-- Review progress is stored per account and pull request. Changed files become unchecked when reopened.
 
 The interface is in English.
 
@@ -219,13 +218,21 @@ All enabled alerts use the bundled **Dusk Samt** tone. Chat completion sounds
 are enabled by default and GitHub event sounds start disabled. Diffy checks
 the latest 50 unread GitHub threads and compares successive dashboard refreshes
 for failed checks, approvals, change requests and merge readiness on your own
-assigned PRs. Open **History** in the bell popover to revisit the latest
-250 visible events, including ones you marked read. History stores titles,
-links, reasons and timestamps in an unencrypted `activity-<login>.json`
-file in the Diffy configuration directory. Signing out leaves it on
-the device. The unread count remains separate. The first sync
+assigned PRs. The first sync
 establishes a baseline without playing a sound. Marking all as read affects only
 visible entries. Preferences apply across accounts.
+
+**Desktop notifications** (on by default) appear while another window is in
+front. They cover events with **Show** enabled, completed chat responses and
+agents that need a decision. Click one to open its pull request, issue, run or
+chat. Several at once become a summary. They are silent; Diffy's own tones
+follow **Sound**.
+
+Use **Search settings** or Ctrl+F (Cmd+F on macOS) to find a setting by name or
+related word. Use the arrow keys and Enter to jump to it, Esc to clear.
+
+Diffy runs once per user session; starting it again shows the open window.
+Window size, position and maximized state are remembered on this device.
 
 ## Appearance
 
@@ -611,9 +618,13 @@ or ignored files (including `.env` and `node_modules`), or commits it cannot
 verify as the starting commit or the last push. If cleanup is skipped when
 you delete a chat, the files remain on disk for manual cleanup.
 
-Chat history, source references, local paths and worktree assignments
-are stored unencrypted in the Diffy configuration directory in
-`chat-<login>.json`. Signing out leaves this data in place. Each request
+Chat history, unsent messages, source references, local paths and worktree
+assignments are stored unencrypted in the Diffy configuration directory in
+`chat-<login>.sqlite3`. Diffy imports an existing `chat-<login>.json` once and
+leaves that file unchanged. It still contains old chats, so delete it yourself
+when you no longer need it. Unsent text survives a restart. Queued messages
+return to the composer and are never sent automatically. Attached files must be
+added again. Signing out leaves this data in place. Each request
 sends the prompt, a bounded recent history and excerpts of the attached
 sources to the chosen provider. Changing providers can therefore share
 previous messages with another provider. Sources are read again on each
@@ -737,11 +748,11 @@ Microsoft certification before users can install the Store-signed package.
 For Windows, extract the portable Diffy-Windows.zip with its tools folder and
 licenses intact and run diffy.exe. For macOS and local source builds,
 install [GitHub CLI](https://cli.github.com/) separately. Launch Diffy and select
-**Mit GitHub anmelden** if prompted. Enter the displayed code at
+**Sign in with GitHub** if prompted. Enter the displayed code at
 [github.com/login/device](https://github.com/login/device). Diffy uses
 the CLI's active github.com account at startup. To switch accounts, use
-`gh auth switch` and restart Diffy. **Abmelden** in the profile disconnects Diffy and removes its dashboard snapshot. Diffy stays disconnected across restarts until you reconnect. The shared GitHub CLI login and the separate REST and avatar caches are retained. No web OAuth app, web sessions or
-personal token in a project .env file are needed. Rust keeps the token outside the UI. The local Diffy cache directory contains github.sqlite3 with unencrypted GitHub responses, potentially including private content. Entries are scoped by credential. REST responses are revalidated using ETags. Diffy can reuse a dashboard snapshot for up to one hour. Before showing a preview, it checks the viewer and every cached item with GitHub while the current searches run. Avatar images are reused for up to 24 hours. These reuse limits do not erase stored data. Cache cleanup removes entries older than seven days on startup. The body budget is 64 MiB with a 2 MiB limit per entry.
+`gh auth switch` and restart Diffy. **Sign out** in the profile disconnects Diffy and removes its dashboard snapshot. Diffy stays disconnected across restarts until you reconnect. The shared GitHub CLI login and the separate REST and avatar caches are retained. No web OAuth app, web sessions or
+personal token in a project .env file are needed. Rust keeps the token outside the UI. The local Diffy cache directory contains github.sqlite3 with unencrypted GitHub responses, potentially including private content. Entries are scoped by credential. REST responses are revalidated using ETags. Diffy opens with your last dashboard, up to seven days old, and shows its time until fresh data arrives. Notes, tabs and local chats work offline. It checks for changes every minute and reloads everything at least every five minutes. If GitHub's request limit is reached, Diffy shows when it continues. Avatar images are reused for up to 24 hours. These reuse limits do not erase stored data. Cache cleanup removes entries older than seven days on startup. The body budget is 64 MiB with a 2 MiB limit per entry.
 
 ## Local performance checks
 

@@ -4,6 +4,9 @@ impl Board {
         for (field, placeholder, multiline) in FIELDS {
             let entity = cx.new(|cx| {
                 let mut t = textfield::TextField::new(placeholder, multiline, cx);
+                if field == Field::Comment {
+                    t = t.tab_stop();
+                }
                 t.plain = matches!(field, Field::Prompt | Field::Palette);
                 t.max_height = matches!(
                     field,

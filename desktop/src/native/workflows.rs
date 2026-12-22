@@ -1,4 +1,8 @@
+mod control;
+mod dispatch;
 use super::*;
+pub(super) use control::{Cancel, job_id, pull_blocker, run_states};
+pub(super) use dispatch::Dispatch;
 use jiff::{Timestamp, Zoned, civil::Date};
 
 // A timeline in display order. GitHub's jobs endpoint doesn't expose dependencies.
@@ -117,6 +121,8 @@ pub(super) struct Jobs {
     logs: HashMap<u64, Result<String>>,
     pending: HashSet<u64>,
     busy: HashSet<u64>,
+    /// Accepted commands by run; true for a cancellation.
+    sent: HashMap<(u64, bool), std::time::Instant>,
     pub(super) approved: HashSet<u64>,
 }
 
@@ -504,7 +510,17 @@ impl Board {
         .detach()
     }
     fn run_details(&self, repo: &str, cx: &mut Context<Self>) -> Div {
-        let body = col().p(px(14.)).flex_none();
+        let run = self.runs.iter().find(|r| self.jobs.run == r["id"].as_u64());
+        let body = col()
+            .p(px(14.))
+            .gap(px(10.))
+            .flex_none()
+            .children(run.and_then(|r| self.run_controls(r, cx)));
+        let restart = run
+            .filter(|r| {
+                r["status"] == "completed" && !workflow_approval(r) && !self.feed.read_only(repo)
+            })
+            .and_then(|r| r["id"].as_u64());
         let jobs = match &self.jobs.list {
             None => {
                 return body.child(motion::loading(
@@ -588,7 +604,7 @@ impl Board {
             let repo = repo.to_string();
             let job_repo = repo.clone();
             let url = text(job, "html_url").to_string();
-            let head = row()
+            let head = focus::reachable(row())
                 .h(px(38.))
                 .gap(px(CONTROL_GAP))
                 .px(px(10.))
@@ -612,8 +628,12 @@ impl Board {
                         .truncate(),
                 )
                 .child(label(elapsed(job, false), MUTED, 12.))
+                .when_some(restart, |el, run| {
+                    el.child(self.job_button(&job_repo, run, id, None, cx))
+                })
                 .child(
-                    label("Log", MUTED, 12.)
+                    focus::reachable(label("Log", MUTED, 12.))
+                        .rounded(px(SMALL_RADIUS))
                         .ml(px(4.))
                         .id(("job-link", i))
                         .hover(|s| s.text_color(rgb(FG)))
@@ -1048,11 +1068,11 @@ impl Board {
                     .w(px(if self.compact { 76. } else { 96. }))
                     .justify_end();
                 if !workflow_approval(r)
+                    && !self.feed.read_only(repo)
                     && (!done || color(r) == RED || r["conclusion"] == "cancelled")
                 {
-                    let cmd = if done { "rerun" } else { "cancel" };
-                    let path = format!("/repos/{repo}/actions/runs/{id}/{cmd}");
-                    let busy = self.jobs.busy.contains(&id);
+                    let busy = self.jobs.blocked(id, !done);
+                    let (repo, name) = (repo.to_owned(), title.clone());
                     controls = controls.child(
                         pending_button(if done { "Restart" } else { "Cancel" }, busy)
                             .id("run-command")
@@ -1061,13 +1081,21 @@ impl Board {
                             .when(done, |el| el.bg(rgb(self.accent.dark)))
                             .on_click(cx.listener(move |b, _, _, cx| {
                                 cx.stop_propagation();
-                                if !busy {
-                                    b.run_command(id, path.clone(), json!({}), cx)
+                                if busy {
+                                } else if done {
+                                    b.control_runs(
+                                        &repo,
+                                        vec![(id, control::Command::Restart)],
+                                        None,
+                                        cx,
+                                    )
+                                } else {
+                                    b.confirm_cancel(&repo, vec![id], name.clone(), None, cx)
                                 }
                             })),
                     );
                 }
-                let header = row()
+                let header = focus::reachable(row())
                     .id(gpui::SharedString::from(format!("run-{id}")))
                     .when(!url.is_empty(), |el| {
                         el.on_drag(chat::flow::Source::Link(url.clone()), chat::flow::drag)

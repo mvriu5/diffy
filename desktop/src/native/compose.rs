@@ -756,10 +756,12 @@ impl Board {
                     || !this
                         .update(cx, |b, _| {
                             matches!(b.panel.as_str(), "issue" | "pr")
-                                || b.edits
-                                    .open
-                                    .as_ref()
-                                    .is_some_and(|e| e.kind == editors::Kind::AddReviewer)
+                                || b.edits.open.as_ref().is_some_and(|e| {
+                                    matches!(
+                                        e.kind,
+                                        editors::Kind::AddReviewer | editors::Kind::Assignees
+                                    )
+                                })
                         })
                         .unwrap_or(false)
                 {

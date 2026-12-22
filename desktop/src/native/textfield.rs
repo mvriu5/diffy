@@ -132,6 +132,11 @@ impl TextField {
             popup_bounds: None,
         }
     }
+    /// Lets Tab reach the field, for dialogs that cycle the focus.
+    pub fn tab_stop(mut self) -> Self {
+        self.focus = self.focus.tab_stop(true);
+        self
+    }
     pub fn text(&self) -> &str {
         &self.content
     }

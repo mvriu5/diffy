@@ -1008,36 +1008,6 @@ impl Board {
                     .child(self.reviewer_badges(v, "page-reviewers", None, cx)),
             );
         }
-        let assignees = nodes(&v["assignees"]["nodes"]);
-        if pr(v) {
-            let mut people = row()
-                .gap(px(6.))
-                .min_w_0()
-                .ml(px(10.))
-                .child(label("Assignee:", MUTED, 12.).flex_none());
-            if assignees.is_empty() {
-                people = people.child(label("Unassigned", MUTED, 12.));
-            }
-            for user in assignees {
-                people = people.child(self.avatar(user)).child(
-                    label(text(user, "login").to_owned(), FG, 12.)
-                        .min_w_0()
-                        .truncate(),
-                );
-            }
-            info = info.child(people);
-        } else if !assignees.is_empty() {
-            let names = assignees
-                .iter()
-                .map(|u| text(u, "login"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            info = info.child(
-                label(format!("Assigned to {names}"), MUTED, 12.)
-                    .min_w_0()
-                    .truncate(),
-            );
-        }
         let project = &v["projectItems"]["nodes"][0];
         for field in ["status", "priority"] {
             if let Some(name) = project[field]["name"].as_str() {

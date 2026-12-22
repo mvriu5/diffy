@@ -116,23 +116,21 @@ impl Board {
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
                         .child(div().flex_1())
+                        .children(self.edit_button(item, c, cx))
                         .child(
-                            row()
+                            ghost()
                                 .id(("reply", i))
                                 .h(px(26.))
-                                .px(px(10.))
-                                .rounded(px(SMALL_RADIUS))
-                                .text_color(rgb(MUTED))
                                 .text_size(px(12.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(ACTIVE)).text_color(rgb(FG)))
                                 .child("Reply")
                                 .on_click(cx.listener(move |b, _, _, cx| {
                                     b.start_comment(&subject, &quote, cx)
                                 })),
                         ),
                 );
-            if !text(c, "body").is_empty() {
+            if let Some(editor) = self.comment_editor(text(item, "id"), c, cx) {
+                comment = comment.child(editor)
+            } else if !text(c, "body").is_empty() {
                 comment = comment.child(self.markdown_box(
                     text(c, "id"),
                     text(c, "body"),
@@ -140,6 +138,9 @@ impl Board {
                     i,
                     cx,
                 ))
+            }
+            if !text(c, "body").is_empty() {
+                comment = comment.children(self.reactions(text(item, "id"), c, cx));
             }
             let mut selected = vec![];
             for thread in nodes(&c["threads"]) {

@@ -345,11 +345,16 @@ impl Board {
             3 => self.pipeline(item, d, cx),
             _ => {
                 let body = self.markdown_box(id, description, Some(item), 0, cx);
-                if home {
+                let body = if home {
                     self.home_description(id, d, body, cx)
                 } else {
                     body
-                }
+                };
+                col().gap(px(CONTROL_GAP)).child(body).children(
+                    d.extra
+                        .as_ref()
+                        .and_then(|extra| self.reactions(id, extra, cx)),
+                )
             }
         };
         col()
@@ -363,6 +368,15 @@ impl Board {
             .pb(px(16.))
             .gap(px(GROUP_GAP))
             .child(head)
+            .child(self.metadata(item, d, cx))
+            .when_some(d.step_error, |el, e| el.child(error_notice(e)))
+            .when(active == 1 && description.trim().is_empty(), |el| {
+                el.children(
+                    d.extra
+                        .as_ref()
+                        .and_then(|extra| self.reactions(id, extra, cx)),
+                )
+            })
             .when_some(d.refresh_error.filter(|_| active != 2), |el, e| {
                 el.child(retry(e, cx))
             })

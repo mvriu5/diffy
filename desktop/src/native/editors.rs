@@ -330,6 +330,8 @@ pub(super) enum Kind {
     Blocked,
     Reviewer,
     AddReviewer,
+    Labels,
+    Assignees,
 }
 
 pub(super) enum Loaded {
@@ -339,6 +341,7 @@ pub(super) enum Loaded {
     Projects(Vec<Project>),
     Issues(Vec<V>),
     People(Vec<V>),
+    Labels(Vec<V>),
 }
 
 pub(super) struct Editor {
@@ -354,6 +357,7 @@ pub(super) struct Editor {
 
 #[derive(Default)]
 pub(super) struct Edits {
+    pub flow: focus::State,
     pub open: Option<Editor>,
     pub reviewer_query: String,
     generation: usize,
@@ -465,9 +469,30 @@ fn pending_review_replaces_previous_opinion() {
     assert_eq!(users[1].1.unwrap()["state"], "APPROVED");
 }
 
+fn rest_pages(api: &api::Backend, path: &str) -> Result<Vec<V>> {
+    let mut rows = vec![];
+    for page in 1..=10 {
+        let batch = api.json(&format!("{path}?per_page=100&page={page}"), None)?;
+        let batch = batch.as_array().ok_or("Invalid GitHub response.")?;
+        rows.extend_from_slice(batch);
+        if batch.len() < 100 {
+            break;
+        }
+    }
+    Ok(rows)
+}
+
+fn repository_labels(api: &api::Backend, repo: &str) -> Result<Vec<V>> {
+    let rows = rest_pages(api, &format!("/repos/{repo}/labels"))?;
+    Ok(rows
+        .iter()
+        .map(|l| json!({"name":l["name"],"color":l["color"]}))
+        .collect())
+}
+
 pub(super) fn repository_people(api: &api::Backend, repo: &str) -> Result<Vec<V>> {
-    let people = api.json(&format!("/repos/{repo}/assignees?per_page=100"), None)?;
-    Ok(nodes(&people)
+    let people = rest_pages(api, &format!("/repos/{repo}/assignees"))?;
+    Ok(people
         .iter()
         .map(|u| json!({"login":u["login"],"avatarUrl":text(u,"avatar_url")}))
         .collect())
@@ -607,7 +632,17 @@ impl Board {
                 .collect(),
         }
     }
-    fn editing(&self, row: &str, kind: Kind) -> bool {
+    /// False when no editor is open to show the error.
+    pub(super) fn set_editor_error(&mut self, error: Option<&'static str>) -> bool {
+        match &mut self.edits.open {
+            Some(e) => {
+                e.error = error;
+                true
+            }
+            None => false,
+        }
+    }
+    pub(super) fn editing(&self, row: &str, kind: Kind) -> bool {
         self.edits
             .open
             .as_ref()
@@ -641,6 +676,21 @@ impl Board {
         if kind == Kind::Blocked {
             self.autofocus = Some(Field::Blocker)
         }
+        if matches!(kind, Kind::Labels | Kind::Assignees) {
+            let hint = if kind == Kind::Labels {
+                "Search labels…"
+            } else {
+                "Search people…"
+            };
+            let search = self.text_entry(hint, false, "", cx);
+            cx.observe(&search, |b, _, _| {
+                b.nav.get_mut().index = Some(0);
+                b.edits.flow.scroll.scroll_to_item(0);
+            })
+            .detach();
+            self.focus_soon(&search, cx);
+            self.edits.flow.search = Some(search);
+        }
         if kind != Kind::Reviewer {
             self.load_editor(cx);
         }
@@ -661,7 +711,10 @@ impl Board {
         let item = text(node, "id").to_owned();
         let query = e.query.clone();
         let cached = match e.kind {
-            Kind::AddReviewer => self.lookups.people.get(&name).map(Loaded::People),
+            Kind::AddReviewer | Kind::Assignees => {
+                self.lookups.people.get(&name).map(Loaded::People)
+            }
+            Kind::Labels => self.lookups.labels.get(&name).map(Loaded::Labels),
             Kind::Status if project.is_empty() => {
                 self.lookups.projects.get(&name).map(Loaded::Projects)
             }
@@ -685,7 +738,14 @@ impl Board {
         }
         let task = match e.kind {
             Kind::Reviewer => return,
-            Kind::AddReviewer => {
+            Kind::Labels => {
+                let load = self
+                    .lookups
+                    .labels
+                    .loader(&name.clone(), move || repository_labels(&api, &name));
+                cx.background_spawn(async move { load().map(Loaded::Labels) })
+            }
+            Kind::AddReviewer | Kind::Assignees => {
                 let load = self
                     .lookups
                     .people
@@ -1245,7 +1305,7 @@ impl Board {
         })
     }
 
-    fn popover(&self, content: Div, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn popover(&self, content: Div, cx: &mut Context<Self>) -> impl IntoElement {
         div().absolute().top_full().right_0().child(
             deferred(
                 anchored()
@@ -1378,7 +1438,7 @@ impl Board {
                     }
                 }
             }
-            Some(Ok(Loaded::Issues(_) | Loaded::People(_))) => {}
+            Some(Ok(Loaded::Issues(_) | Loaded::People(_) | Loaded::Labels(_))) => {}
         }
         if e.busy {
             list = list.child(label("Saving …", MUTED, 12.).p(px(8.)))

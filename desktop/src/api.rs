@@ -127,6 +127,27 @@ impl Backend {
         serde_json::from_str(&response.body).map_err(|_| "Invalid GitHub response.")
     }
 
+    /// Any method. Successful replies without a body, such as 204, return null.
+    pub fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, &'static str> {
+        let response = self.request(Call {
+            method: method.into(),
+            path: path.into(),
+            body: body.map(|v| v.to_string()),
+        })?;
+        if !(200..300).contains(&response.status) {
+            return Err("GitHub rejected the request.");
+        }
+        if response.body.trim().is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_str(&response.body).map_err(|_| "Invalid GitHub response.")
+    }
+
     pub fn uses_token(&self, token: &str) -> bool {
         self.token == token
     }

@@ -1,11 +1,16 @@
 #[path = "native/conflicts.rs"]
 mod conflicts;
 pub use conflicts::local_conflicts;
+#[path = "native/failures.rs"]
+pub mod failures;
 #[path = "native/media_fetch.rs"]
 pub mod media_fetch;
-use crate::cache::Cache;
+use crate::{cache::Cache, data::Baseline};
 use reqwest::{Method, Url, blocking::Client};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
 
 struct Call {
     method: String,
@@ -15,13 +20,31 @@ struct Call {
 
 struct Reply {
     status: u16,
+    headers: failures::Headers,
     body: String,
 }
 
+impl Reply {
+    /// Every caller reports a failed status through this one mapping.
+    fn accepted(self) -> Result<String, &'static str> {
+        if (200..300).contains(&self.status) {
+            Ok(self.body)
+        } else {
+            Err(failures::status(&self))
+        }
+    }
+}
+
 pub struct Backend {
-    token: String,
+    token: RwLock<String>,
     client: Client,
     pub(crate) cache: Option<Cache>,
+    limits: failures::Limits,
+    /// The permissions of a classic or OAuth token. Fine-grained tokens don't report any.
+    scopes: Mutex<Option<String>>,
+    pub projects: failures::Projects,
+    /// The last complete dashboard search, for the cheap change check.
+    pub(crate) synced: Mutex<Option<Arc<Baseline>>>,
 }
 
 fn endpoint(path: &str) -> Result<Url, &'static str> {
@@ -61,16 +84,13 @@ impl Backend {
                 ),
             ),
         };
-        let reply = self.request(Call {
+        self.request(Call {
             method: method.into(),
             path,
             body,
-        })?;
-        if (200..300).contains(&reply.status) {
-            Ok(())
-        } else {
-            Err("Could not mark notifications as read.")
-        }
+        })?
+        .accepted()
+        .map(|_| ())
     }
 
     pub fn set_pull_milestone(
@@ -79,16 +99,13 @@ impl Backend {
         number: u64,
         milestone: u64,
     ) -> Result<(), &'static str> {
-        let reply = self.request(Call {
+        self.request(Call {
             method: "PATCH".into(),
             path: format!("/repos/{repo}/issues/{number}"),
             body: Some(serde_json::json!({"milestone": milestone}).to_string()),
-        })?;
-        if (200..300).contains(&reply.status) {
-            Ok(())
-        } else {
-            Err("Could not set the pull request milestone.")
-        }
+        })?
+        .accepted()
+        .map(|_| ())
     }
 
     pub fn job_log(&self, repo: &str, job: u64) -> Result<String, &'static str> {
@@ -97,10 +114,10 @@ impl Backend {
             path: format!("/repos/{repo}/actions/jobs/{job}/logs"),
             body: None,
         })?;
-        if reply.status == 200 {
-            Ok(reply.body)
-        } else {
-            Err("Log not available.")
+        match reply.status {
+            // Logs of unfinished or expired jobs are missing.
+            404 | 410 => Err("Log not available."),
+            _ => reply.accepted(),
         }
     }
 
@@ -114,21 +131,77 @@ impl Backend {
             path: path.into(),
             body: body.map(|v| v.to_string()),
         })?;
-        if !(200..300).contains(&response.status) {
-            return Err("GitHub rejected the request.");
+        if path == "/graphql" && response.status == 200 {
+            return self.graphql(response);
         }
-        if response.body.trim().is_empty()
+        let body = response.accepted()?;
+        if body.trim().is_empty()
             && ["/rerun", "/cancel", "/approve", "/pending_deployments"]
                 .iter()
                 .any(|suffix| path.ends_with(suffix))
         {
             return Ok(serde_json::Value::Null);
         }
-        serde_json::from_str(&response.body).map_err(|_| "Invalid GitHub response.")
+        serde_json::from_str(&body).map_err(|_| "Invalid GitHub response.")
+    }
+
+    fn graphql(&self, response: Reply) -> Result<serde_json::Value, &'static str> {
+        let value: serde_json::Value =
+            serde_json::from_str(&response.body).map_err(|_| "Invalid GitHub response.")?;
+        if failures::graphql_throttled(&value) {
+            let now = failures::now();
+            self.limits.observe("/graphql", &response, true, now);
+            return Err(self
+                .limits
+                .blocked("/graphql", now)
+                .map_or(failures::LIMIT, |(_, message)| message));
+        }
+        if failures::unusable(&value) {
+            return Err(failures::graphql(&value));
+        }
+        Ok(value)
+    }
+
+    /// When a dashboard refresh may be sent again after GitHub reported a limit.
+    pub fn paused_until(&self) -> Option<u64> {
+        self.limits
+            .blocked("/graphql", failures::now())
+            .map(|(until, _)| until)
+    }
+
+    pub fn lacks_project_scope(&self) -> bool {
+        let app = ["github_pat_", "ghu_", "ghs_"];
+        if app.iter().any(|prefix| self.token().starts_with(prefix)) {
+            return false;
+        }
+        self.scopes
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|scopes| !scopes.split(',').any(|scope| scope.trim() == "project"))
+    }
+
+    fn token(&self) -> String {
+        self.token.read().unwrap().clone()
     }
 
     pub fn uses_token(&self, token: &str) -> bool {
-        self.token == token
+        *self.token.read().unwrap() == token
+    }
+
+    /// Continue with a new token of the same account, so open work keeps its connection.
+    pub fn adopt(&self, renewed: &Self) {
+        let token = renewed.token();
+        if let Some(cache) = &self.cache {
+            cache.adopt(&token, crate::data::SNAPSHOT);
+        }
+        *self.token.write().unwrap() = token;
+        *self.scopes.lock().unwrap() = renewed.scopes.lock().unwrap().clone();
+        *self.synced.lock().unwrap() = renewed.synced.lock().unwrap().clone();
+        self.projects.reset();
+        if !renewed.projects.available() {
+            self.projects.deny();
+        }
     }
 
     pub fn new(token: String) -> Result<Self, &'static str> {
@@ -138,11 +211,20 @@ impl Backend {
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|_| "The GitHub client could not start.")?;
-        Ok(Self {
-            cache: Cache::open(&token),
-            token,
+        let cache = Cache::open(&token);
+        Ok(Self::assemble(token, client, cache))
+    }
+
+    fn assemble(token: String, client: Client, cache: Option<Cache>) -> Self {
+        Self {
+            cache,
             client,
-        })
+            token: RwLock::new(token),
+            limits: Default::default(),
+            scopes: Default::default(),
+            projects: Default::default(),
+            synced: Default::default(),
+        }
     }
 
     pub fn avatar(&self, url: &str) -> Option<Vec<u8>> {
@@ -172,7 +254,11 @@ impl Backend {
     fn request(&self, call: Call) -> Result<Reply, &'static str> {
         if call.path == "/diffy/ai" && call.method == "POST" {
             let body = crate::ai::handle(call.body.as_deref().unwrap_or_default())?;
-            return Ok(Reply { status: 200, body });
+            return Ok(Reply {
+                status: 200,
+                headers: Default::default(),
+                body,
+            });
         }
         let url = endpoint(&call.path)?;
         let method = match call.method.as_str() {
@@ -183,6 +269,10 @@ impl Backend {
             "PATCH" => Method::PATCH,
             _ => return Err("Invalid method."),
         };
+        if let Some((_, message)) = self.limits.blocked(&call.path, failures::now()) {
+            return Err(message);
+        }
+        let token = self.token();
         let cache = if method == Method::GET && !url.path().ends_with("/logs") {
             self.cache.as_ref()
         } else {
@@ -191,7 +281,7 @@ impl Backend {
         let mut req = self
             .client
             .request(method, url)
-            .bearer_auth(&self.token)
+            .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json");
         if let Some(body) = call.body {
             req = req.header("Content-Type", "application/json").body(body);
@@ -200,9 +290,9 @@ impl Backend {
         if let Some(hit) = &cached {
             req = req.header("If-None-Match", &hit.etag);
         }
-        let response = req.send().map_err(|_| "No connection to GitHub.")?;
-        let mut headers = BTreeMap::new();
-        for name in ["x-poll-interval", "etag"] {
+        let response = req.send().map_err(|e| failures::transport(&e))?;
+        let mut headers = failures::Headers::new();
+        for name in failures::HEADERS {
             if let Some(v) = response.headers().get(name).and_then(|v| v.to_str().ok()) {
                 headers.insert(name.to_owned(), v.to_owned());
             }
@@ -214,13 +304,24 @@ impl Backend {
             if let Some(interval) = hit.interval {
                 headers.entry("x-poll-interval".into()).or_insert(interval);
             }
-            return Ok(Reply {
+            let reply = Reply {
                 status: 200,
+                headers,
                 body: hit.body,
-            });
+            };
+            self.limits
+                .observe(&call.path, &reply, false, failures::now());
+            return Ok(reply);
         }
         let body = response.text().map_err(|_| "Incomplete GitHub response.")?;
+        if let Some(scopes) = headers.get("x-oauth-scopes")
+            && self.uses_token(&token)
+        {
+            *self.scopes.lock().unwrap() = Some(scopes.clone());
+        }
+        // A renewed token may see other data, so late replies must not enter its cache.
         if status == 200
+            && self.uses_token(&token)
             && let (Some(db), Some(tag)) = (cache, headers.get("etag"))
         {
             let _ = db.put(
@@ -230,8 +331,21 @@ impl Backend {
                 headers.get("x-poll-interval").map(String::as_str),
             );
         }
-        Ok(Reply { status, body })
+        let reply = Reply {
+            status,
+            headers,
+            body,
+        };
+        self.limits
+            .observe(&call.path, &reply, false, failures::now());
+        Ok(reply)
     }
+}
+
+/// A backend without a cache for tests that never reach the network.
+#[cfg(test)]
+pub(crate) fn test_backend(token: &str) -> Backend {
+    Backend::assemble(token.into(), Client::new(), None)
 }
 
 #[cfg(test)]
@@ -253,5 +367,44 @@ mod tests {
                 .host_str(),
             Some("api.github.com")
         );
+    }
+
+    fn reply(body: serde_json::Value) -> Reply {
+        Reply {
+            status: 200,
+            headers: Default::default(),
+            body: body.to_string(),
+        }
+    }
+
+    #[test]
+    fn graphql_limits_stop_requests_until_the_deadline() {
+        let api = test_backend("gho_test");
+        let error = serde_json::json!({"errors":[{"type":"RATE_LIMITED"}]});
+        assert!(failures::limited(api.graphql(reply(error)).unwrap_err()));
+        assert!(api.paused_until().unwrap() > failures::now());
+        // Blocked before anything is sent.
+        assert!(failures::limited(api.json("/user", None).unwrap_err()));
+        let partial =
+            serde_json::json!({"data":{"nodes":[null,{"id":"A"}]},"errors":[{"type":"NOT_FOUND"}]});
+        assert_eq!(api.graphql(reply(partial.clone())).unwrap(), partial);
+    }
+
+    #[test]
+    fn only_tokens_that_report_scopes_can_lack_projects() {
+        let api = test_backend("gho_test");
+        assert!(!api.lacks_project_scope());
+        let set = |api: &Backend, value: &str| *api.scopes.lock().unwrap() = Some(value.into());
+        set(&api, "gist, read:org, repo");
+        assert!(api.lacks_project_scope());
+        api.projects.deny();
+        let renewed = test_backend("gho_new");
+        set(&renewed, "gist, project, repo");
+        api.adopt(&renewed);
+        assert!(api.uses_token("gho_new") && !api.lacks_project_scope());
+        assert!(api.projects.available());
+        let fine = test_backend("github_pat_x");
+        set(&fine, "");
+        assert!(!fine.lacks_project_scope());
     }
 }

@@ -80,16 +80,61 @@ pub fn set_signed_out(disconnected: bool) -> Result<()> {
         .map_err(|_| "Could not save the sign-in state.")
 }
 
+// Projects need their own permission. The other scopes are gh's defaults.
+const LOGIN: [&str; 8] = [
+    "auth",
+    "login",
+    "--hostname",
+    "github.com",
+    "--web",
+    "--clipboard=false",
+    "--scopes",
+    "project",
+];
+// Keeps the scopes of the current token. Without a terminal gh prints the code and waits.
+const ADD_PROJECTS: [&str; 7] = [
+    "auth",
+    "refresh",
+    "--hostname",
+    "github.com",
+    "--clipboard=false",
+    "--scopes",
+    "project",
+];
+
 pub fn login(codes: async_channel::Sender<String>) -> Result<()> {
+    authorize(
+        &LOGIN,
+        codes,
+        "Sign-in failed or the code expired. Please try again.",
+    )
+}
+
+/// Adds the project permission to the account that is already signed in.
+pub fn add_projects(codes: async_channel::Sender<String>) -> Result<()> {
+    authorize(
+        &ADD_PROJECTS,
+        codes,
+        "Project access was not granted or the code expired. Please try again.",
+    )
+}
+
+fn authorize(
+    args: &[&str],
+    codes: async_channel::Sender<String>,
+    failed: &'static str,
+) -> Result<()> {
+    // gh refuses to replace a token that comes from the environment.
+    if ["GH_TOKEN", "GITHUB_TOKEN"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+    {
+        return Err(
+            "Your token comes from GH_TOKEN or GITHUB_TOKEN. Change it there and restart Diffy.",
+        );
+    }
     let mut child = cli()
-        .args([
-            "auth",
-            "login",
-            "--hostname",
-            "github.com",
-            "--web",
-            "--clipboard=false",
-        ])
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -107,8 +152,33 @@ pub fn login(codes: async_channel::Sender<String>) -> Result<()> {
     if child.wait().is_ok_and(|status| status.success()) {
         Ok(())
     } else {
-        Err("Sign-in failed or the code expired. Please try again.")
+        Err(failed)
     }
+}
+
+fn dismissal(root: &std::path::Path, login: &str) -> Option<std::path::PathBuf> {
+    let valid = !login.is_empty()
+        && login
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'));
+    valid.then(|| root.join(format!("project-notice-{}", login.to_ascii_lowercase())))
+}
+
+/// Whether this account chose to work without project access.
+pub fn projects_declined(login: &str) -> bool {
+    crate::config_root()
+        .and_then(|root| dismissal(&root, login))
+        .is_some_and(|path| path.exists())
+}
+
+pub fn decline_projects(login: &str) -> Result<()> {
+    let failed = "Could not save this choice.";
+    let path = crate::config_root()
+        .and_then(|root| dismissal(&root, login))
+        .ok_or(failed)?;
+    std::fs::create_dir_all(path.parent().unwrap())
+        .and_then(|_| std::fs::write(path, "dismissed"))
+        .map_err(|_| failed)
 }
 
 pub fn token() -> Result<Option<String>> {
@@ -125,6 +195,17 @@ pub fn token() -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_choices_belong_to_one_account() {
+        let root = std::path::Path::new("root");
+        assert_eq!(
+            dismissal(root, "Some-One"),
+            Some(root.join("project-notice-some-one"))
+        );
+        assert!(dismissal(root, "").is_none());
+        assert!(dismissal(root, "../other").is_none());
+    }
 
     #[test]
     fn only_displays_device_codes() {

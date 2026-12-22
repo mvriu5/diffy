@@ -4,6 +4,7 @@ mod strip;
 use super::*;
 mod commits;
 mod files;
+mod offline;
 mod split;
 use split::*;
 

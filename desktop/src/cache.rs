@@ -6,7 +6,7 @@ use std::sync::Mutex;
 // REST responses require ETag validation. Snapshots have a separate, fixed lifetime.
 pub struct Cache {
     db: Mutex<Connection>,
-    namespace: [u8; 32],
+    namespace: Mutex<[u8; 32]>,
     disconnected: std::sync::atomic::AtomicBool,
 }
 
@@ -42,13 +42,13 @@ impl Cache {
         Ok(Self {
             db: Mutex::new(db),
             disconnected: Default::default(),
-            namespace: Sha256::digest(token).into(),
+            namespace: Mutex::new(Sha256::digest(token).into()),
         })
     }
 
     fn key(&self, path: &str) -> Vec<u8> {
         Sha256::new()
-            .chain_update(self.namespace)
+            .chain_update(*self.namespace.lock().unwrap())
             .chain_update(path)
             .finalize()
             .to_vec()
@@ -92,6 +92,36 @@ impl Cache {
         ).ok()
     }
 
+    /// A stored value together with the Unix time it was last confirmed.
+    pub fn dated(&self, path: &str, seconds: i64) -> Option<(Vec<u8>, i64)> {
+        self.db.lock().ok()?.query_row(
+            "SELECT CAST(body AS BLOB), touched FROM responses WHERE key=?1 AND touched BETWEEN unixepoch()-?2 AND unixepoch()",
+            params![self.key(path), seconds], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).ok()
+    }
+
+    /// The stored value is still current.
+    pub fn confirm(&self, path: &str) {
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute(
+                "UPDATE responses SET touched=unixepoch() WHERE key=?1",
+                [self.key(path)],
+            );
+        }
+    }
+
+    pub fn discard(&self, path: &str) {
+        if let Ok(db) = self.db.lock() {
+            let _ = db.execute("DELETE FROM responses WHERE key=?1", [self.key(path)]);
+        }
+    }
+
+    /// Switch to the keys of a renewed token and drop the old token's snapshot.
+    pub fn adopt(&self, token: &str, snapshot: &str) {
+        self.discard(snapshot);
+        *self.namespace.lock().unwrap() = Sha256::digest(token).into();
+    }
+
     pub fn put(
         &self,
         path: &str,
@@ -105,8 +135,15 @@ impl Cache {
     pub fn forget_snapshot(&self, path: &str) {
         self.disconnected
             .store(true, std::sync::atomic::Ordering::Release);
-        if let Ok(db) = self.db.lock() {
-            let _ = db.execute("DELETE FROM responses WHERE key=?1", [self.key(path)]);
+        self.discard(path);
+    }
+
+    /// Snapshots may be larger than single responses. Never leave an outdated one behind.
+    pub fn save_snapshot(&self, path: &str, body: &[u8]) {
+        if body.len() > 16 * 1024 * 1024 {
+            self.discard(path);
+        } else {
+            let _ = self.write(path, "", body, None);
         }
     }
 
@@ -125,6 +162,16 @@ impl Cache {
         if len > 2 * 1024 * 1024 {
             return Ok(());
         }
+        self.write(path, etag, body, interval)
+    }
+
+    fn write(
+        &self,
+        path: &str,
+        etag: &str,
+        body: impl rusqlite::ToSql,
+        interval: Option<&str>,
+    ) -> rusqlite::Result<()> {
         let mut db = self.db.lock().expect("cache lock");
         if self.disconnected.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(());
@@ -143,6 +190,12 @@ impl Cache {
         )?;
         tx.commit()
     }
+}
+
+/// An in-memory cache for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn test_cache(token: &str) -> Cache {
+    Cache::init(Connection::open_in_memory().unwrap(), token).unwrap()
 }
 
 #[cfg(test)]
@@ -177,6 +230,38 @@ mod tests {
             .unwrap();
         assert!(cache.recent("snapshot", 60).is_none());
         assert_eq!(cache.recent("snapshot", 180), Some(vec![255, 0, 1]));
+    }
+
+    #[test]
+    fn snapshots_report_their_age_and_stay_with_their_token() {
+        let cache = test_cache("one");
+        let big = vec![7; 3 * 1024 * 1024];
+        cache.save_snapshot("overview", &big);
+        let age = |seconds: i64| {
+            cache
+                .db
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE responses SET touched=unixepoch()-?1",
+                    params![seconds],
+                )
+                .unwrap()
+        };
+        age(6 * 86400);
+        let (body, at) = cache.dated("overview", 7 * 86400).unwrap();
+        assert_eq!(body, big);
+        cache.confirm("overview");
+        assert!(cache.dated("overview", 60).unwrap().1 > at);
+        age(8 * 86400);
+        assert!(cache.dated("overview", 7 * 86400).is_none());
+        cache.confirm("overview");
+        cache.adopt("two", "overview");
+        assert!(cache.dated("overview", 60).is_none());
+        cache.save("overview", b"new");
+        assert!(cache.dated("overview", 60).is_some());
+        cache.adopt("one", "other");
+        assert!(cache.dated("overview", 60).is_none());
     }
 
     #[test]

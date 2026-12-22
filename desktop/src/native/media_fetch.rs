@@ -210,7 +210,7 @@ impl Backend {
                     return Err(BLOCKED);
                 }
                 req = req
-                    .bearer_auth(&self.token)
+                    .bearer_auth(self.token())
                     .header("Accept", "application/vnd.github.raw+json");
             }
             let response = req.send().map_err(|_| FAILED)?;
@@ -331,11 +331,7 @@ fn cache_skips_invalidated_downloads() {
 #[test]
 #[ignore = "uses the public GitHub image host, no authentication"]
 fn public_image() {
-    let backend = Backend {
-        client: Client::new(),
-        cache: None,
-        token: String::new(),
-    };
+    let backend = super::test_backend("");
     let source = Source::parse(
         "https://raw.githubusercontent.com/github/explore/main/topics/rust/rust.png?diffy=preview",
         "",

@@ -359,6 +359,7 @@ struct Board {
     signed_out: bool,
     feed: actions::Feed,
     polling: sync::Polling,
+    access: login::Access,
     dashboard: dashboard::Cache,
     settings_pending: bool,
     settings_tab: settings::Tab,
@@ -706,8 +707,10 @@ impl Board {
         cx.notify();
         let (sender, receiver) = async_channel::bounded(1);
         let reconnect = self.signed_out;
+        // gh still hands out a revoked token, so it has to be replaced.
+        let expired = self.access.expired;
         let task = cx.background_spawn(async move {
-            if github::token()?.is_none() {
+            if expired || github::token()?.is_none() {
                 github::login(sender)?;
             }
             if reconnect {
@@ -729,6 +732,7 @@ impl Board {
                 match result {
                     Ok(()) => {
                         b.signed_out = false;
+                        b.access = Default::default();
                         b.refresh(cx)
                     }
                     Err(e) => b.error = Some(e),
@@ -1587,9 +1591,7 @@ impl Board {
             .mx_auto()
             .py(px(if wide { 12. } else { PAGE_TOP }))
             .gap(px(GROUP_GAP));
-        if let Some(e) = self.polling.error {
-            main = main.child(retry_row("sync-retry", e, cx, |b, cx| b.manual_refresh(cx)));
-        }
+        main = main.children(self.sync_notice(cx));
         if let Some(e) = self.error {
             main = main.child(error_notice(e))
         }

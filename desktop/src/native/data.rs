@@ -1,8 +1,11 @@
-use crate::api::Backend;
+use crate::api::{Backend, failures};
+#[path = "probe.rs"]
+mod probe;
+pub use probe::Baseline;
 use serde_json::{Value as V, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -62,32 +65,54 @@ pub(super) fn page_data(api: &Backend, path: &str, number: Option<u64>) -> Resul
     if let Some(n) = number {
         vars["number"] = n.into();
     }
-    for projects in [true, false] {
-        let mut result=api.json("/graphql",Some(json!({"query":query.replace("PROJECT",if projects {PROJECT}else{""}),"variables":vars})))?;
-        let root = &mut result["data"]["repository"];
-        let value = if number.is_some() {
-            &mut root["item"]
-        } else {
-            root
-        };
-        if value.is_object() && (number.is_none() || value["id"].is_string()) {
-            if pr(value) {
-                value["state"] = value["pullState"].take();
-                value["related"] = value["linkedIssues"].take();
-            }
-            return Ok(value.take());
+    let request = |body| api.json("/graphql", Some(body));
+    let mut result = with_projects(&request, &api.projects, &query, vars)?;
+    let root = &mut result["data"]["repository"];
+    let value = if number.is_some() {
+        &mut root["item"]
+    } else {
+        root
+    };
+    if value.is_object() && (number.is_none() || value["id"].is_string()) {
+        if pr(value) {
+            value["state"] = value["pullState"].take();
+            value["related"] = value["linkedIssues"].take();
         }
-        if number.is_none() || result["errors"].is_null() {
-            break;
+        return Ok(value.take());
+    }
+    if result["errors"].is_null() {
+        Err("Could not load this page. Check your access and try again.")
+    } else {
+        Err(failures::graphql(&result))
+    }
+}
+
+/// Sends a query with the project fields, or without them if this account can't read them.
+fn with_projects(
+    request: &impl Fn(V) -> Result<V>,
+    projects: &failures::Projects,
+    template: &str,
+    variables: V,
+) -> Result<V> {
+    let send =
+        |fields| request(json!({"query":template.replace("PROJECT",fields),"variables":variables}));
+    if projects.available() {
+        let reply = send(PROJECT)?;
+        if !failures::project_failed(&reply) {
+            return Ok(reply);
+        }
+        if failures::project_denied(&reply) {
+            projects.deny();
         }
     }
-    Err("Could not load this page. Check your access and try again.")
+    send("")
 }
 
 const QUERY: &str = r#"
 query($q:String!, $cursor:String){
  viewer {login name avatarUrl(size:120)}
  search(type:ISSUE,query:$q,first:40,after:$cursor){
+ issueCount
  pageInfo{hasNextPage endCursor}
  nodes{
  __typename
@@ -104,7 +129,7 @@ query($q:String!, $cursor:String){
  }
 }"#;
 const PULL_DETAILS: &str = r#" id updatedAt createdAt PR_FIELDS repository{nameWithOwner defaultBranchRef{name} viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
- isDraft mergeable mergeStateStatus reviewDecision headRefOid baseRefName baseRefOid
+ isDraft mergeable mergeStateStatus reviewDecision headRefName headRefOid baseRefName baseRefOid
  closingIssuesReferences(first:10){nodes{id number}}
  commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){totalCount}}}}}
  reviewRequests(first:30){nodes{requestedReviewer{... on User {login avatarUrl(size:40)} ... on Team {login:slug}}}}
@@ -191,9 +216,10 @@ fn complete(request: &impl Fn(V) -> Result<V>, items: &mut [V], index: &Index) -
 
 fn search(
     request: &impl Fn(V) -> Result<V>,
+    projects: &failures::Projects,
     query: &str,
     index: &Index,
-) -> Result<(V, Vec<Arc<V>>)> {
+) -> Result<(V, Vec<Arc<V>>, V)> {
     let warm = !index.is_empty();
     let template = QUERY
         .replace("PULL_DETAILS", PULL_DETAILS)
@@ -207,18 +233,23 @@ fn search(
         )
         .replace("ISSUE_FIELDS", if warm { "" } else { ISSUE_FIELDS })
         .replace("PR_FIELDS", if warm { "" } else { PR_FIELDS });
-    let mut projects = true;
     let mut cursor = V::Null;
     let mut items = vec![];
+    let mut head = V::Null;
     let viewer = loop {
-        let mut v = request(
-            json!({"query":template.replace("PROJECT",if projects {PROJECT}else{""}),"variables":{"q":query,"cursor":cursor}}),
+        let mut v = with_projects(
+            request,
+            projects,
+            &template,
+            json!({"q":query,"cursor":cursor}),
         )?;
-        if !v["errors"].is_null() && projects {
-            projects = false;
-            continue;
+        if !v["data"]["search"]["nodes"].is_array() && !v["errors"].is_null() {
+            return Err(failures::graphql(&v));
         }
         let s = &mut v["data"]["search"];
+        if cursor.is_null() {
+            head = probe::head(s);
+        }
         let rows = s["nodes"].as_array_mut().ok_or("GitHub search failed.")?;
         items.extend(rows.drain(..).filter(|n| n["id"].is_string()));
         let page = &s["pageInfo"];
@@ -240,7 +271,7 @@ fn search(
                 .unwrap_or_else(|| Arc::new(item))
         })
         .collect();
-    Ok((viewer, rows))
+    Ok((viewer, rows, head))
 }
 
 impl Overview {
@@ -248,17 +279,25 @@ impl Overview {
         self.assigned.iter().chain(&self.reviews)
     }
 
-    pub fn cached(api: &Backend) -> Option<Self> {
-        let bytes = api.cache.as_ref()?.recent(SNAPSHOT, 3600)?;
+    /// The last data of this sign-in and when GitHub last confirmed it.
+    /// Its rows are marked, so nothing treats them as the state before a change.
+    pub fn cached(api: &Backend) -> Option<(Self, i64)> {
+        let (bytes, at) = api.cache.as_ref()?.dated(SNAPSHOT, 7 * 86400)?;
         let (viewer, assigned, reviews): (V, Vec<V>, Vec<V>) =
             serde_json::from_slice(&bytes).ok()?;
+        let mark = |mut row: V| {
+            if row.is_object() {
+                row["snapshot"] = true.into();
+            }
+            Arc::new(row)
+        };
         let data = Self {
             viewer,
-            assigned: assigned.into_iter().map(Arc::new).collect(),
-            reviews: reviews.into_iter().map(Arc::new).collect(),
+            assigned: assigned.into_iter().map(mark).collect(),
+            reviews: reviews.into_iter().map(mark).collect(),
         };
         (!text(&data.viewer, "login").is_empty() && data.items().all(|v| v["id"].is_string()))
-            .then_some(data)
+            .then_some((data, at))
     }
 
     pub fn unchanged(&self, old: &Self) -> bool {
@@ -276,46 +315,8 @@ impl Overview {
         let assigned: Vec<_> = self.assigned.iter().map(Arc::as_ref).collect();
         let reviews: Vec<_> = self.reviews.iter().map(Arc::as_ref).collect();
         if let Ok(bytes) = serde_json::to_vec(&(&self.viewer, assigned, reviews)) {
-            db.save(SNAPSHOT, &bytes);
+            db.save_snapshot(SNAPSHOT, &bytes);
         }
-    }
-
-    // Race a small authorization/version check against the two full searches.
-    // Never show a partial snapshot or let a slow check hold up fresh results.
-    pub fn validate(&self, api: &Backend) -> bool {
-        self.validate_with(|body| api.json("/graphql", Some(body)))
-    }
-
-    fn validate_with(&self, request: impl Fn(V) -> Result<V>) -> bool {
-        let rows: Vec<_> = self.items().collect();
-        if rows.is_empty() {
-            return false;
-        }
-        let query = "query($ids:[ID!]!){viewer{login} nodes(ids:$ids){id ... on Issue{updatedAt repository{nameWithOwner}} ... on PullRequest{updatedAt headRefOid baseRefOid mergeable mergeStateStatus repository{nameWithOwner}}}}";
-        for batch in rows.chunks(100) {
-            let ids: Vec<_> = batch.iter().map(|v| &v["id"]).collect();
-            let Ok(reply) = request(json!({"query":query,"variables":{"ids":ids}})) else {
-                return false;
-            };
-            let fresh = nodes(&reply["data"]["nodes"]);
-            if !reply["errors"].is_null()
-                || reply["data"]["viewer"]["login"] != self.viewer["login"]
-                || fresh.len() != batch.len()
-                || !fresh.iter().zip(batch).all(|(v, old)| {
-                    v["id"] == old["id"]
-                        && v["updatedAt"].is_string()
-                        && v["updatedAt"] == old["updatedAt"]
-                        && repo(v) == repo(old)
-                        && v["headRefOid"] == old["headRefOid"]
-                        && v["baseRefOid"] == old["baseRefOid"]
-                        && v["mergeable"] == old["mergeable"]
-                        && v["mergeStateStatus"] == old["mergeStateStatus"]
-                })
-            {
-                return false;
-            }
-        }
-        true
     }
 }
 
@@ -346,18 +347,54 @@ impl Overview {
     }
 }
 
+/// Loads the dashboard. Without `force`, one small request may confirm the last result.
 pub fn overview(
     api: &Backend,
     previous: Option<&Overview>,
+    force: bool,
     publish: impl Fn(SearchPart, &V, &[Arc<V>]) + Sync,
 ) -> Result<Overview> {
-    stream_overview(&|body| api.json("/graphql", Some(body)), previous, publish)
+    synced(
+        &|body| api.json("/graphql", Some(body)),
+        &api.projects,
+        &api.synced,
+        previous,
+        force,
+        publish,
+    )
+}
+
+fn synced(
+    request: &(impl Fn(V) -> Result<V> + Sync),
+    projects: &failures::Projects,
+    state: &Mutex<Option<Arc<Baseline>>>,
+    previous: Option<&Overview>,
+    force: bool,
+    publish: impl Fn(SearchPart, &V, &[Arc<V>]) + Sync,
+) -> Result<Overview> {
+    let known = state.lock().unwrap().clone();
+    if !force
+        && let Some(known) = known
+        && known.current(request, projects)?
+    {
+        return Ok(known.data.clone());
+    }
+    *state.lock().unwrap() = None;
+    let at = std::time::Instant::now();
+    let (data, heads) = stream_overview(request, projects, previous, publish)?;
+    *state.lock().unwrap() = Some(Arc::new(Baseline {
+        data: data.clone(),
+        heads,
+        at,
+    }));
+    Ok(data)
 }
 
 // The assignee search misses PRs assigned to a teammate. Load only missing
 // nodes, in batches, retaining the same live fields as the normal PR search.
 fn add_linked_pulls(
     request: &impl Fn(V) -> Result<V>,
+    projects: &failures::Projects,
     assigned: &mut Vec<Arc<V>>,
     reviews: &[Arc<V>],
     index: &Index,
@@ -404,12 +441,7 @@ fn add_linked_pulls(
             .replace("PULL_DETAILS", PULL_DETAILS)
             .replace("PR_FIELDS", PR_FIELDS);
     for chunk in ids.chunks(40) {
-        let query = template.replace("PROJECT", PROJECT);
-        let mut response = request(json!({"query":query,"variables":{"ids":chunk}}))?;
-        if !response["errors"].is_null() {
-            response =
-                request(json!({"query":template.replace("PROJECT",""),"variables":{"ids":chunk}}))?;
-        }
+        let response = with_projects(request, projects, &template, json!({"ids":chunk}))?;
         for item in nodes(&response["data"]["nodes"])
             .iter()
             .filter(|p| pr(p) && p["state"] == "OPEN")
@@ -432,14 +464,15 @@ fn overview_with(
     request: &(impl Fn(V) -> Result<V> + Sync),
     previous: Option<&Overview>,
 ) -> Result<Overview> {
-    stream_overview(request, previous, |_, _, _| {})
+    stream_overview(request, &Default::default(), previous, |_, _, _| {}).map(|(data, _)| data)
 }
 
 fn stream_overview(
     request: &(impl Fn(V) -> Result<V> + Sync),
+    projects: &failures::Projects,
     previous: Option<&Overview>,
     publish: impl Fn(SearchPart, &V, &[Arc<V>]) + Sync,
-) -> Result<Overview> {
+) -> Result<(Overview, [V; 3])> {
     let index: Index = previous
         .into_iter()
         .flat_map(Overview::items)
@@ -447,34 +480,22 @@ fn stream_overview(
         .collect();
     std::thread::scope(|scope| {
         let reviews = scope.spawn(|| {
-            search(
-                request,
-                "is:open is:pr review-requested:@me archived:false sort:updated-desc",
-                &index,
-            )
-            .inspect(|(viewer, rows)| publish(SearchPart::Reviews, viewer, rows))
+            search(request, projects, probe::REVIEWS, &index)
+                .inspect(|(viewer, rows, _)| publish(SearchPart::Reviews, viewer, rows))
         });
-        // Issues you opened belong on your list too, even when nobody assigned them to you.
         let authored = scope.spawn(|| {
-            search(
-                request,
-                "is:open is:issue author:@me archived:false sort:updated-desc",
-                &index,
-            )
-            .inspect(|(viewer, rows)| publish(SearchPart::Authored, viewer, rows))
+            search(request, projects, probe::AUTHORED, &index)
+                .inspect(|(viewer, rows, _)| publish(SearchPart::Authored, viewer, rows))
         });
-        let assigned = search(
-            request,
-            "is:open assignee:@me archived:false sort:updated-desc",
-            &index,
-        )
-        .inspect(|(viewer, rows)| publish(SearchPart::Assigned, viewer, rows));
-        let (_, reviews) = reviews.join().map_err(|_| "GitHub search failed.")??;
-        let (viewer, mut assigned) = assigned?;
+        let assigned = search(request, projects, probe::ASSIGNED, &index)
+            .inspect(|(viewer, rows, _)| publish(SearchPart::Assigned, viewer, rows));
+        let (_, reviews, review_head) = reviews.join().map_err(|_| "GitHub search failed.")??;
+        let (viewer, mut assigned, assigned_head) = assigned?;
         // Linked PRs depend only on assignments and reviews. Overlap their
         // fetch with any remaining pages of the authored issue search.
-        let linked = add_linked_pulls(request, &mut assigned, &reviews, &index);
-        let (_, authored) = authored.join().map_err(|_| "GitHub search failed.")??;
+        let linked = add_linked_pulls(request, projects, &mut assigned, &reviews, &index);
+        let (_, authored, authored_head) =
+            authored.join().map_err(|_| "GitHub search failed.")??;
         linked?;
         let mut data = Overview {
             viewer,
@@ -482,7 +503,7 @@ fn stream_overview(
             reviews,
         };
         data.include(SearchPart::Authored, authored);
-        Ok::<_, &'static str>(data)
+        Ok::<_, &'static str>((data, [review_head, authored_head, assigned_head]))
     })
 }
 
@@ -544,7 +565,7 @@ fn assigned_issues_include_linked_pulls_in_the_issue_filter() {
     add_linked_pulls(&|req|{
  assert_eq!(req["variables"]["ids"],json!(["Q"]));
  Ok(json!({"data":{"nodes":[{"__typename":"PullRequest","id":"Q","state":"OPEN","repository":{"nameWithOwner":"org/b"},"assignees":{"nodes":[{"login":"someone"}]}}]}}))
- },&mut data.assigned,&[],&Index::new()).unwrap();
+ },&Default::default(),&mut data.assigned,&[],&Index::new()).unwrap();
     let grouped = filtered_groups(&data, 1, true);
     let rows = &grouped[&(false, "org/a")];
     assert_eq!(rows.len(), 3);
@@ -1067,46 +1088,125 @@ mod performance_tests {
     }
 
     #[test]
-    fn cached_conflict_requires_current_base_and_merge_status() {
-        let old = json!({"id":"p","__typename":"PullRequest","updatedAt":"t",
-            "headRefOid":"head","baseRefOid":"base","mergeable":"CONFLICTING",
-            "mergeStateStatus":"DIRTY","repository":{"nameWithOwner":"org/repo"}});
-        let data = Overview {
-            viewer: json!({"login":"me"}),
-            reviews: vec![Arc::new(old.clone())],
-            ..Default::default()
+    fn missing_project_access_is_remembered_across_searches() {
+        let calls = Mutex::new(vec![]);
+        let request = |body: V| {
+            let projects = text(&body, "query").contains("projectItems");
+            calls.lock().unwrap().push(projects);
+            Ok(if projects {
+                json!({"data":null,"errors":[{"type":"INSUFFICIENT_SCOPES","message":"The 'projectItems' field requires read:project"}]})
+            } else {
+                json!({"data":{"search":{"nodes":[full("A")]}}})
+            })
         };
-        let valid = |row: &V| {
-            data.validate_with(|_| Ok(json!({"data":{"viewer":{"login":"me"},"nodes":[row]}})))
-        };
-        assert!(valid(&old));
-        for (field, value) in [
-            ("baseRefOid", "new"),
-            ("mergeable", "MERGEABLE"),
-            ("mergeStateStatus", "CLEAN"),
-        ] {
-            let mut fresh = old.clone();
-            fresh[field] = json!(value);
-            assert!(!valid(&fresh));
-        }
+        let projects = failures::Projects::default();
+        let run = || search(&request, &projects, probe::REVIEWS, &Index::new()).unwrap();
+        assert_eq!(run().1.len(), 1);
+        run();
+        assert_eq!(*calls.lock().unwrap(), [true, false, false]);
+        projects.reset();
+        run();
+        assert_eq!(calls.lock().unwrap().len(), 5);
     }
 
     #[test]
-    fn cached_preview_requires_access_to_every_item_and_the_same_viewer() {
+    fn unrelated_errors_keep_projects_and_partial_rows() {
+        let projects = failures::Projects::default();
+        let request = |_: V| {
+            Ok(json!({"data":{"search":{"nodes":[null,full("A")]}},
+                "errors":[{"type":"FORBIDDEN","path":["search","nodes",0]}]}))
+        };
+        let (_, rows, _) = search(&request, &projects, probe::REVIEWS, &Index::new()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(projects.available());
+        let failed = |_: V| Ok(json!({"data":{"search":null},"errors":[{"type":"NOT_FOUND"}]}));
+        assert_eq!(
+            search(&failed, &projects, probe::REVIEWS, &Index::new()).unwrap_err(),
+            failures::graphql(&failed(V::Null).unwrap())
+        );
+    }
+
+    #[test]
+    fn branch_links_work_for_fetched_and_cached_pulls() {
+        let mut issue = row("I");
+        issue["number"] = json!(452);
+        // GitHub only returns the branch if the query asks for it.
+        let pull = |query: &str| {
+            let mut pull = json!({"id":"P","__typename":"PullRequest","updatedAt":"t1","headRefOid":"sha","repository":{"nameWithOwner":"org/repo"}});
+            if query.contains("headRefName") {
+                pull["headRefName"] = json!("feature/452-login");
+            }
+            if query.contains("title body") {
+                restore_fields(
+                    &mut pull,
+                    &json!({"number":9,"title":"Login","body":"","url":"u"}),
+                );
+            }
+            pull
+        };
+        let details = Mutex::new(0);
+        let request = |body: V| {
+            let query = text(&body, "query");
+            if body["variables"]["ids"].is_array() {
+                *details.lock().unwrap() += 1;
+                return Err("Cached rows need no details.");
+            }
+            let rows = if text(&body["variables"], "q").contains("assignee:") {
+                let mut issue = issue.clone();
+                restore_fields(&mut issue, &json!({"title":"Test login","url":"u"}));
+                json!([issue, pull(query)])
+            } else {
+                json!([])
+            };
+            Ok(json!({"data":{"search":{"nodes":rows}}}))
+        };
+        let nested = |data: &Overview| {
+            let rows: Vec<_> = data.assigned.iter().collect();
+            links(&rows).1.contains("P")
+        };
+        let fetched = overview_with(&request, None).unwrap();
+        assert!(nested(&fetched));
+        // Rows saved by older versions have no branch.
+        let mut old = fetched.clone();
+        for row in &mut old.assigned {
+            Arc::make_mut(row)
+                .as_object_mut()
+                .unwrap()
+                .remove("headRefName");
+        }
+        assert!(!nested(&old));
+        let refreshed = overview_with(&request, Some(&old)).unwrap();
+        assert!(nested(&refreshed));
+        assert_eq!(refreshed.assigned[1]["title"], "Login");
+        assert_eq!(*details.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn snapshots_open_without_a_connection_and_are_marked() {
+        let mut api = crate::api::test_backend("one");
+        assert!(Overview::cached(&api).is_none());
+        api.cache = Some(crate::cache::test_cache("one"));
         let data = Overview {
             viewer: json!({"login":"me"}),
             assigned: vec![Arc::new(full("A"))],
             reviews: vec![],
         };
-        let valid = |user: &str, rows: V| {
-            data.validate_with(|_| Ok(json!({"data":{"viewer":{"login":user},"nodes":rows}})))
-        };
-        assert!(valid("me", json!([row("A")])));
-        assert!(!valid("other", json!([row("A")])));
-        assert!(!valid("me", json!([null])));
-        assert!(!valid("me", json!([])));
-        assert!(!valid("me", json!([row("B")])));
-        assert!(!data.validate_with(|_| Err("offline")));
+        data.save(&api);
+        let (snapshot, at) = Overview::cached(&api).unwrap();
+        assert!(failures::now().abs_diff(at as u64) < 5);
+        assert_eq!(snapshot.assigned[0]["snapshot"], true);
+        assert_eq!(snapshot.assigned[0]["title"], "Title");
+        // Fresh rows replace marked ones, but reuse their unchanged fields.
+        let fresh = overview_with(
+            &|req| {
+                assert!(req["variables"]["ids"].is_null());
+                Ok(json!({"data":{"viewer":{"login":"me"},"search":{"nodes":[row("A")]}}}))
+            },
+            Some(&snapshot),
+        )
+        .unwrap();
+        assert_eq!(fresh.assigned[0], data.assigned[0]);
+        assert!(!fresh.unchanged(&snapshot));
     }
 }
 

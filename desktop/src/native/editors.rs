@@ -12,7 +12,7 @@ pub(super) fn gql(api: &api::Backend, query: &str, variables: V) -> Result<V> {
         Some(json!({"query": query, "variables": variables})),
     )?;
     if !v["errors"].is_null() || v["data"].is_null() {
-        return Err("GitHub rejected the change. Please check permissions.");
+        return Err(api::failures::graphql(&v));
     }
     Ok(v["data"].clone())
 }
@@ -526,6 +526,8 @@ pub(super) fn reviewer_names(item: &V) -> String {
 
 fn stale_requests<'a>(before: &V, item: &'a V, viewer: &str) -> Vec<&'a V> {
     if viewer.is_empty()
+        // An old offline snapshot is not the state before this change.
+        || before["snapshot"] == true
         || !pr(item)
         || item["author"]["login"] != viewer
         || matches!(text(item, "state"), "CLOSED" | "MERGED")
@@ -566,6 +568,9 @@ fn new_head_only_requests_existing_red_reviews() {
     let users = stale_requests(&before, &pull, "me");
     assert_eq!(users.len(), 1);
     assert_eq!(users[0]["login"], "red");
+    let mut snapshot = before.clone();
+    snapshot["snapshot"] = json!(true);
+    assert!(stale_requests(&snapshot, &pull, "me").is_empty());
     pull["latestOpinionatedReviews"]["nodes"][0]["id"] = json!("new");
     assert!(stale_requests(&before, &pull, "me").is_empty());
 }

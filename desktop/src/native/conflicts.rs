@@ -149,7 +149,7 @@ impl Backend {
         let dir = temp.path();
         let auth = format!(
             "Authorization: Basic {}",
-            STANDARD.encode(format!("x-access-token:{}", self.token))
+            STANDARD.encode(format!("x-access-token:{}", self.token()))
         );
         git(dir, &["init", "--bare", "--template="], None)?;
         git(

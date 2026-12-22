@@ -971,6 +971,7 @@ impl Board {
         {
             return body.child(motion::loading(dashboard_placeholder()));
         }
+        body = body.children(self.access_notice(cx));
         body = body.children(self.digest(cx));
         let statuses = self.resolve_statuses(&snapshot.status_links);
         let mut index = 0;

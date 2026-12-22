@@ -827,3 +827,14 @@ impl State {
             .map(|d| (d.id, d.name(), d.body.as_str()))
     }
 }
+
+#[cfg(test)]
+impl State {
+    /// Adds a note that is never written to disk.
+    pub(super) fn sample(&mut self, body: &str) -> i64 {
+        if self.db.is_none() {
+            *self = Self::init(Connection::open_in_memory().unwrap()).unwrap();
+        }
+        self.insert("Sample".into(), body.into()).unwrap()
+    }
+}

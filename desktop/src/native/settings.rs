@@ -39,7 +39,7 @@ fn reveal(view: Div, key: (&'static str, usize), reduce: bool) -> gpui::AnyEleme
     .into_any_element()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Accent {
     name: &'static str,
     pub base: u32,

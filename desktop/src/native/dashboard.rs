@@ -481,28 +481,29 @@ impl Board {
         let last = position == RowPosition::Last;
         let round_line = last && !unfolded;
         let chosen = self.cursor.as_ref() == Some(&row_id);
-        self.rows
-            .borrow_mut()
-            .0
-            .push((row_id.clone(), item.clone()));
+        self.rows.borrow_mut().push((row_id.clone(), item.clone()));
         let bounds = self.row_bounds.clone();
         let measured = row_id.clone();
         // Preserve the exact layout and keyboard order while omitting expensive
         // controls outside the viewport. Expanded/animating rows keep their real height.
         let scroll = self.scroll[0].clone();
         let virtualize =
-            !unfolded && !chosen && self.data.assigned.len() + self.data.reviews.len() > 80;
+            !unfolded && !chosen && self.data.assigned.len() + self.data.reviews.len() > 20;
         let in_range = |bounds: Bounds<gpui::Pixels>, view: Bounds<gpui::Pixels>| {
-            bounds.bottom() >= view.top() - px(400.) && bounds.top() <= view.bottom() + px(400.)
+            bounds.bottom() >= view.top() - px(120.) && bounds.top() <= view.bottom() + px(120.)
         };
+        // The list may have scrolled since the rows were measured.
+        let offset = self.row_offset.clone();
+        let moved = gpui::point(px(0.), scroll.offset().y - offset.get());
         let visible = !virtualize
             || bounds.borrow().get(&row_id).map_or_else(
-                || self.rows.borrow().0.len() <= 60,
-                |b| in_range(*b, scroll.bounds()),
+                || self.rows.borrow().len() <= 60,
+                |b| in_range(*b + moved, scroll.bounds()),
             );
         let measure = gpui::canvas(
             move |b, window, _| {
                 bounds.borrow_mut().insert(measured.clone(), b);
+                offset.set(scroll.offset().y);
                 if virtualize && visible != in_range(b, scroll.bounds()) {
                     window.request_animation_frame();
                 }

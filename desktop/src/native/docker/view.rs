@@ -295,7 +295,7 @@ impl Board {
             .when(self.panel.is_empty(), |el| {
                 el.child(self.hover.spot(open, self.accent))
             })
-            .on_mouse_move(|_, w, _| w.refresh())
+            .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()))
             .pr(px(10.))
             .gap(px(6.))
             .child(header.flex_1().min_w_0());

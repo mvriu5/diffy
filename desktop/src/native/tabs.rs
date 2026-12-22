@@ -1272,3 +1272,19 @@ fn recent_pages_expire_and_are_scoped_to_the_session() {
     tabs.recent[0].1 -= std::time::Duration::from_secs(301);
     assert!(tabs.cached(&target).is_none());
 }
+
+#[cfg(test)]
+impl Tabs {
+    /// Opens a page that is already loaded.
+    pub(super) fn sample(&mut self, url: &str, item: Option<Arc<V>>, files: Vec<V>) {
+        let review = !files.is_empty();
+        let target = Target::parse(url).unwrap();
+        let id = self
+            .open(target, item, review, TabMode::Foreground)
+            .unwrap();
+        if let Some(state) = self.review_by_id(id).filter(|_| review) {
+            state.files = files;
+            state.loaded = true;
+        }
+    }
+}

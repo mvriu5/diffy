@@ -1,7 +1,9 @@
 //! A real text field for GPUI: caret, mouse and keyboard selection, clipboard, IME,
 //! and for multi-line fields wrapping plus a handle to drag the height.
 use super::notes::live::{self, Offsets};
-use super::ui::{BG, CARD_RADIUS, CONTROL_LINE, DIM, FG, FOCUS, INPUT_HEIGHT, rgb};
+use super::ui::{
+    BG, CARD_RADIUS, CONTROL_LINE, DIM, FG, FOCUS, INPUT_HEIGHT, fading, is_white, rgb,
+};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, GlobalElementId, KeyBinding,
@@ -9,7 +11,9 @@ use gpui::{
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
     div, fill, point, prelude::*, px, relative, rgba, size,
 };
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Instant;
 
 actions!(
@@ -81,8 +85,9 @@ pub struct TextField {
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
-    /// Painted layout: (byte offset of the paragraph, its wrapped line, top in the element).
-    layout: Vec<(usize, WrappedLine, Pixels)>,
+    /// Painted layout.
+    layout: Lines,
+    shaped: Rc<RefCell<Vec<Shaped>>>,
     line_height: Pixels,
     bounds: Option<Bounds<Pixels>>,
     scroll_x: Pixels,
@@ -99,7 +104,7 @@ pub struct TextField {
     /// No box of its own: the caller draws the frame.
     pub plain: bool,
     pub markdown: bool,
-    offsets: Offsets,
+    offsets: Rc<Offsets>,
     pub(super) popup_bounds: Option<Bounds<Pixels>>,
 }
 
@@ -113,7 +118,8 @@ impl TextField {
             selected: 0..0,
             reversed: false,
             marked: None,
-            layout: vec![],
+            layout: Default::default(),
+            shaped: Default::default(),
             line_height: px(20.),
             bounds: None,
             scroll_x: px(0.),
@@ -128,7 +134,7 @@ impl TextField {
             plain: false,
             markdown: false,
             dictated: Vec::new(),
-            offsets: Offsets::default(),
+            offsets: Default::default(),
             popup_bounds: None,
         }
     }
@@ -304,7 +310,7 @@ impl TextField {
         if local.y < px(0.) {
             return 0;
         }
-        for (start, line, top) in &self.layout {
+        for (start, line, top) in self.layout.iter() {
             let height = line.size(self.line_height).height.max(self.line_height);
             if local.y < *top + height {
                 let p = point(local.x.max(px(0.)), local.y - *top);
@@ -716,13 +722,48 @@ struct FieldText {
 }
 
 struct Prepaint {
-    offsets: Offsets,
-    lines: Vec<(usize, WrappedLine, Pixels)>,
+    offsets: Rc<Offsets>,
+    lines: Lines,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
 }
 
+/// (byte offset of the paragraph, its wrapped line, top in the element)
+type Lines = Rc<Vec<(usize, Rc<WrappedLine>, Pixels)>>;
+
+#[derive(Clone, PartialEq)]
+struct ShapeKey {
+    text: String,
+    placeholder: bool,
+    width: Option<Pixels>,
+    marked: Option<Range<usize>>,
+    caret: Option<usize>,
+    style: gpui::TextStyle,
+    rem: Pixels,
+    white: bool,
+}
+
+struct Paragraph {
+    text: SharedString,
+    runs: Vec<TextRun>,
+    size: Pixels,
+    line: Rc<WrappedLine>,
+}
+
+/// A shaped text. GPUI forgets every line that a frame did not ask for, so the
+/// paragraphs are kept here: an edit then only shapes the one it touched.
+struct Shaped {
+    key: ShapeKey,
+    paragraphs: Vec<Paragraph>,
+    lines: Lines,
+    height: Pixels,
+    offsets: Rc<Offsets>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn shape(
+    cache: &RefCell<Vec<Shaped>>,
+    style: &gpui::TextStyle,
     text: &str,
     placeholder: bool,
     width: Option<Pixels>,
@@ -730,10 +771,44 @@ fn shape(
     marked: Option<Range<usize>>,
     markdown_caret: Option<usize>,
     dictated: &[(Range<usize>, Instant)],
-) -> (Vec<(usize, WrappedLine, Pixels)>, Pixels, Offsets) {
-    let style = window.text_style();
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    let line_height = window.line_height();
+) -> (Lines, Pixels, Rc<Offsets>) {
+    let mut cache = cache.borrow_mut();
+    let rem = window.rem_size();
+    // Colors and words that still fade in change without a new key.
+    let settled = dictated.is_empty() && !fading();
+    if settled
+        && let Some(at) = cache.iter().position(|s| {
+            let k = &s.key;
+            k.text == text
+                && k.placeholder == placeholder
+                && k.width == width
+                && k.marked == marked
+                && k.caret == markdown_caret
+                && k.white == is_white()
+                && k.rem == rem
+                && k.style == *style
+        })
+    {
+        let s = &cache[at];
+        return (s.lines.clone(), s.height, s.offsets.clone());
+    }
+    let key = ShapeKey {
+        text: text.to_owned(),
+        placeholder,
+        width,
+        marked: marked.clone(),
+        caret: markdown_caret,
+        style: style.clone(),
+        rem,
+        white: is_white(),
+    };
+    let old = cache
+        .iter()
+        .position(|s| s.key.width == width)
+        .map(|at| cache.remove(at).paragraphs)
+        .unwrap_or_default();
+    let font_size = style.font_size.to_pixels(rem);
+    let line_height = style.line_height_in_pixels(rem);
     let color = if placeholder {
         rgb(DIM).into()
     } else {
@@ -748,6 +823,7 @@ fn shape(
         strikethrough: None,
     };
     let mut out = vec![];
+    let mut paragraphs = vec![];
     let mut top = px(0.);
     let mut start = 0;
     let markdown = markdown_caret.is_some();
@@ -759,7 +835,8 @@ fn shape(
         (text, &[][..])
     };
     let mut spans = runs.iter().peekable();
-    for para in text.split('\n') {
+    let count = text.split('\n').count();
+    for (i, para) in text.split('\n').enumerate() {
         let mut runs = vec![];
         let mut heading = 0;
         match marked.clone() {
@@ -826,22 +903,52 @@ fn shape(
             2 => px(20.),
             _ => px(18.),
         };
-        let line = window
-            .text_system()
-            .shape_text(para.to_owned().into(), font_size, &runs, width, None)
-            .ok()
-            .and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
-            .unwrap_or_default();
+        // Lines before an edit keep their index, lines after it their distance to the end.
+        let same = [Some(i), (old.len() + i).checked_sub(count)]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| old.get(i))
+            .find(|p| p.text == para && p.size == font_size && p.runs == runs);
+        let (text, line) = match same {
+            Some(p) => (p.text.clone(), p.line.clone()),
+            None => {
+                let text = SharedString::from(para.to_owned());
+                let line = window
+                    .text_system()
+                    .shape_text(text.clone(), font_size, &runs, width, None)
+                    .ok()
+                    .and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
+                    .unwrap_or_default();
+                (text, Rc::new(line))
+            }
+        };
+        paragraphs.push(Paragraph {
+            text,
+            runs,
+            size: font_size,
+            line: line.clone(),
+        });
         let height = line.size(line_height).height.max(line_height);
         out.push((start, line, top));
         top += height;
         start += para.len() + 1;
     }
-    (
-        out,
-        top.max(line_height),
-        projection.map(|p| p.offsets).unwrap_or_default(),
-    )
+    let lines = Rc::new(out);
+    let height = top.max(line_height);
+    let offsets = Rc::new(projection.map(|p| p.offsets).unwrap_or_default());
+    // Layout can ask for a second width before the final one.
+    cache.truncate(1);
+    cache.insert(
+        0,
+        Shaped {
+            key,
+            paragraphs,
+            lines: lines.clone(),
+            height,
+            offsets: offsets.clone(),
+        },
+    );
+    (lines, height, offsets)
 }
 
 impl Element for FieldText {
@@ -875,12 +982,17 @@ impl Element for FieldText {
         let placeholder = input.content.is_empty();
         let markdown_caret = input.markdown.then(|| input.cursor());
         let marked = input.marked.clone();
+        let cache = input.shaped.clone();
+        // Layout runs later, when the window no longer has this field's text style.
+        let text_style = window.text_style();
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 gpui::AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
             let (_, height, _) = shape(
+                &cache,
+                &text_style,
                 &text,
                 placeholder,
                 width,
@@ -911,6 +1023,8 @@ impl Element for FieldText {
         };
         let multiline = input.multiline;
         let (lines, _, offsets) = shape(
+            &input.shaped,
+            &window.text_style(),
             &text,
             placeholder,
             multiline.then_some(bounds.size.width),
@@ -1043,8 +1157,16 @@ impl Element for FieldText {
                 ),
             }),
             |window| {
+                let view = window.content_mask().bounds;
+                let visible = |line: &WrappedLine, top: Pixels| {
+                    let top = bounds.top() + top;
+                    let height = line.size(line_height).height.max(line_height);
+                    // Headings and accents may reach a little over their line.
+                    top + height + line_height >= view.top() && top - line_height <= view.bottom()
+                };
+                let lines = prepaint.lines.iter().filter(|(_, l, top)| visible(l, *top));
                 if self.input.read(cx).markdown {
-                    for (_, line, top) in &prepaint.lines {
+                    for (_, line, top) in lines.clone() {
                         let _ = line.paint_background(
                             bounds.origin + point(-scroll, *top),
                             line_height,
@@ -1058,7 +1180,7 @@ impl Element for FieldText {
                 for q in prepaint.selection.drain(..) {
                     window.paint_quad(q)
                 }
-                for (_, line, top) in &prepaint.lines {
+                for (_, line, top) in lines {
                     let _ = line.paint(
                         bounds.origin + point(-scroll, *top),
                         line_height,
@@ -1165,4 +1287,60 @@ fn editor_popups_follow_caret_and_visible_selection() {
     assert_eq!(anchor(p(100., 40.), p(300., 250.)), Some(p(300., 250.)));
     assert_eq!(anchor(p(245., 60.), p(245., 60.)), None);
     assert_eq!(anchor(p(245., 440.), p(245., 440.)), None);
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    fn plain(lines: &Lines) -> Vec<(usize, String, Pixels)> {
+        lines
+            .iter()
+            .map(|(start, line, top)| (*start, line.text.to_string(), *top))
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "opens a window"]
+    fn edits_reuse_untouched_paragraphs() {
+        gpui_platform::application().run(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let width = Some(px(200.));
+                    let kept = RefCell::default();
+                    let base = "# Title\n\nfirst **bold** text that has to wrap in the field\n- [ ] task\nlast";
+                    let run = |cache: &RefCell<Vec<Shaped>>, text: &str, at, window: &mut Window| {
+                        shape(cache, &window.text_style(), text, false, width, window, None, Some(at), &[])
+                    };
+                    let (first, ..) = run(&kept, base, 0, window);
+                    for (text, at) in [
+                        (base.to_owned(), 12),
+                        (base.replace("first", "new line\nfirst"), 20),
+                        (base.replace("\n\n", "\n"), 9),
+                        (base.replace("last", "last!"), 3),
+                        (String::new(), 0),
+                    ] {
+                        let (reused, height, _) = run(&kept, &text, at, window);
+                        let (fresh, expected, _) = run(&RefCell::default(), &text, at, window);
+                        assert_eq!(plain(&reused), plain(&fresh));
+                        assert_eq!(height, expected);
+                    }
+                    let kept = RefCell::default();
+                    let (before, ..) = run(&kept, base, 0, window);
+                    let (after, ..) = run(&kept, &base.replace("last", "last!"), 0, window);
+                    assert!(Rc::ptr_eq(&before[2].1, &after[2].1));
+                    assert!(!Rc::ptr_eq(&before[4].1, &after[4].1));
+                    assert_eq!(first.len(), before.len());
+                    cx.quit();
+                    cx.new(|_| gpui::EmptyView)
+                },
+            )
+            .detach();
+        });
+    }
 }

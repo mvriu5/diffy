@@ -261,6 +261,18 @@ struct TreeRow<'a> {
     file: Option<usize>,
 }
 
+const FILE_HEIGHT: f32 = 30.;
+
+/// Rows of the file list to draw: the visible ones and a few around them.
+fn visible_files(nav: &gpui::ScrollHandle) -> std::ops::Range<usize> {
+    const EXTRA: usize = 6;
+    let height = f32::from(nav.bounds().size.height);
+    let top = (-f32::from(nav.offset().y)).clamp(0., f32::from(nav.max_offset().y).max(0.));
+    let first = (top / FILE_HEIGHT) as usize;
+    let last = ((top + height) / FILE_HEIGHT).ceil() as usize;
+    first.saturating_sub(EXTRA)..last + EXTRA
+}
+
 fn tree<'a>(files: &'a [V], folded: &HashSet<String>) -> Vec<TreeRow<'a>> {
     // A folder can disappear into its child only if every path continues
     // through that same subfolder. A direct file always ends the chain.
@@ -388,12 +400,14 @@ impl Board {
                     }),
             );
         }
+        let nav = self.tabs.review().nav.clone();
+        let drawn = visible_files(&nav);
         let mut list = col()
             .id("files")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.tabs.review().nav);
+            .track_scroll(&nav);
         for (
             index,
             TreeRow {
@@ -406,8 +420,13 @@ impl Board {
             .into_iter()
             .enumerate()
         {
+            // Rows out of sight keep their place, so scrolling to one still works.
+            if !drawn.contains(&index) {
+                list = list.child(div().flex_none().h(px(FILE_HEIGHT)));
+                continue;
+            }
             let name = name.to_owned();
-            let mut line = row().flex_none().h(px(30.)).pr(px(10.));
+            let mut line = row().flex_none().h(px(FILE_HEIGHT)).pr(px(10.));
             for _ in 0..depth {
                 line = line.child(
                     div()
@@ -475,12 +494,23 @@ impl Board {
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .child(scroll_track(
-                    &self.tabs.review().nav,
-                    false,
-                    "tree-track",
-                    cx,
-                )),
+                .child(
+                    gpui::canvas(
+                        {
+                            let nav = nav.clone();
+                            // The first layout and jumps to a file only settle after rendering.
+                            move |_, window, _| {
+                                if visible_files(&nav) != drawn {
+                                    window.request_animation_frame()
+                                }
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+                .child(scroll_track(&nav, false, "tree-track", cx)),
         )
     }
     pub(super) fn workspace(&self, item: &V, width: f32, cx: &mut Context<Self>) -> Div {

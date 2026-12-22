@@ -56,6 +56,11 @@ pub(crate) fn palette_fade(
 ) {
     FADE.set((wave, theme))
 }
+/// Colors are blending into a new theme or accent.
+pub(crate) fn fading() -> bool {
+    let (wave, theme) = FADE.get();
+    wave.is_some() || theme.is_some()
+}
 pub(crate) fn rgb(value: u32) -> gpui::Rgba {
     let resolve = |v, light| gpui::rgb(if light { white_color(v) } else { v });
     let (wave, fade) = FADE.get();

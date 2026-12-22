@@ -25,6 +25,41 @@ fn grain(review: bool) -> Arc<gpui::RenderImage> {
         })
         .clone()
 }
+/// Everything the backdrop of a page depends on.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Look {
+    pub(super) wide: bool,
+    pub(super) accent: settings::Accent,
+    pub(super) white: bool,
+    /// Page whose opening sends a wave through the dots.
+    pub(super) page: Option<usize>,
+}
+
+/// Thousands of dots that rarely change, kept apart from the page above them.
+#[derive(Default)]
+pub(super) struct Backdrop {
+    look: Option<Look>,
+    wave: Wave,
+}
+
+impl Backdrop {
+    /// Returns whether the backdrop has to be painted again.
+    pub(super) fn set(&mut self, look: Look) -> bool {
+        self.look.replace(look) != Some(look)
+    }
+}
+
+impl Render for Backdrop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div().relative().size_full();
+        let Some(look) = self.look else { return root };
+        let wave = look
+            .page
+            .and_then(|page| self.wave.sample(page, cx.reduce_motion(), window));
+        root.child(scene(look.wide, look.accent, wave))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Wave {
     page: Option<usize>,
@@ -76,89 +111,94 @@ pub(super) fn scene(review: bool, accent: settings::Accent, wave: Option<f32>) -
             if w < 1. || h < 1. {
                 return;
             }
-            for y in 0..(h / 160.).ceil() as usize {
-                for x in 0..(w / 160.).ceil() as usize {
-                    let tile = Bounds::new(
-                        bounds.origin + point(px(160. * x as f32), px(160. * y as f32)),
-                        size(px(160.), px(160.)),
-                    );
-                    let _ = window.paint_image(
-                        bounds.intersect(&tile),
-                        tile,
-                        Default::default(),
-                        noise.clone(),
-                        0,
-                        false,
-                    );
-                }
-            }
-            let center = bounds.origin + point(px(w / 2.), px(h / 2.));
-            if review {
-                let r = (w * 0.7).min(600.);
-                for step in 1..=6 {
-                    let t = step as f32 / 10.;
-                    let a = r * t;
-                    let b = 290. * t;
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                bounds.origin + point(px(w / 2. - a), px(0.12 * h + 130. - b)),
-                                size(px(2. * a), px(2. * b)),
-                            ),
-                            tinted(accent.light, 1),
-                        )
-                        .corner_radii(px(b.min(a))),
-                    );
-                }
-            }
-            let nx = (w / 44.).ceil() as i32;
-            let ny = (h / 44.).ceil() as i32;
-            for j in -ny..=ny {
-                let dy = j as f32 * 22.;
-                for i in -nx..=nx {
-                    let dx = i as f32 * 22.;
-                    let distance = (dx / w).hypot(dy / h + 0.2) * std::f32::consts::SQRT_2;
-                    let fade = if review {
-                        ((distance - 0.16) / 0.32).min((0.78 - distance) / 0.30)
-                    } else {
-                        (0.76 - distance) / 0.66
-                    };
-                    let alpha = (if review {
-                        4. + fade.clamp(0., 1.) * 12.
-                    } else {
-                        7. + fade.clamp(0., 1.) * 19.
-                    }) as u32;
-                    if let Some(t) = wave {
-                        let d = (dx / w + 0.5).hypot((dy / h + 0.25) * 0.65);
-                        let strength = crest(d, t);
-                        if strength > 0.01 {
-                            let radius = 1. + 1.35 * strength;
-                            window.paint_quad(
-                                fill(
-                                    Bounds::new(
-                                        center + point(px(dx - radius), px(dy - radius)),
-                                        size(px(2. * radius), px(2. * radius)),
-                                    ),
-                                    tinted(accent.light, (strength * 96.) as u8),
-                                )
-                                .corner_radii(px(radius)),
-                            );
-                        }
-                    }
-                    if alpha > 0 {
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(
-                                    center + point(px(dx - 1.), px(dy - 1.)),
-                                    size(px(2.), px(2.)),
-                                ),
-                                rgba(0x6b6b6b00 | alpha),
-                            )
-                            .corner_radii(px(1.)),
+            // Outside a layer, GPUI looks up the draw order of every single dot.
+            window.paint_layer(|window| {
+                for y in 0..(h / 160.).ceil() as usize {
+                    for x in 0..(w / 160.).ceil() as usize {
+                        let tile = Bounds::new(
+                            bounds.origin + point(px(160. * x as f32), px(160. * y as f32)),
+                            size(px(160.), px(160.)),
+                        );
+                        let _ = window.paint_image(
+                            bounds.intersect(&tile),
+                            tile,
+                            Default::default(),
+                            noise.clone(),
+                            0,
+                            false,
                         );
                     }
                 }
-            }
+            });
+            window.paint_layer(|window| {
+                let center = bounds.origin + point(px(w / 2.), px(h / 2.));
+                if review {
+                    let r = (w * 0.7).min(600.);
+                    for step in 1..=6 {
+                        let t = step as f32 / 10.;
+                        let a = r * t;
+                        let b = 290. * t;
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    bounds.origin + point(px(w / 2. - a), px(0.12 * h + 130. - b)),
+                                    size(px(2. * a), px(2. * b)),
+                                ),
+                                tinted(accent.light, 1),
+                            )
+                            .corner_radii(px(b.min(a))),
+                        );
+                    }
+                }
+                let nx = (w / 44.).ceil() as i32;
+                let ny = (h / 44.).ceil() as i32;
+                for j in -ny..=ny {
+                    let dy = j as f32 * 22.;
+                    for i in -nx..=nx {
+                        let dx = i as f32 * 22.;
+                        let distance = (dx / w).hypot(dy / h + 0.2) * std::f32::consts::SQRT_2;
+                        let fade = if review {
+                            ((distance - 0.16) / 0.32).min((0.78 - distance) / 0.30)
+                        } else {
+                            (0.76 - distance) / 0.66
+                        };
+                        let alpha = (if review {
+                            4. + fade.clamp(0., 1.) * 12.
+                        } else {
+                            7. + fade.clamp(0., 1.) * 19.
+                        }) as u32;
+                        if let Some(t) = wave {
+                            let d = (dx / w + 0.5).hypot((dy / h + 0.25) * 0.65);
+                            let strength = crest(d, t);
+                            if strength > 0.01 {
+                                let radius = 1. + 1.35 * strength;
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            center + point(px(dx - radius), px(dy - radius)),
+                                            size(px(2. * radius), px(2. * radius)),
+                                        ),
+                                        tinted(accent.light, (strength * 96.) as u8),
+                                    )
+                                    .corner_radii(px(radius)),
+                                );
+                            }
+                        }
+                        if alpha > 0 {
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(
+                                        center + point(px(dx - 1.), px(dy - 1.)),
+                                        size(px(2.), px(2.)),
+                                    ),
+                                    rgba(0x6b6b6b00 | alpha),
+                                )
+                                .corner_radii(px(1.)),
+                            );
+                        }
+                    }
+                }
+            });
         },
     )
     .absolute()

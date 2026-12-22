@@ -16,6 +16,8 @@ mod details;
 mod editors;
 mod factory;
 mod focus;
+#[cfg(test)]
+mod frames;
 #[path = "../github.rs"]
 mod github;
 mod insights;
@@ -29,6 +31,7 @@ mod notes;
 mod notifications;
 mod palette;
 mod panels;
+mod parts;
 mod pip;
 mod pipeline;
 mod placement;
@@ -299,7 +302,7 @@ type DashboardRows = Vec<(String, Arc<V>)>;
 #[derive(Default)]
 struct Board {
     navigation: sidebar::Indicator,
-    page_wave: ambient::Wave,
+    parts: Option<parts::Parts>,
     #[cfg(any(windows, target_os = "macos"))]
     backgrounded: bool,
     #[cfg(any(windows, target_os = "macos"))]
@@ -344,8 +347,10 @@ struct Board {
     rerequested: HashSet<String>,
     dismissed_pushes: HashSet<String>,
     /// Keyboard cursor in the todo list: the rows drawn (in order), where they were, and the chosen one.
-    rows: std::cell::RefCell<(DashboardRows, DashboardRows)>,
+    rows: std::cell::RefCell<DashboardRows>,
     row_bounds: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
+    /// Scroll offset of the list when `row_bounds` was measured.
+    row_offset: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     cursor: Option<String>,
     center_until: Option<std::time::Instant>,
     leaving: Option<(String, std::time::Instant)>,
@@ -985,7 +990,7 @@ impl Board {
     /// Arrow keys, enter and "o" in the todo list.
     fn list_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let guard = self.rows.borrow();
-        let rows = &guard.1;
+        let rows = &*guard;
         if rows.is_empty() {
             return false;
         }
@@ -1442,6 +1447,11 @@ const TITLEBAR_HEIGHT: f32 = if cfg!(windows) { TAB_BAR_HEIGHT } else { 0. };
 #[cfg(windows)]
 const WINDOW_BUTTON_WIDTH: f32 = 46.;
 
+/// The room for the page, or for both sides of a split.
+fn content_width(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - CONTENT_INSET - 2. * CONTENT_BORDER
+}
+
 fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
     let mut viewport = window.viewport_size();
     viewport.height -= px(TITLEBAR_HEIGHT);
@@ -1449,7 +1459,11 @@ fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 }
 
 #[cfg(windows)]
-fn titlebar(window: &Window, tabs: Option<Div>, mascot: Div) -> Div {
+fn titlebar(
+    window: &Window,
+    tabs: Option<gpui::Entity<parts::Part>>,
+    mascot: gpui::Entity<parts::Part>,
+) -> Div {
     use gpui::WindowControlArea::{Close, Drag, Max, Min};
 
     // GPUI maps these regions to native Windows hit tests, including Snap Layouts.
@@ -1508,10 +1522,6 @@ impl Render for Board {
                 .pulse
                 .pressed
                 .is_some_and(|(_, at)| at.elapsed().as_millis() < 120)
-                || self
-                    .pulse
-                    .lift
-                    .is_some_and(|(_, at)| at.elapsed().as_millis() < 140)
                 || self.chat.animating()
                 || self
                     .pulse
@@ -1522,21 +1532,20 @@ impl Render for Board {
             window.request_animation_frame()
         }
         #[cfg(windows)]
-        self.browsers.begin_frame();
+        if !self.browsers.is_empty() {
+            self.browsers.begin_frame();
+            // The page is drawn after this function returns.
+            cx.defer_in(window, |b, _, _| b.browsers.end_frame());
+        }
         let content = self.render_content(window, cx);
         #[cfg(windows)]
-        self.browsers.end_frame();
-        #[cfg(windows)]
         let content = {
-            let tabs = if self.api.is_some() {
-                self.tab_strip(window, cx)
-            } else {
-                None
-            };
-            let mascot = self.mascot(window, cx);
+            let parts = self.parts(cx);
+            let tabs = self.api.is_some().then_some(parts.strip);
+            // Not a cached view: GPUI would lose the areas that move and close the window.
             col()
                 .size_full()
-                .child(self.tab_header(titlebar(window, tabs, mascot), cx))
+                .child(self.tab_header(titlebar(window, tabs, parts.mascot), cx))
                 .child(content)
         };
         content
@@ -1544,7 +1553,7 @@ impl Render for Board {
 }
 
 impl Board {
-    fn workspace_row(&self, content: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn workspace_row(&mut self, content: Div, cx: &mut Context<Self>) -> Div {
         row()
             .relative()
             .flex_1()
@@ -1554,10 +1563,10 @@ impl Board {
             .p(px(CONTENT_INSET))
             .pl(px(SIDEBAR_WIDTH))
             .child(content)
-            .child(self.sidebar(window, cx))
+            .child(self.parts(cx).sidebar)
     }
 
-    fn page_frame(&self, wide: bool, wave: Option<f32>) -> Div {
+    fn page_frame(&self) -> Div {
         col()
             .relative()
             .flex_1()
@@ -1568,7 +1577,6 @@ impl Board {
             .border(px(CONTENT_BORDER))
             .border_color(rgb(LINE))
             .rounded(px(DIALOG_RADIUS))
-            .child(ambient::scene(wide, self.accent, wave))
     }
 
     fn page_content(
@@ -1582,15 +1590,9 @@ impl Board {
         let detail = self.tabs.current();
         let has_detail = detail.is_some();
         let page_id = detail.map_or(self.tab, |t| t.id + 7);
-        let wave = if secondary {
-            None
-        } else {
-            self.page_wave.sample(page_id, cx.reduce_motion(), window)
-        };
+        let frame = || col().relative().size_full().overflow_hidden();
         if self.tabs.factory_open() {
-            return self
-                .page_frame(true, wave)
-                .child(self.factory_view(content_width, window, cx));
+            return frame().child(self.factory_view(content_width, window, cx));
         }
         let (scroll, fade) = detail.map_or_else(
             || {
@@ -1668,8 +1670,7 @@ impl Board {
                 _ => self.home(cx),
             }))
         }
-        let frame = self
-            .page_frame(wide, wave)
+        let frame = frame()
             .when(!has_detail && self.tab == 0, |el| {
                 el.children(self.update_banner(cx))
                     .children(self.push_banners(cx).map(|banners| {
@@ -1744,10 +1745,7 @@ impl Board {
         }
     }
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let content_width = f32::from(window.viewport_size().width)
-            - SIDEBAR_WIDTH
-            - CONTENT_INSET
-            - 2. * CONTENT_BORDER;
+        let content_width = content_width(window);
         self.compact = if self.tabs.split().is_some() {
             content_width < 1608.
         } else {
@@ -1822,7 +1820,8 @@ impl Board {
             .line_height(px(20.));
         if self.api.is_none() && self.polling.refreshing {
             let content = self
-                .page_frame(false, None)
+                .page_frame()
+                .child(ambient::scene(false, self.accent, None))
                 .pl(px(PAGE_LEFT))
                 .pr(px(PAGE_RIGHT))
                 .when(self.polling.show_loading(), |el| {
@@ -1835,7 +1834,7 @@ impl Board {
                             .child(motion::loading(skeleton(false))),
                     )
                 });
-            return root.child(self.workspace_row(content, window, cx));
+            return root.child(self.workspace_row(content, cx));
         }
         if self.api.is_none() {
             return root
@@ -1846,9 +1845,13 @@ impl Board {
         #[cfg(windows)]
         self.sync_dictation();
         self.sync_worktree(cx);
-        self.media.next_frame();
         self.sync_fields(window, cx);
         self.sync_note(window, cx);
+        let split = self.tabs.split();
+        // Open menus register their options and browsers their position on every frame.
+        let reuse = split.is_none() && self.nav.get_mut().picks.is_empty();
+        #[cfg(windows)]
+        let reuse = reuse && self.browsers.is_empty();
         {
             let menu = self.open_menu();
             let nav = self.nav.get_mut();
@@ -1859,10 +1862,6 @@ impl Board {
                 nav.drawn.clear()
             }
         }
-        {
-            let rows = self.rows.get_mut();
-            rows.1 = std::mem::take(&mut rows.0);
-        }
         if self.tabs.current().is_none() {
             self.follow_cursor(window);
         }
@@ -1871,17 +1870,14 @@ impl Board {
         {
             self.read_chat(id, cx);
         }
-        let closing = self.closing_layer(window, cx);
-        let content = if let Some(pair) = self.tabs.split() {
-            let width = (content_width - 8.) / 2.;
+        let content = if let Some(pair) = split {
             let mut panes = row().flex_1().min_h_0().gap(px(8.));
-            for id in pair {
+            for (slot, id) in pair.into_iter().enumerate() {
                 let secondary = self.tabs.current().is_some_and(|p| p.id != id);
                 if secondary {
                     self.tabs.rendering = Some(id);
-                    self.sync_note(window, cx);
                 }
-                let pane = self.page_content(width, window, cx);
+                let pane = self.page_view(slot, reuse, cx);
                 self.tabs.rendering = None;
                 panes = panes.child(
                     col()
@@ -1905,46 +1901,55 @@ impl Board {
             }
             panes.min_w_0().h_full()
         } else {
-            self.page_content(content_width, window, cx)
+            self.page_view(0, reuse, cx)
         };
+        let parts = self.parts(cx);
         #[cfg(not(windows))]
-        let root = root.children(self.tab_strip(window, cx));
+        let root = root.child(parts.strip);
         root.child(
-            self.workspace_row(content, window, cx)
+            self.workspace_row(content, cx)
                 .when(self.notifications.open && self.panel.is_empty(), |row| {
                     row.child(self.notification_popover(window, cx))
                 }),
         )
-        .when(!self.panel.is_empty(), |el| {
-            el.child(self.overlay_layer(window, cx))
-        })
-        .children(self.row_popup(cx))
-        .children(self.input_alert(cx))
-        .children(self.feedback_overlay(window, cx))
-        .children(closing)
-        .children(self.lightbox(content_size(window), cx))
-        .children(self.cleanup_alert.as_ref().map(|(message, _)| {
-            row()
-                .absolute()
-                .bottom(px(24.))
-                .left(px(16.))
-                .right(px(16.))
-                .justify_center()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_color(rgb(GOLD))
-                        .text_size(px(13.))
-                        .child(*message)
-                        .bg(rgb(BG))
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .rounded(px(10.))
-                        .px(px(16.))
-                        .py(px(10.))
-                        .shadow_md(),
-                )
-        }))
+        .child(parts.overlay)
+    }
+
+    /// Dialogs, menus and messages above the page.
+    fn overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let closing = self.closing_layer(window, cx);
+        let layer = col().absolute().inset_0();
+        layer
+            .when(!self.panel.is_empty(), |el| {
+                el.child(self.overlay_layer(window, cx))
+            })
+            .children(self.row_popup(cx))
+            .children(self.input_alert(cx))
+            .children(self.feedback_overlay(window, cx))
+            .children(closing)
+            .children(self.lightbox(content_size(window), cx))
+            .children(self.cleanup_alert.as_ref().map(|(message, _)| {
+                row()
+                    .absolute()
+                    .bottom(px(24.))
+                    .left(px(16.))
+                    .right(px(16.))
+                    .justify_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_color(rgb(GOLD))
+                            .text_size(px(13.))
+                            .child(*message)
+                            .bg(rgb(BG))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .rounded(px(10.))
+                            .px(px(16.))
+                            .py(px(10.))
+                            .shadow_md(),
+                    )
+            }))
     }
 }
 impl Board {

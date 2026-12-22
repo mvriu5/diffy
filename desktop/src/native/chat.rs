@@ -926,3 +926,30 @@ impl State {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl State {
+    /// Opens a web page next to the current chat.
+    #[cfg(windows)]
+    pub(super) fn sample_preview(&mut self, url: &str) {
+        let t = &mut self.draft;
+        t.prompt = format!(
+            "```diffy\n{{\"id\":\"site\",\"title\":\"App\",\"target\":\"preview\"}}\n{{\"type\":\"web\",\"url\":\"{url}\"}}\n```"
+        );
+        t.inspector.update_components(&t.prompt, false);
+    }
+
+    pub(super) fn sample(&mut self, id: u64, turns: usize) {
+        let turns: Vec<Turn> = (0..turns)
+            .map(|i| {
+                let text = format!("Message **{i}**\n\n{}", "Some words. ".repeat(i % 40));
+                serde_json::from_value(json!({"user": i % 2 == 0, "text": text})).unwrap()
+            })
+            .collect();
+        self.store.threads.push(Thread {
+            id,
+            turns,
+            ..Default::default()
+        });
+    }
+}

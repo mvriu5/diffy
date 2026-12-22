@@ -53,8 +53,7 @@ impl Board {
             let bounds = self.row_bounds.borrow();
             let rows = self.rows.borrow();
             self.warm_candidates(
-                rows.0
-                    .iter()
+                rows.iter()
                     .filter(|(key, _)| bounds.get(key).is_some_and(|b| b.intersects(&view)))
                     .map(|(_, item)| item),
             )

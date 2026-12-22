@@ -33,10 +33,14 @@ impl Cache {
         db.execute_batch(
             "PRAGMA cache_size=-2048;
             PRAGMA busy_timeout=1000;
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS responses (
               key BLOB PRIMARY KEY, etag TEXT NOT NULL, body BLOB NOT NULL,
               interval TEXT, touched INTEGER NOT NULL
             );
+            -- Without it, every cleanup reads through all stored bodies.
+            CREATE INDEX IF NOT EXISTS responses_age ON responses(touched, octet_length(body));
             DELETE FROM responses WHERE touched < unixepoch()-604800;",
         )?;
         Ok(Self {
@@ -201,6 +205,19 @@ pub(crate) fn test_cache(token: &str) -> Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cleanup_does_not_read_stored_bodies() {
+        let cache = test_cache("test");
+        let db = cache.db.lock().unwrap();
+        let plan: String = db
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT touched, octet_length(body) FROM responses ORDER BY touched DESC",
+                [],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("COVERING INDEX responses_age"), "{plan}");
+    }
     #[test]
     fn rejects_large_bodies_and_evicts_oldest_first() {
         let cache = Cache::init(Connection::open_in_memory().unwrap(), "test").unwrap();

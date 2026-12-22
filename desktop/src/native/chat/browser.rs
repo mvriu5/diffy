@@ -53,6 +53,9 @@ mod native {
             host.view.as_ref().unwrap()
         }
 
+        pub(crate) fn is_empty(&self) -> bool {
+            self.0.borrow().is_empty()
+        }
         pub(crate) fn begin_frame(&self) {
             for host in self.0.borrow().values() {
                 host.borrow_mut().active = false;

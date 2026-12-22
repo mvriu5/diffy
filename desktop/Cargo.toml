@@ -49,8 +49,14 @@ tray-icon = { version = "0.21", default-features = false }
 
 # No panic = "abort": worker threads are joined and their panics handled.
 [profile.release]
-# Size over speed: about 30 % smaller, with differences of a few milliseconds at most.
+# Size over speed for everything that does not run on every frame.
 opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Layout and painting: about 15 % faster frames for 2 MB.
+[profile.release.package.gpui]
+opt-level = 3
+[profile.release.package.taffy]
+opt-level = 3

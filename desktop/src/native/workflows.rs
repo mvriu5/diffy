@@ -1109,7 +1109,7 @@ impl Board {
                     .when(self.panel.is_empty(), |el| {
                         el.child(self.hover.spot(open, self.accent))
                     })
-                    .on_mouse_move(|_, w, _| w.refresh())
+                    .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()))
                     .on_hover(|_, w, _| w.refresh())
                     .when(ordinary, |el| {
                         el.child(self.run_dot(repo, id, color(r), cx))

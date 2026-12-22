@@ -191,12 +191,12 @@ pub(super) fn binary() -> Option<std::path::PathBuf> {
         select_binary([adjacent, installed].into_iter().flatten())
     }
     #[cfg(not(windows))]
-    select_binary([std::path::PathBuf::from("/opt/hatch/hatch-linux")])
+    select_binary([std::path::PathBuf::from("/opt/hatch/hatch-core-linux")])
 }
 
 impl Engine {
     pub fn name(&self) -> &str {
-        "Hatch · containerd"
+        "Hatch Core"
     }
 
     pub(super) fn command(&self) -> Output<Command> {

@@ -225,7 +225,12 @@ impl Backend {
     }
 
     pub fn client() -> Result<Client, &'static str> {
-        Client::builder()
+        // Requests share one HTTP/2 connection. The checks notice when it died, for example
+        // while the computer slept, before every request on it runs into its own timeout.
+        let shared = reqwest::Client::builder()
+            .http2_keep_alive_interval(Duration::from_secs(8))
+            .http2_keep_alive_timeout(Duration::from_secs(5));
+        reqwest::blocking::ClientBuilder::from(shared)
             .user_agent("Diffy-Desktop")
             .https_only(true)
             .timeout(Duration::from_secs(30))
@@ -375,6 +380,46 @@ pub(crate) fn test_backend(token: &str) -> Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run with `cargo test --release measure_connections -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the network"]
+    fn measure_connections() {
+        let get = |client: &Client| {
+            let reply = client.get("https://api.github.com/zen").send().unwrap();
+            let version = reply.version();
+            reply.bytes().unwrap();
+            version
+        };
+        let old = || {
+            Client::builder()
+                .http1_only()
+                .user_agent("Diffy-Desktop")
+                .build()
+        };
+        for (name, shared) in [("before", false), ("now", true)] {
+            let mut times = vec![];
+            let mut version = None;
+            for _ in 0..3 {
+                let client = if shared {
+                    Backend::client().unwrap()
+                } else {
+                    old().unwrap()
+                };
+                version = Some(get(&client));
+                let start = std::time::Instant::now();
+                std::thread::scope(|s| {
+                    for _ in 0..4 {
+                        s.spawn(|| get(&client));
+                    }
+                });
+                times.push(start.elapsed());
+            }
+            times.sort();
+            println!("{name}: {version:?}, 4 parallel requests {:?}", times[1]);
+        }
+    }
+
     #[test]
     fn confines_requests_to_github() {
         for path in [

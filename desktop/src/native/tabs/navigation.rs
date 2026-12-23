@@ -151,7 +151,13 @@ impl Board {
         let head = text(&item, "headRefOid").to_owned();
         let client = api.clone();
         let pull = item.clone();
-        let files = cx.background_spawn(async move { pull_files(&client, &pull) });
+        let recent = self.recent_files(&pull);
+        let files = cx.background_spawn(async move {
+            match recent {
+                Some(files) => Ok(files),
+                None => pull_files(&client, &pull),
+            }
+        });
         let client = api.clone();
         let comments = cx.background_spawn(async move { review::comments(&client, &item) });
         cx.spawn(async move |this, cx| {

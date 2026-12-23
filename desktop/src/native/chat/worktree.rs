@@ -520,8 +520,14 @@ impl Board {
                         if Some(stamp) == previous {
                             return Ok(None);
                         }
-                        let (names, patch) = current.live_patch()?;
-                        let target = (previous.is_none()).then(|| current.suggested_target());
+                        let (patch, target) = std::thread::scope(|s| {
+                            let target = previous
+                                .is_none()
+                                .then(|| s.spawn(|| current.suggested_target()));
+                            let patch = current.live_patch();
+                            (patch, target.map(|t| t.join().unwrap_or_default()))
+                        });
+                        let (names, patch) = patch?;
                         parse(&names, &patch)
                             .map(|changes| Some((stamp, head, changes, patch, target)))
                     })

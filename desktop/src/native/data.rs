@@ -934,9 +934,8 @@ pub fn dependency(item: &V) -> bool {
         )
 }
 pub fn pull_files(api: &Backend, item: &V) -> Result<Vec<V>> {
-    let mut files = vec![];
-    for page in 1..=30 {
-        let result = api.json(
+    file_pages(item["changedFiles"].as_u64().unwrap_or(0), |page| {
+        let mut result = api.json(
             &format!(
                 "/repos/{}/pulls/{}/files?per_page=100&page={page}",
                 repo(item),
@@ -944,13 +943,83 @@ pub fn pull_files(api: &Backend, item: &V) -> Result<Vec<V>> {
             ),
             None,
         )?;
-        let batch = nodes(&result);
-        files.extend(batch.iter().cloned());
-        if batch.len() < 100 {
-            break;
+        Ok(match result.take() {
+            V::Array(files) => files,
+            _ => vec![],
+        })
+    })
+}
+
+/// Loads the expected pages side by side. The count may be outdated, so the last page decides.
+fn file_pages(expected: u64, load: impl Fn(u64) -> Result<Vec<V>> + Sync) -> Result<Vec<V>> {
+    const LAST: u64 = 30;
+    const PARALLEL: u64 = 6;
+    let known = expected.div_ceil(100).clamp(1, LAST);
+    let mut files = vec![];
+    let mut next = 1;
+    while next <= LAST {
+        let end = if next <= known {
+            known.min(next + PARALLEL - 1)
+        } else {
+            next
+        };
+        let load = &load;
+        let batches: Vec<_> = std::thread::scope(|s| {
+            let rest: Vec<_> = (next + 1..=end).map(|p| s.spawn(move || load(p))).collect();
+            let first = load(next);
+            std::iter::once(first)
+                .chain(rest.into_iter().map(|page| {
+                    page.join()
+                        .unwrap_or(Err("Could not load the changed files."))
+                }))
+                .collect()
+        });
+        for batch in batches {
+            let batch = batch?;
+            let full = batch.len() >= 100;
+            files.extend(batch);
+            if !full {
+                return Ok(files);
+            }
         }
+        next = end + 1;
     }
     Ok(files)
+}
+
+#[test]
+fn changed_files_keep_their_order_for_any_expected_count() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    for (total, expected) in [
+        (0, 0),
+        (40, 40),
+        (250, 0),
+        (250, 250),
+        (250, 900),
+        (1234, 700),
+        (4000, 4000),
+    ] {
+        let calls = AtomicU64::new(0);
+        let files = file_pages(expected, |page| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(((page - 1) * 100..(page * 100).min(total))
+                .map(V::from)
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(files, (0..total.min(3000)).map(V::from).collect::<Vec<_>>());
+        if expected == total {
+            assert_eq!(calls.into_inner(), total.div_ceil(100).clamp(1, 30));
+        }
+    }
+    assert_eq!(
+        file_pages(300, |page| if page == 2 {
+            Err("offline")
+        } else {
+            Ok(vec![V::Null; 100])
+        }),
+        Err("offline")
+    );
 }
 
 #[test]

@@ -81,9 +81,31 @@ impl Board {
                         .any(|v| Arc::ptr_eq(v, &item))
                 {
                     b.refresh_detail(&item, cx);
+                    b.prefetch_files(&item, cx);
                 }
             });
         }));
+    }
+
+    /// Loads the files of smaller pull requests before they are opened, with one request.
+    fn prefetch_files(&mut self, item: &V, cx: &mut Context<Self>) {
+        let small = matches!(item["changedFiles"].as_u64(), Some(1..=100));
+        let key = text(item, "id");
+        if pr(item) && small && self.details.get(key).is_some_and(|d| d.files.is_none()) {
+            self.load_changed_files(key, cx);
+        }
+    }
+
+    /// Files of this exact commit that were loaded a moment ago.
+    pub(crate) fn recent_files(&self, item: &V) -> Option<Vec<V>> {
+        let detail = self.details.get(text(item, "id"))?;
+        let recent = detail.files_started?.elapsed().as_secs() < 60;
+        match &detail.files {
+            Some(Ok(files)) if recent && detail.sha == text(item, "headRefOid") => {
+                Some(files.clone())
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn load_detail(&mut self, item: &V, cx: &mut Context<Self>) {
@@ -94,7 +116,8 @@ impl Board {
             detail.tab = initial_tab(item);
             detail.full_description = false;
         }
-        self.refresh_detail(item, cx)
+        self.refresh_detail(item, cx);
+        self.prefetch_files(item, cx)
     }
     pub(crate) fn refresh_detail(&mut self, item: &V, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };

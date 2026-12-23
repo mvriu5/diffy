@@ -456,3 +456,29 @@ fn typing_is_saved_after_a_pause_and_failures_are_shown() {
     });
     assert!(done.load(Ordering::Relaxed));
 }
+
+/// Run with `cargo test --release measure_saving -- --ignored --nocapture`.
+#[test]
+#[ignore = "prints timings"]
+fn measure_saving() {
+    let mut store = Store::default();
+    for id in 1..=300 {
+        store.threads.push(Thread {
+            id,
+            title: format!("Chat {id} about a longer topic"),
+            ..Default::default()
+        });
+    }
+    let (mut written, mut draft) = (Written::default(), Thread::default());
+    written.changes(&mut store, &mut draft, false).unwrap();
+    let mut times: Vec<_> = (0..200)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let changes = written.changes(&mut store, &mut draft, false).unwrap();
+            assert!(changes.is_empty());
+            start.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("nothing changed in 300 chats: {:?}", times[100]);
+}

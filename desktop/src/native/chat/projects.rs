@@ -137,7 +137,7 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_index(dir, args, None)
 }
 fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
-    let out = git_command(dir, index)
+    let out = prepare(Command::new(program(args)), dir, index)
         .args(args)
         .output()
         .map_err(|_| "Could not run Git. Check the folder and Git installation.")?;
@@ -146,8 +146,93 @@ fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> 
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
 }
+/// Commands that never start hooks, filters or credential helpers.
+const PLAIN: [&str; 8] = [
+    "check-ref-format",
+    "ls-files",
+    "merge-base",
+    "read-tree",
+    "remote",
+    "rev-parse",
+    "show-ref",
+    "symbolic-ref",
+];
+
+/// Git for Windows puts a launcher on the PATH that starts the real program as a second
+/// process. Only plain commands skip it, because it also prepares the tools for filters.
+#[cfg(windows)]
+fn real_git() -> Option<&'static Path> {
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let path = std::env::var_os("PATH")?;
+        let launcher = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .find(|dir| dir.join("git.exe").is_file())?;
+        if !launcher.file_name()?.eq_ignore_ascii_case("cmd") {
+            return None;
+        }
+        ["mingw64", "clangarm64", "mingw32"]
+            .iter()
+            .map(|name| launcher.with_file_name(name).join("bin").join("git.exe"))
+            .find(|path| path.is_file())
+    })
+    .as_deref()
+}
+
+fn program(args: &[&str]) -> &'static Path {
+    #[cfg(windows)]
+    if args.first().is_some_and(|name| PLAIN.contains(name))
+        && let Some(path) = real_git()
+    {
+        return path;
+    }
+    #[cfg(not(windows))]
+    let _ = (args, PLAIN);
+    Path::new("git")
+}
+
+/// Copies a Git index with its time, which Git needs to notice files changed right after it.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::Read;
+    // Time and contents must come from the same file, even if Git replaces it meanwhile.
+    let mut source = std::fs::File::open(from)?;
+    let modified = source.metadata()?.modified()?;
+    let mut bytes = vec![];
+    source.read_to_end(&mut bytes)?;
+    std::fs::write(to, bytes)?;
+    std::fs::File::options()
+        .write(true)
+        .open(to)?
+        .set_modified(modified)
+}
+
+/// Prepares `index` with the files of HEAD. Starting from the existing index keeps what Git
+/// knows about unchanged files. Without it, Git reads every file of the repository again.
+fn head_index(dir: &Path, existing: &Path, index: &Path) -> Result<()> {
+    let probe = index.with_extension("probe");
+    if copy_index(existing, index).is_ok() && copy_index(existing, &probe).is_ok() {
+        let (flags, tree) = std::thread::scope(|s| {
+            let flags = s.spawn(|| git_index(dir, &["ls-files", "-v", "-z"], Some(&probe)));
+            let tree = git_index(dir, &["read-tree", "--reset", "HEAD"], Some(index));
+            (flags.join().unwrap_or(Err("Git operation failed.")), tree)
+        });
+        // Files marked as unchanged or skipped would hide their edits from the preview.
+        let complete = flags.is_ok_and(|list| {
+            list.split_terminator('\0')
+                .all(|entry| entry.starts_with(|c: char| c.is_ascii_uppercase() && c != 'S'))
+        });
+        if complete && tree.is_ok() {
+            return Ok(());
+        }
+    }
+    let _ = std::fs::remove_file(index);
+    git_index(dir, &["read-tree", "HEAD"], Some(index)).map(|_| ())
+}
+
 fn git_command(dir: &Path, index: Option<&Path>) -> Command {
-    let mut cmd = Command::new("git");
+    prepare(Command::new("git"), dir, index)
+}
+fn prepare(mut cmd: Command, dir: &Path, index: Option<&Path>) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -709,34 +794,57 @@ impl Tree {
     }
 
     pub fn check(&self) -> Result<()> {
-        self.project.check()?;
-        if self.direct() {
+        self.verify().map(|_| ())
+    }
+    /// Checks that this is still the expected worktree and returns the path of its index.
+    /// The checks only read settings, so they can run at the same time.
+    fn verify(&self) -> Result<PathBuf> {
+        const COMMON: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        const CHANGED: &str =
+            "Worktree or branch changed. Check the Git worktree before continuing.";
+        let direct = self.direct();
+        let (project, own, branch, place, common) = std::thread::scope(|s| {
+            let project = s.spawn(|| self.project.check());
+            let own = s.spawn(|| (!direct).then(|| inspect(&self.path)).transpose());
+            let branch = s.spawn(|| git(&self.path, &["symbolic-ref", "--short", "HEAD"]));
+            let common = s.spawn(|| {
+                (!direct)
+                    .then(|| git(&self.project.path, &COMMON))
+                    .transpose()
+            });
+            let [a, b, c] = COMMON;
+            let place = git(&self.path, &[a, b, c, "--git-path", "index"]);
+            const FAILED: &str = "Git operation failed.";
+            (
+                project.join().unwrap_or(Err(FAILED)),
+                own.join().unwrap_or(Err(FAILED)),
+                branch.join().unwrap_or(Err(FAILED)),
+                place,
+                common.join().unwrap_or(Err(FAILED)),
+            )
+        });
+        project?;
+        if direct {
             if !self.merge.as_ref().is_some_and(|m| {
                 m.head_only
                     && m.branch == self.branch
                     && m.repo.eq_ignore_ascii_case(&self.project.name)
-            }) || git(&self.path, &["symbolic-ref", "--short", "HEAD"])? != self.branch
+            }) || branch? != self.branch
             {
                 return Err("Check out the matching pull request branch to review local changes.");
             }
-            return Ok(());
-        }
-        if !self.path.join(".git").is_file()
-            || !inspect(&self.path)?
-                .name
-                .eq_ignore_ascii_case(&self.project.name)
-            || git(&self.path, &["symbolic-ref", "--short", "HEAD"])? != self.branch
-            || git(
-                &self.path,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )? != git(
-                &self.project.path,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?
+        } else if !self.path.join(".git").is_file()
+            || !own?.is_some_and(|own| own.name.eq_ignore_ascii_case(&self.project.name))
+            || branch? != self.branch
         {
-            return Err("Worktree or branch changed. Check the Git worktree before continuing.");
+            return Err(CHANGED);
         }
-        Ok(())
+        let place = place?;
+        let (shared, index) = place.split_once('\n').ok_or(CHANGED)?;
+        if common?.is_some_and(|common| common != shared.trim_end()) {
+            return Err(CHANGED);
+        }
+        Ok(index.into())
     }
     pub(super) fn merge_preview(&self, base: &str, head: &str) -> Result<String> {
         self.check()?;
@@ -779,67 +887,88 @@ impl Tree {
             &[
                 "--no-optional-locks",
                 "status",
-                "--porcelain=v1",
+                "--porcelain=v2",
                 "-z",
                 "--no-renames",
                 "--untracked-files=all",
                 "--branch",
+                "--no-ahead-behind",
             ],
         )?;
         let mut hash = DefaultHasher::new();
         status.hash(&mut hash);
-        for entry in status.split_terminator('\0').skip(1) {
-            if let Some(path) = entry.get(3..)
+        let mut head = None;
+        for entry in status.split_terminator('\0') {
+            // The path is the last field. It may contain spaces itself.
+            let fields = match entry.as_bytes().first() {
+                Some(b'1') => 9,
+                Some(b'u') => 11,
+                Some(b'?') => 2,
+                _ => {
+                    head = head.or(entry.strip_prefix("# branch.oid "));
+                    continue;
+                }
+            };
+            if let Some(path) = entry.splitn(fields, ' ').nth(fields - 1)
                 && let Ok(meta) = self.path.join(path).symlink_metadata()
             {
                 meta.len().hash(&mut hash);
                 meta.modified().ok().hash(&mut hash);
             }
         }
-        let head = self.head()?;
-        head.hash(&mut hash);
-        Ok((hash.finish(), head))
+        let head = head
+            .filter(|head| *head != "(initial)")
+            .ok_or("Git operation failed. Check that the branch has a commit.")?;
+        Ok((hash.finish(), head.to_owned()))
     }
     pub(super) fn live_patch(&self) -> Result<(String, String)> {
-        self.check()?;
+        // Must finish first: comparing files can run filters from the settings of this folder.
+        let existing = self.verify()?;
         // Intent-to-add lets diff include new files without staging their contents.
         let temp = tempfile::tempdir().map_err(|_| "Cannot create a temporary Git index.")?;
-        let path = temp.path().join("live");
-        let index = Some(path.as_path());
-        git_index(&self.path, &["read-tree", "HEAD"], index)?;
+        let index = temp.path().join("live");
+        head_index(&self.path, &existing, &index)?;
         git_index(
             &self.path,
             &["add", "--intent-to-add", "--ignore-removal", "--", "."],
-            index,
+            Some(&index),
         )?;
-        let names = git_index(
-            &self.path,
-            &["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"],
-            index,
-        )?;
-        let patch = git_index(
-            &self.path,
-            &[
-                "diff",
-                "--no-renames",
-                "--full-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--unified=3",
-                "HEAD",
-                "--",
-            ],
-            index,
-        )?;
-        Ok((names, patch))
+        // Both may update their index, so each gets its own.
+        let listed = temp.path().join("names");
+        copy_index(&index, &listed).map_err(|_| "Cannot create a temporary Git index.")?;
+        std::thread::scope(|s| {
+            let names = s.spawn(|| {
+                git_index(
+                    &self.path,
+                    &["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"],
+                    Some(&listed),
+                )
+            });
+            let patch = git_index(
+                &self.path,
+                &[
+                    "diff",
+                    "--no-renames",
+                    "--full-index",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--unified=3",
+                    "HEAD",
+                    "--",
+                ],
+                Some(&index),
+            );
+            let names = names.join().unwrap_or(Err("Git operation failed."))?;
+            Ok((names, patch?))
+        })
     }
     pub fn diff(&self) -> Result<String> {
-        self.check()?;
+        let existing = self.verify()?;
         // A temporary index includes untracked files without staging anything in the user's index.
         let temp = tempfile::tempdir().map_err(|_| "Cannot create a temporary Git index.")?;
         let index = temp.path().join("preview");
-        git_index(&self.path, &["read-tree", "HEAD"], Some(&index))?;
+        head_index(&self.path, &existing, &index)?;
         git_index(&self.path, &["add", "-A", "--", "."], Some(&index))?;
         self.staged(Some(&index))
     }
@@ -1558,6 +1687,114 @@ mod tests {
             "https://github.com/a/b/extra",
         ] {
             assert!(remote(url).is_none());
+        }
+    }
+
+    /// A repository with a worktree of `files` files for the tests below.
+    fn sample(root: &Path, files: usize) -> Tree {
+        git(root, &["init", "-b", "main"]).unwrap();
+        for (key, value) in [
+            ("user.email", "fixture@example.invalid"),
+            ("user.name", "Diffy Test"),
+            ("commit.gpgsign", "false"),
+            ("remote.origin.url", "https://github.com/diffy/fixture.git"),
+        ] {
+            git(root, &["config", key, value]).unwrap();
+        }
+        for i in 0..files {
+            let dir = root.join(format!("d{}", i % 50));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(format!("f{i}.txt")),
+                format!("line {i}\n").repeat(200),
+            )
+            .unwrap();
+        }
+        git(root, &["add", "-A"]).unwrap();
+        git(root, &["commit", "-m", "fixture"]).unwrap();
+        let project = inspect(root).unwrap();
+        let start = git(root, &["rev-parse", "HEAD"]).unwrap();
+        let path = root.with_extension("tree");
+        project
+            .create_at(path, "main".into(), "codex/test".into(), start)
+            .unwrap()
+    }
+
+    #[test]
+    fn previews_show_edits_hidden_from_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let tree = sample(&root, 3);
+        let file = tree.path.join("d1/f1.txt");
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            git(&tree.path, &["update-index", flag, "d1/f1.txt"]).unwrap();
+            std::fs::write(&file, flag).unwrap();
+            let (names, patch) = tree.live_patch().unwrap();
+            assert_eq!(names, "d1/f1.txt\0");
+            assert!(patch.contains(&format!("+{flag}")));
+            assert_eq!(tree.diff().unwrap(), patch);
+            let undo = flag.replace("--", "--no-");
+            git(&tree.path, &["update-index", &undo, "d1/f1.txt"]).unwrap();
+        }
+        // Without an index there is nothing to start from.
+        let index = tree.verify().unwrap();
+        assert!(index.is_file());
+        std::fs::remove_file(index).unwrap();
+        assert!(tree.live_patch().unwrap().1.contains("+--skip-worktree"));
+    }
+
+    #[test]
+    fn fingerprints_follow_edits_and_commits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let tree = sample(&root, 3);
+        let mut seen = std::collections::HashSet::new();
+        let mut next = |changed: bool| {
+            let (stamp, head) = tree.fingerprint().unwrap();
+            assert_eq!(head, tree.head().unwrap());
+            assert_eq!(seen.insert(stamp), changed);
+        };
+        next(true);
+        next(false);
+        for name in ["d1/f1.txt", "new file with spaces.txt"] {
+            for text in ["one", "three"] {
+                std::fs::write(tree.path.join(name), text).unwrap();
+                next(true);
+                next(false);
+            }
+        }
+        git(&tree.path, &["add", "-A"]).unwrap();
+        git(&tree.path, &["commit", "-m", "next"]).unwrap();
+        next(true);
+    }
+
+    /// Run with `cargo test --release measure_worktrees -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints timings"]
+    fn measure_worktrees() {
+        for files in [100, 3000] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("repo");
+            std::fs::create_dir(&root).unwrap();
+            let tree = sample(&root, files);
+            std::fs::write(tree.path.join("d1/f1.txt"), "changed").unwrap();
+            let time = |name: &str, run: &dyn Fn()| {
+                let mut times: Vec<_> = (0..5)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        run();
+                        start.elapsed()
+                    })
+                    .collect();
+                times.sort();
+                println!("{files} files, {name}: {:?}", times[2]);
+            };
+            time("check", &|| tree.check().unwrap());
+            time("fingerprint", &|| drop(tree.fingerprint().unwrap()));
+            time("live patch", &|| drop(tree.live_patch().unwrap()));
+            time("diff", &|| drop(tree.diff().unwrap()));
         }
     }
 }

@@ -244,15 +244,18 @@ fn formats_nested_markdown_and_exports_only_real_mentions() {
 /// Keep editing, selection and clipboard offsets in the original UTF-8 Markdown.
 /// Only the shaped text has its delimiters collapsed or replaced with glyphs.
 #[derive(Default)]
-pub(crate) struct Offsets(Vec<(Range<usize>, Range<usize>)>);
+pub(crate) struct Offsets {
+    edits: Vec<(Range<usize>, Range<usize>)>,
+    pub images: Vec<images::Placement>,
+}
 
 impl Offsets {
     pub fn display(&self, source: usize) -> usize {
-        let i = self.0.partition_point(|(s, _)| s.start <= source);
+        let i = self.edits.partition_point(|(s, _)| s.start <= source);
         if i == 0 {
             return source;
         }
-        let (s, d) = &self.0[i - 1];
+        let (s, d) = &self.edits[i - 1];
         if source < s.end {
             d.start
         } else {
@@ -261,12 +264,12 @@ impl Offsets {
     }
     pub fn source(&self, display: usize, end: bool) -> usize {
         let i = self
-            .0
+            .edits
             .partition_point(|(_, d)| d.start < display || (!end && d.start == display));
         if i == 0 {
             return display;
         }
-        let (s, d) = &self.0[i - 1];
+        let (s, d) = &self.edits[i - 1];
         if display < d.end {
             s.start
         } else {
@@ -282,7 +285,33 @@ pub(crate) struct Projection {
 }
 
 pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
+    project_editor(source, caret, None, None)
+}
+
+pub(crate) fn project_editor(
+    source: &str,
+    caret: Option<usize>,
+    assets: Option<&images::Images>,
+    width: Option<gpui::Pixels>,
+) -> Projection {
     let mut edits = Vec::new();
+    let mut offsets = Offsets::default();
+    if source.contains("![Image](note:") {
+        let mut at = 0;
+        for line in source.split('\n') {
+            if line.starts_with("![Image](note:") {
+                if let Some(assets) = assets {
+                    if let Some(img) = assets.placement(line, at, width) {
+                        offsets.images.push(img);
+                        edits.push((at..at + line.len(), " "));
+                    }
+                } else {
+                    edits.push((at..at + line.len(), "[Image]"));
+                }
+            }
+            at += line.len() + 1;
+        }
+    }
     let mut replace = |range: Range<usize>, value: &'static str| {
         if range.is_empty() || caret.is_some_and(|p| range.start < p && p < range.end) {
             return;
@@ -369,7 +398,6 @@ pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
     });
     edits.sort_by_key(|(r, _)| r.start);
     let mut text = String::with_capacity(source.len());
-    let mut offsets = Offsets::default();
     let mut pos = 0;
     for (range, replacement) in edits {
         if range.start < pos {
@@ -379,7 +407,7 @@ pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {
         let at = text.len();
         text.push_str(replacement);
         pos = range.end;
-        offsets.0.push((range, at..text.len()));
+        offsets.edits.push((range, at..text.len()));
     }
     text.push_str(&source[pos..]);
     let runs = runs

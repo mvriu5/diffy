@@ -1,5 +1,6 @@
 //! A real text field for GPUI: caret, mouse and keyboard selection, clipboard, IME,
 //! and for multi-line fields wrapping plus a handle to drag the height.
+use super::notes::images::{Images, Placement};
 use super::notes::live::{self, Offsets};
 use super::ui::{
     BG, CARD_RADIUS, CONTROL_LINE, DIM, FG, FOCUS, INPUT_HEIGHT, fading, is_white, rgb,
@@ -104,6 +105,9 @@ pub struct TextField {
     /// No box of its own: the caller draws the frame.
     pub plain: bool,
     pub markdown: bool,
+    pub(super) images: Images,
+    pub(super) image_error: Option<&'static str>,
+    image_drag: Option<(Placement, Pixels)>,
     offsets: Rc<Offsets>,
     pub(super) popup_bounds: Option<Bounds<Pixels>>,
 }
@@ -133,6 +137,9 @@ impl TextField {
             min_height: MIN_AREA,
             plain: false,
             markdown: false,
+            images: Images::default(),
+            image_error: None,
+            image_drag: None,
             dictated: Vec::new(),
             offsets: Default::default(),
             popup_bounds: None,
@@ -201,8 +208,13 @@ impl TextField {
         (self.selected.is_empty() && self.marked.is_none()).then(|| self.cursor())
     }
     pub(super) fn selection(&self) -> Option<Range<usize>> {
-        (!self.selected.is_empty() && self.marked.is_none() && !self.selecting)
-            .then(|| self.selected.clone())
+        (!self.selected.is_empty()
+            && self.marked.is_none()
+            && !self.selecting
+            && !self.offsets.images.iter().any(|img| {
+                img.range.start < self.selected.end && img.range.end > self.selected.start
+            }))
+        .then(|| self.selected.clone())
     }
     pub(super) fn format_selection(
         &mut self,
@@ -237,12 +249,28 @@ impl TextField {
         }
     }
     fn prev(&self, offset: usize) -> usize {
+        if let Some(img) = self
+            .offsets
+            .images
+            .iter()
+            .find(|img| img.range.end == offset)
+        {
+            return img.range.start;
+        }
         self.content[..offset]
             .char_indices()
             .next_back()
             .map_or(0, |(i, _)| i)
     }
     fn next(&self, offset: usize) -> usize {
+        if let Some(img) = self
+            .offsets
+            .images
+            .iter()
+            .find(|img| img.range.start == offset)
+        {
+            return img.range.end;
+        }
         self.content[offset..]
             .chars()
             .next()
@@ -307,6 +335,15 @@ impl TextField {
             position.x - bounds.left() + self.scroll_x,
             position.y - bounds.top(),
         );
+        for img in &self.offsets.images {
+            if local.y >= img.bounds.top() - px(4.) && local.y < img.bounds.bottom() + px(4.) {
+                return if local.x < img.bounds.size.width * 0.5 {
+                    img.range.start
+                } else {
+                    img.range.end
+                };
+            }
+        }
         if local.y < px(0.) {
             return 0;
         }
@@ -331,7 +368,17 @@ impl TextField {
         let Some(bounds) = self.bounds else {
             return offset;
         };
-        let y = p.y + self.line_height * if down { 1.5 } else { -0.5 };
+        let y = if down
+            && let Some(img) = self
+                .offsets
+                .images
+                .iter()
+                .find(|i| i.range.contains(&offset) || offset == i.range.end)
+        {
+            img.bounds.bottom() + px(5.)
+        } else {
+            p.y + self.line_height * if down { 1.5 } else { -0.5 }
+        };
         if y < px(0.) {
             return 0;
         }
@@ -410,8 +457,29 @@ impl TextField {
         self.replace_text_in_range(None, "\n", window, cx)
     }
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if self.markdown
+            && !self.disabled
+            && let Some(result) = self.images.clipboard(&item)
+        {
+            match result {
+                Ok(token) => self.replace_text_in_range(None, &format!("{token}\n"), window, cx),
+                Err(message) => {
+                    self.image_error = Some(message);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if let Some(text) = item.text() {
             let text = text.replace("\r\n", "\n");
+            let text = if self.markdown {
+                self.images.compact(&text)
+            } else {
+                text
+            };
             let text = if self.plain && self.multiline && !self.markdown {
                 crate::chat::flow::code(&text).unwrap_or(text)
             } else if self.multiline {
@@ -425,14 +493,14 @@ impl TextField {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected.clone()].to_owned(),
+                self.images.expand(&self.content[self.selected.clone()]),
             ))
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected.clone()].to_owned(),
+                self.images.expand(&self.content[self.selected.clone()]),
             ));
             self.replace_text_in_range(None, "", window, cx)
         }
@@ -440,6 +508,25 @@ impl TextField {
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.focus(&self.focus, cx);
+        if let Some(bounds) = self.bounds {
+            let local = e.position - bounds.origin;
+            if let Some(img) = self
+                .offsets
+                .images
+                .iter()
+                .find(|i| i.bounds.contains(&local))
+            {
+                self.selecting = false;
+                if img.handle().contains(&local) {
+                    self.image_drag = Some((img.clone(), e.position.x));
+                } else {
+                    self.selected = img.range.clone();
+                    self.reversed = false;
+                }
+                cx.notify();
+                return;
+            }
+        }
         let at = self.index_at(e.position);
         match e.click_count {
             2 => {
@@ -557,13 +644,17 @@ impl EntityInputHandler for TextField {
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         self.dictated.clear();
-        self.content = format!(
-            "{}{}{}",
-            &self.content[..r.start],
-            text,
-            &self.content[r.end..]
-        );
-        self.selected = r.start + text.len()..r.start + text.len();
+        self.image_error = None;
+        let caret = if self.markdown {
+            let (updated, caret) = self.images.edit(&self.content, r, &text);
+            self.content = updated;
+            caret
+        } else {
+            let caret = r.start + text.len();
+            self.content.replace_range(r, &text);
+            caret
+        };
+        self.selected = caret..caret;
         self.reversed = false;
         self.marked = None;
         cx.notify()
@@ -770,6 +861,7 @@ fn shape(
     window: &mut Window,
     marked: Option<Range<usize>>,
     markdown_caret: Option<usize>,
+    images: &Images,
     dictated: &[(Range<usize>, Instant)],
 ) -> (Lines, Pixels, Rc<Offsets>) {
     let mut cache = cache.borrow_mut();
@@ -827,8 +919,10 @@ fn shape(
     let mut top = px(0.);
     let mut start = 0;
     let markdown = markdown_caret.is_some();
-    let projection =
-        (markdown && !placeholder && marked.is_none()).then(|| live::project(text, markdown_caret));
+    let mut projection = (markdown && !placeholder && marked.is_none())
+        .then(|| live::project_editor(text, markdown_caret, Some(images), width));
+    let mut offsets = projection.as_mut().map(|p| std::mem::take(&mut p.offsets));
+    let mut picture_index = 0;
     let (text, runs) = if let Some(view) = &projection {
         (view.text.as_str(), view.runs.as_slice())
     } else {
@@ -930,12 +1024,22 @@ fn shape(
         });
         let height = line.size(line_height).height.max(line_height);
         out.push((start, line, top));
-        top += height;
+        if let Some(offsets) = offsets.as_mut()
+            && let Some(img) = offsets.images.get(picture_index)
+            && offsets.display(img.range.start) == start
+        {
+            let img = &mut offsets.images[picture_index];
+            img.bounds.origin.y += top;
+            top += (img.bounds.size.height + px(8.)).max(height);
+            picture_index += 1;
+        } else {
+            top += height;
+        }
         start += para.len() + 1;
     }
     let lines = Rc::new(out);
     let height = top.max(line_height);
-    let offsets = Rc::new(projection.map(|p| p.offsets).unwrap_or_default());
+    let offsets = Rc::new(offsets.unwrap_or_default());
     // Layout can ask for a second width before the final one.
     cache.truncate(1);
     cache.insert(
@@ -983,6 +1087,7 @@ impl Element for FieldText {
         let markdown_caret = input.markdown.then(|| input.cursor());
         let marked = input.marked.clone();
         let cache = input.shaped.clone();
+        let images = input.images.clone();
         // Layout runs later, when the window no longer has this field's text style.
         let text_style = window.text_style();
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
@@ -999,6 +1104,7 @@ impl Element for FieldText {
                 window,
                 marked.clone(),
                 markdown_caret,
+                &images,
                 &[],
             );
             size(width.unwrap_or(px(0.)), height)
@@ -1031,6 +1137,7 @@ impl Element for FieldText {
             window,
             input.marked.clone(),
             input.markdown.then(|| input.cursor()),
+            &input.images,
             &input.dictated,
         );
         let line_height = window.line_height();
@@ -1190,6 +1297,33 @@ impl Element for FieldText {
                         cx,
                     );
                 }
+                for image in &prepaint.offsets.images {
+                    let rect = Bounds::new(bounds.origin + image.bounds.origin, image.bounds.size);
+                    if !rect.intersects(&view) {
+                        continue;
+                    }
+                    let _ = window.paint_image(
+                        rect,
+                        rect,
+                        Default::default(),
+                        image.pixels.clone(),
+                        0,
+                        false,
+                    );
+                    let input = self.input.read(cx);
+                    if input.selected.start <= image.range.start
+                        && input.selected.end >= image.range.end
+                    {
+                        window.paint_quad(fill(rect, rgba(SELECTION)));
+                    }
+                    let handle = image.handle();
+                    let grip = Bounds::new(bounds.origin + handle.origin, handle.size);
+                    window.paint_quad(fill(grip, rgb(BG)));
+                    window.paint_quad(fill(grip.inset(px(2.)), rgb(FOCUS)));
+                    if grip.contains(&window.mouse_position()) || input.image_drag.is_some() {
+                        window.set_window_cursor_style(CursorStyle::ResizeUpLeftDownRight);
+                    }
+                }
                 if focus.is_focused(window)
                     && let Some(caret) = prepaint.caret.take()
                 {
@@ -1226,7 +1360,14 @@ impl Element for FieldText {
                 return;
             }
             input.update(cx, |f, cx| {
-                if let Some((start, height)) = f.resizing {
+                if let Some((img, start)) = &f.image_drag
+                    && e.pressed_button == Some(MouseButton::Left)
+                {
+                    let width = img.bounds.size.width + e.position.x - *start;
+                    let max = f.bounds.map_or(px(9999.), |b| b.size.width);
+                    img.resize(&mut f.content, f32::from(width.min(max)));
+                    cx.notify();
+                } else if let Some((start, height)) = f.resizing {
                     f.height = Some(
                         (height + e.position.y - start)
                             .max(px(MIN_AREA.min(f.min_height)))
@@ -1247,6 +1388,7 @@ impl Element for FieldText {
                         cx.notify();
                     }
                     f.selecting = false;
+                    f.image_drag = None;
                     f.resizing = None;
                 })
             }
@@ -1313,9 +1455,21 @@ mod shape_tests {
                 |window, cx| {
                     let width = Some(px(200.));
                     let kept = RefCell::default();
+                    let images = Images::default();
+                    let item = ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png,crate::notes::images::sample_png()));
+                    let token = images.clipboard(&item).unwrap().unwrap();
+                    let mut note = format!("**Before**\n{token}\nAfter");
+                    for expected in [200.,100.] {
+                        let (lines,_,offsets) = shape(&kept,&window.text_style(),&note,false,width,window,None,Some(note.len()),&images,&[]);
+                        let img = &offsets.images[0];
+                        assert_eq!(img.bounds.size,size(px(expected),px(expected/2.)));
+                        assert_eq!(lines[2].2-lines[1].2,px(expected/2.+8.));
+                        assert!(img.handle().contains(&(img.bounds.bottom_right()-point(px(3.),px(3.)))));
+                        img.resize(&mut note,100.);
+                    }
                     let base = "# Title\n\nfirst **bold** text that has to wrap in the field\n- [ ] task\nlast";
                     let run = |cache: &RefCell<Vec<Shaped>>, text: &str, at, window: &mut Window| {
-                        shape(cache, &window.text_style(), text, false, width, window, None, Some(at), &[])
+                        shape(cache, &window.text_style(), text, false, width, window, None, Some(at), &Images::default(), &[])
                     };
                     let (first, ..) = run(&kept, base, 0, window);
                     for (text, at) in [

@@ -2,6 +2,7 @@
 use super::*;
 mod commands;
 mod files;
+pub(super) mod images;
 pub(super) mod live;
 mod overview;
 mod pdf;
@@ -31,6 +32,7 @@ struct Actions {
 }
 
 struct Document {
+    images: images::Images,
     id: i64,
     title: String,
     body: String,
@@ -62,14 +64,14 @@ impl Document {
 
     fn export_body(&self) -> String {
         if self.links.is_empty() {
-            return self.body.clone();
+            return self.images.expand(&self.body);
         }
         let mut out = String::new();
         for link in &self.links {
             out.push_str(&format!("[{}]({})\n", link.token, link.url));
         }
         out.push('\n');
-        out.push_str(&self.body);
+        out.push_str(&self.images.expand(&self.body));
         out
     }
 
@@ -77,7 +79,7 @@ impl Document {
         Snapshot {
             id: self.id,
             title: self.title.clone(),
-            body: self.body.clone(),
+            body: self.images.expand(&self.body),
             links: live::urls(&self.links),
             writes: self.writes.clone(),
             revision: Arc::downgrade(&self.revision),
@@ -213,10 +215,12 @@ impl State {
                     .collect();
                 let mut body: String = row.get(2)?;
                 live::take_badges(&mut body, &mut links);
+                let images = images::Images::default();
                 Ok(Document {
+                    images: images.clone(),
                     id: row.get(0)?,
                     title: row.get(1)?,
-                    body,
+                    body: images.compact(&body),
                     links,
                     pinned: row.get(3)?,
                     pending: None,
@@ -249,12 +253,14 @@ impl State {
         )
         .ok()?;
         let id = db.last_insert_rowid();
+        let images = images::Images::default();
         self.documents.insert(
             0,
             Document {
                 id,
                 title,
-                body,
+                body: images.compact(&body),
+                images,
                 links,
                 pinned: false,
                 pending: None,
@@ -311,9 +317,10 @@ impl Board {
     fn note_field(
         id: i64,
         value: &str,
-        body: bool,
+        images: Option<images::Images>,
         cx: &mut Context<Self>,
     ) -> gpui::Entity<TextField> {
+        let body = images.is_some();
         let field = cx.new(|cx| {
             let mut field = TextField::new(
                 if body {
@@ -326,6 +333,7 @@ impl Board {
             );
             field.plain = true;
             field.markdown = body;
+            field.images = images.unwrap_or_default();
             field.set_text(value, cx);
             field
         });
@@ -406,8 +414,8 @@ impl Board {
         if doc.editor.is_none() {
             self.tabs.rename_note(id, doc.name());
             doc.editor = Some(Editor {
-                title: Self::note_field(id, &doc.title, false, cx),
-                body: Self::note_field(id, &doc.body, true, cx),
+                title: Self::note_field(id, &doc.title, None, cx),
+                body: Self::note_field(id, &doc.body, Some(doc.images.clone()), cx),
                 menu: None,
                 last_point: None,
             });
@@ -635,6 +643,9 @@ impl Board {
             .mx_auto()
             .gap(px(20.))
             .child(title);
+        if let Some(error) = editor.body.read(cx).image_error {
+            page = page.child(overview::notice(Err(error)));
+        }
         if doc.failed {
             page = page.child(retry_row("retry-note", "Not saved", cx, move |b, cx| {
                 b.notes.schedule(id, cx)

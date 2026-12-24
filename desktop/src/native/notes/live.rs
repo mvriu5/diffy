@@ -79,7 +79,8 @@ pub(crate) struct Style {
     bold: bool,
     italic: bool,
     code: bool,
-    link: bool,
+    link: Option<usize>,
+    task: bool,
     strike: bool,
     badge: Option<bool>,
 }
@@ -95,8 +96,15 @@ impl Style {
         if self.italic {
             run.font.style = gpui::FontStyle::Italic;
         }
-        if self.link {
+        if self.link.is_some() || self.task {
             run.color = rgb(0x79b8ff).into();
+        }
+        if self.link.is_some() {
+            run.underline = Some(gpui::UnderlineStyle {
+                thickness: px(1.),
+                color: Some(run.color),
+                wavy: false,
+            });
         }
         if self.strike {
             run.strikethrough = Some(gpui::StrikethroughStyle {
@@ -114,16 +122,55 @@ impl Style {
 }
 
 pub(crate) fn spans(source: &str) -> Vec<(Range<usize>, Style)> {
-    styled_spans(source, |_, _| {})
+    styled_spans(source, &mut Vec::new(), |_, _| {})
+}
+
+fn bare_links(text: &str) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
+    let mut at = 0;
+    let boundary = |c: char| c.is_whitespace() || "<>\"'“”„«»".contains(c);
+    text.split_inclusive(boundary).filter_map(move |part| {
+        at += part.len();
+        let raw = part.trim_start_matches(['(', '[', '{']);
+        let start = at - raw.len();
+        let mut raw = raw
+            .trim_end_matches(boundary)
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ']', '}']);
+        let www = raw.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("www."));
+        if !www
+            && !raw.split_once("://").is_some_and(|(s, _)| {
+                s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")
+            })
+        {
+            return None;
+        }
+        let extra = raw
+            .matches(')')
+            .count()
+            .saturating_sub(raw.matches('(').count());
+        for _ in 0..extra {
+            let Some(shorter) = raw.strip_suffix(')') else {
+                break;
+            };
+            raw = shorter;
+        }
+        let url = if www {
+            chat::browser::http_url(&format!("https://{raw}"))
+        } else {
+            chat::browser::http_url(raw)
+        }?;
+        Some((start..start + raw.len(), url))
+    })
 }
 
 // Layout and painting both project the entire document. Compute the delimiter
 // edits and text styles from the same parser pass so their ranges agree.
 fn styled_spans(
     source: &str,
+    urls: &mut Vec<String>,
     mut visit: impl FnMut(&Event<'_>, Range<usize>),
 ) -> Vec<(Range<usize>, Style)> {
     let mut s = Style::default();
+    let mut in_link = false;
     let mut spans = Vec::new();
     for (event, range) in Parser::new_ext(
         source,
@@ -145,33 +192,57 @@ fn styled_spans(
             Event::End(TagEnd::Strikethrough) => s.strike = false,
             Event::Start(Tag::CodeBlock(_)) => s.code = true,
             Event::End(TagEnd::CodeBlock) => s.code = false,
-            Event::Start(Tag::Link { .. }) => s.link = true,
-            Event::End(TagEnd::Link) => s.link = false,
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                in_link = true;
+                if let Some(url) = chat::browser::http_url(&dest_url) {
+                    s.link = Some(urls.len());
+                    urls.push(url);
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                in_link = false;
+                s.link = None;
+            }
             Event::Code(_) => spans.push((range, Style { code: true, ..s })),
             Event::TaskListMarker(_) => spans.push((
                 range,
                 Style {
                     bold: true,
-                    link: true,
+                    task: true,
                     ..s
                 },
             )),
             Event::Text(_) => {
                 let mut pos = range.start;
-                if !s.code && !s.link {
-                    for (r, link) in references(&source[range.clone()]) {
+                if !s.code && !in_link {
+                    let text = &source[range.clone()];
+                    let mut inline: Vec<_> = references(text)
+                        .map(|(r, link)| {
+                            (
+                                r,
+                                Style {
+                                    badge: Some(link.pull),
+                                    ..s
+                                },
+                            )
+                        })
+                        .collect();
+                    for (r, url) in bare_links(text) {
+                        let link = Some(urls.len());
+                        urls.push(url);
+                        inline.push((r, Style { link, ..s }));
+                    }
+                    inline.sort_by_key(|(r, _)| r.start);
+                    for (r, style) in inline {
                         let start = range.start + r.start;
+                        if start < pos {
+                            continue;
+                        }
                         if start > pos {
                             spans.push((pos..start, s));
                         }
                         pos = range.start + r.end;
-                        spans.push((
-                            start..pos,
-                            Style {
-                                badge: Some(link.pull),
-                                ..s
-                            },
-                        ));
+                        spans.push((start..pos, style));
                     }
                 }
                 if pos < range.end {
@@ -245,11 +316,21 @@ fn formats_nested_markdown_and_exports_only_real_mentions() {
 /// Only the shaped text has its delimiters collapsed or replaced with glyphs.
 #[derive(Default)]
 pub(crate) struct Offsets {
+    urls: Vec<String>,
+    pub links: Vec<(Range<usize>, usize)>,
     edits: Vec<(Range<usize>, Range<usize>)>,
     pub images: Vec<images::Placement>,
 }
 
 impl Offsets {
+    pub fn link_at(&self, display: usize) -> Option<&str> {
+        let i = self.links.partition_point(|(r, _)| r.end <= display);
+        let (range, target) = self.links.get(i)?;
+        range
+            .contains(&display)
+            .then(|| self.urls[*target].as_str())
+    }
+
     pub fn display(&self, source: usize) -> usize {
         let i = self.edits.partition_point(|(s, _)| s.start <= source);
         if i == 0 {
@@ -318,7 +399,7 @@ pub(crate) fn project_editor(
         }
         edits.push((range, value));
     };
-    let runs = styled_spans(source, |event, r| {
+    let runs = styled_spans(source, &mut offsets.urls, |event, r| {
         let raw = &source[r.clone()];
         let start = r.start;
         match event {
@@ -414,6 +495,11 @@ pub(crate) fn project_editor(
         .into_iter()
         .filter_map(|(r, style)| {
             let visible = offsets.display(r.start)..offsets.display(r.end);
+            if let Some(target) = style.link
+                && !visible.is_empty()
+            {
+                offsets.links.push((visible.clone(), target));
+            }
             (!visible.is_empty()).then_some((visible, style))
         })
         .collect();
@@ -516,6 +602,23 @@ fn editor_projects_markdown_with_reversible_utf8_positions() {
 }
 
 #[test]
+fn web_links_follow_visible_text_and_exclude_code_and_punctuation() {
+    let source = "**Grüße** (https://example.org/a(b)). www.example.com, [**hier**](https://example.net/path) `https://code.org` [Nein](javascript:foo)";
+    let view = project(source, None);
+    for (label, url) in [
+        ("https://example.org/a(b)", "https://example.org/a(b)"),
+        ("www.example.com", "https://www.example.com/"),
+        ("hier", "https://example.net/path"),
+    ] {
+        let at = view.text.find(label).unwrap();
+        assert_eq!(view.offsets.link_at(at), Some(url));
+        assert_eq!(view.offsets.link_at(at + label.len() - 1), Some(url));
+        assert_eq!(view.offsets.link_at(at + label.len()), None);
+    }
+    assert_eq!(view.offsets.links.len(), 3);
+}
+
+#[test]
 fn live_projection_tracks_quoted_lines_links_and_table_headers() {
     let source = "> **Änderung**\n> <https://example.com>\n\n| Status | Task |\n| --- | --- |\n| ~~alt~~ | 📝 |";
     let view = project(source, Some(source.len()));
@@ -528,7 +631,7 @@ fn live_projection_tracks_quoted_lines_links_and_table_headers() {
             .1
     };
     assert!(styled("Änderung").bold);
-    assert!(styled("https://example.com").link);
+    assert!(styled("https://example.com").link.is_some());
     assert!(styled("Status").table_header);
     assert!(!styled("alt").table_header);
     assert!(styled("alt").strike);

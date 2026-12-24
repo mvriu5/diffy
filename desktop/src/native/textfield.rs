@@ -96,6 +96,8 @@ pub struct TextField {
     vertical: gpui::ScrollHandle,
     last_cursor: usize,
     selecting: bool,
+    pressed_link: Option<String>,
+    hovering_link: bool,
     /// Height the user dragged a multi-line field to.
     pub height: Option<Pixels>,
     resizing: Option<(Pixels, Pixels)>,
@@ -131,6 +133,8 @@ impl TextField {
             vertical: Default::default(),
             last_cursor: 0,
             selecting: false,
+            pressed_link: None,
+            hovering_link: false,
             height: None,
             resizing: None,
             disabled: false,
@@ -326,6 +330,19 @@ impl TextField {
         let p = line.position_for_index(offset - start, self.line_height)?;
         Some(point(p.x - self.scroll_x, p.y + *top))
     }
+    fn link_at(&self, position: Point<Pixels>) -> Option<&str> {
+        let bounds = self.bounds?;
+        if self.offsets.links.is_empty() || !bounds.contains(&position) {
+            return None;
+        }
+        let mut local = position - bounds.origin;
+        local.x += self.scroll_x;
+        let (start, line, top) = self.layout.iter().rev().find(|(_, _, y)| *y <= local.y)?;
+        local.y -= *top;
+        let index = line.index_for_position(local, self.line_height).ok()?;
+        self.offsets.link_at(start + index)
+    }
+
     fn index_at(&self, position: Point<Pixels>) -> usize {
         let Some(bounds) = self.bounds else { return 0 };
         if self.content.is_empty() {
@@ -506,6 +523,7 @@ impl TextField {
         }
     }
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pressed_link = None;
         cx.stop_propagation();
         window.focus(&self.focus, cx);
         if let Some(bounds) = self.bounds {
@@ -548,6 +566,9 @@ impl TextField {
                 if e.modifiers.shift {
                     self.select_to(at, cx)
                 } else {
+                    if e.click_count == 1 {
+                        self.pressed_link = self.link_at(e.position).map(str::to_owned);
+                    }
                     self.move_to(at, cx)
                 }
             }
@@ -740,7 +761,11 @@ impl Render for TextField {
                     .hover(|s| s.border_color(rgb(DIM)))
                     .when(focused,|el|{use gpui::AnimationExt;el.child(div().absolute().inset_0().rounded(px(CARD_RADIUS)).border_1().border_color(rgb(FOCUS)).with_animation("focus-in",gpui::Animation::new(std::time::Duration::from_millis(180)),|el,t|el.opacity(t)))})
             })
-            .cursor(CursorStyle::IBeam)
+            .cursor(if self.hovering_link && !self.selecting {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -1360,6 +1385,11 @@ impl Element for FieldText {
                 return;
             }
             input.update(cx, |f, cx| {
+                let hovering_link = f.link_at(e.position).is_some();
+                if hovering_link != f.hovering_link {
+                    f.hovering_link = hovering_link;
+                    cx.notify();
+                }
                 if let Some((img, start)) = &f.image_drag
                     && e.pressed_button == Some(MouseButton::Left)
                 {
@@ -1376,14 +1406,24 @@ impl Element for FieldText {
                     cx.notify()
                 } else if f.selecting && e.pressed_button == Some(MouseButton::Left) {
                     let at = f.index_at(e.position);
-                    f.select_to(at, cx)
+                    f.select_to(at, cx);
+                    if !f.selected.is_empty() {
+                        f.pressed_link = None;
+                    }
                 }
             })
         });
         let input = self.input.clone();
-        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble {
                 input.update(cx, |f, cx| {
+                    if let Some(url) = f.pressed_link.take()
+                        && e.button == MouseButton::Left
+                        && f.selecting && f.selected.is_empty()
+                        && f.link_at(e.position) == Some(url.as_str())
+                    {
+                        cx.open_url(&url);
+                    }
                     if f.markdown && f.selecting {
                         cx.notify();
                     }

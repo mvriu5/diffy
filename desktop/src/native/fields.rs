@@ -38,6 +38,8 @@ impl Board {
             Field::Palette => &mut self.palette.query,
             Field::Prompt => &mut self.chat_mut().prompt,
             Field::ChatTitle => &mut self.chat.rename,
+            Field::FindTurn => &mut self.chat_mut().tools.query,
+            Field::CardValue => &mut self.chat_mut().tools.input,
             Field::ChatSearch => &mut self.chat_mut().search,
             Field::CommitMessage => &mut self.chat_mut().commit_message,
             Field::GitMessage => &mut self.chat_mut().message,
@@ -87,6 +89,12 @@ impl Board {
                 }
             }
             Field::IssueBlocker => self.search_blockers(cx),
+            Field::FindTurn => self.chat_mut().find_turn(0),
+            #[cfg(windows)]
+            Field::CardValue => {
+                let key = self.chat_mut().tools.editing.clone();
+                self.refresh_card_style(&key)
+            }
             Field::DiffSearch => self.search_diff(cx),
             _ => {}
         }

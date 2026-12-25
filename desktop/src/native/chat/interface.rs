@@ -614,6 +614,9 @@ impl Board {
                 }
             }
         }
+        if !live && text.trim().is_empty() {
+            reply = reply.child(self.turn_tools(thread,index,cx));
+        }
         if !live && thread.turns[index].interrupted {
             reply = reply.child(label("Interrupted", DIM, 11.).pl(px(30.)))
         }
@@ -1553,7 +1556,7 @@ impl Board {
     }
     fn composer(&self, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
-        let mut area = col().gap(px(10.));
+        let mut area = col().gap(px(6.)).child(self.chat_tools(t,cx));
         if t.busy
             && t.tree.is_some()
             && let Some((path, plus, minus)) = t.live.current_file(&t.partial.details)

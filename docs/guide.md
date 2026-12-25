@@ -512,6 +512,26 @@ results. Diffy sends the matching metadata (including private repository
 names and item titles) to the selected AI provider, never the GitHub token.
 Missing permissions and failed requests do not count as zero open items.
 
+### Finding messages and saving work
+
+In an open chat, use **Ctrl+F** or **⌘F** to search messages, code, tool
+steps and available output. Enter and Shift+Enter cycle through matching
+messages. Escape closes search. Hover over a message to pin it or start
+a branch. Select text to quote it or attach it as a removable **@selection**
+chip. The minimap in long conversations highlights pinned turns, errors and
+decisions. Expand the activity strip above the composer to see the running
+plan, recent steps and active child chats.
+
+With an idle Git worktree, open **Checkpoints → Save checkpoint**. This
+saves a local Git tree including new, non-ignored files. Check for secrets
+before saving. **Diff** shows changes from your current files to the saved
+state. **Fork** creates a branch and worktree with those files. **Restore**
+asks for confirmation and saves a backup before applying file changes.
+The current branch, HEAD and staged changes stay in place. Ignored files
+and changes inside submodules are outside the snapshot. Local Git refs
+under `refs/diffy/checkpoints/` persist after chat deletion and can travel
+with a mirror push.
+
 ### Interactive chat cards
 
 Try “Compare the last
@@ -528,6 +548,11 @@ and accordions. The following example uses illustrative data.
 
 | Cards | How to use them |
 | --- | --- |
+| `architecture`, `codeexplorer` | Follow links between components or expand a symbol and select its location to inspect nearby project source. |
+| `database`, `datagrid` | Follow table relationships, sort and filter the supplied rows, then export the visible rows to CSV. These views use data in the answer. |
+| `controls`, `palette` | Adjust appearance in a sample, preview changes on an open local Windows preview page, or draft a change request. Copy colors and compare their contrast on black and white. |
+| `form`, `package` | Fill in required fields or review a dependency and draft an installation request. Send the draft to involve the agent. |
+| `api` | Review the method, URL and JSON before clicking **Send**. This sends a real request from the desktop, independently of agent permissions. Redirects are disabled. The response viewer reads up to 32 KiB. |
 | `graph`, `chart`, `progress` | Hover over a category to read its values. Graph kinds include `line`, `step`, `area`, `bar`, `stacked`, `waterfall` (one series of deltas), `scatter` (categorical points), `heatmap`, `pie` and `donut`. Use `chart` for horizontal bars. |
 | `filetree`, `testresults`, `terminal`, `diagnostics`, `dependencies`, `benchmark` | Collapse folders and errors, copy captured output or source locations, and compare versions and measurements. Set `higher_is_better` for throughput. |
 | `multiselect`, `checklist`, `choicecards`, `comparison`, `approval`, `actions` | Select options or draft decisions. Review and send the draft to respond. Buttons never execute the displayed command. |

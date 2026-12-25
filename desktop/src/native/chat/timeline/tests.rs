@@ -269,10 +269,10 @@ fn long_conversations_scroll_jump_and_follow() {
             draw(board, window, cx);
         }
         let handle = scroll(board, cx);
-        // Opening starts at the top. Every prompt already has a marker.
+        // Opening starts at the top. Prompts and answers have jump targets.
         assert_eq!(handle.offset().y, px(0.));
         let count = board.read(cx).conversation().studio.anchors.borrow().len();
-        assert_eq!(count, 150);
+        assert_eq!(count, 300);
 
         // A marker leads to its prompt although nothing around it was built before.
         let go = |goal, cx: &App| {

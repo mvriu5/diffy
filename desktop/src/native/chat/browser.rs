@@ -53,6 +53,19 @@ mod native {
             host.view.as_ref().unwrap()
         }
 
+        pub(in crate::chat) fn style_preview(&self, id: u64, css: &str) -> bool {
+            let hosts = self.0.borrow();
+            let Some(host) = hosts.get(&id) else {
+                return false;
+            };
+            let host = host.borrow();
+            let Some(view) = host.view.as_ref() else {
+                return false;
+            };
+            // Only fixed declarations and typed, validated colors and numbers.
+            let value = serde_json::to_string(css).unwrap();
+            view.evaluate_script(&format!(r#"(()=>{{if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname))return;let s=document.querySelector('style[data-diffy-preview]')||document.createElement('style');s.dataset.diffyPreview='';s.textContent={value};document.head.append(s)}})()"#)).is_ok()
+        }
         pub(crate) fn is_empty(&self) -> bool {
             self.0.borrow().is_empty()
         }

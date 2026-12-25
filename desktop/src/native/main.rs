@@ -241,6 +241,8 @@ enum Field {
     ReviewerSearch,
     Prompt,
     ChatSearch,
+    FindTurn,
+    CardValue,
     ChatTitle,
     GitMessage,
     CommitMessage,
@@ -254,7 +256,7 @@ enum Field {
     SettingsSearch,
     DiffSearch,
 }
-const FIELDS: [(Field, &str, bool); 24] = [
+const FIELDS: [(Field, &str, bool); 26] = [
     (Field::SettingsSearch, "Search settings", false),
     (Field::Palette, "Search work or type > for commands", false),
     (
@@ -263,6 +265,8 @@ const FIELDS: [(Field, &str, bool); 24] = [
         true,
     ),
     (Field::ChatTitle, "Chat name", false),
+    (Field::FindTurn, "Search messages, code and tools", false),
+    (Field::CardValue, "Enter value", false),
     (Field::ChatSearch, "Search...", false),
     (Field::GitMessage, "Pull request title", false),
     (Field::CommitMessage, "Write a commit message…", true),
@@ -1195,6 +1199,9 @@ impl Board {
         }
         let typing = self.field_focused(window, cx);
         let k = &e.keystroke;
+        if self.chat_find_key(k, typing, cx) {
+            return;
+        }
         if self.settings_search_key(k, typing == Some(Field::SettingsSearch), cx) {
             return;
         }
@@ -1272,6 +1279,8 @@ impl Board {
                     | Field::Prompt
                     | Field::ChatTitle
                     | Field::ChatSearch
+                    | Field::FindTurn
+                    | Field::CardValue
                     | Field::CommitMessage
                     | Field::GitMessage
                     | Field::BaseBranch

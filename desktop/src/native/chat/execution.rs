@@ -416,6 +416,9 @@ impl Board {
                                             t.review_threads = snapshot;
                                         }
                                         t.files.clear();
+                                        if !text.failed.is_empty() {
+                                            t.tools.errors.push(t.turns.len());
+                                        }
                                         t.turns.push(Turn {
                                             stored: Default::default(),
                                             interrupted: false,
@@ -428,6 +431,7 @@ impl Board {
                                             steps: text.steps,
                                             details: text.details,
                                         });
+                                        t.refresh_search();
                                         if !stopped {
                                             b.launch_children(children, api.clone(), cx);
                                             if b.start_next_run(id, api.clone(), cx) {

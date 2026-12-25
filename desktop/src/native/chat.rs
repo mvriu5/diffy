@@ -1,5 +1,7 @@
+mod checkpoints;
 mod execution;
 mod git_actions;
+mod tools;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -106,6 +108,12 @@ pub(super) struct Thread {
     comparison: Option<compare::Pair>,
     title: String,
     pinned: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pins: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    checkpoints: Vec<checkpoints::Snapshot>,
+    #[serde(skip)]
+    pub(crate) tools: tools::Tools,
     turns: Vec<Turn>,
     #[serde(skip_serializing_if = "Option::is_none")]
     paused_answer: Option<Turn>,
@@ -817,7 +825,7 @@ impl Board {
             return;
         }
         let t = self.conversation();
-        if (t.busy && t.followups.is_none()) || t.pending_files > 0 {
+        if t.tools.saving || (t.busy && t.followups.is_none()) || t.pending_files > 0 {
             return;
         }
         if t.prompt.trim().is_empty() {

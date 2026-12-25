@@ -136,7 +136,7 @@ fn remote(raw: &str) -> Option<String> {
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_index(dir, args, None)
 }
-fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
+pub(super) fn git_index(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
     let out = prepare(Command::new(program(args)), dir, index)
         .args(args)
         .output()
@@ -208,7 +208,7 @@ fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Prepares `index` with the files of HEAD. Starting from the existing index keeps what Git
 /// knows about unchanged files. Without it, Git reads every file of the repository again.
-fn head_index(dir: &Path, existing: &Path, index: &Path) -> Result<()> {
+pub(super) fn head_index(dir: &Path, existing: &Path, index: &Path) -> Result<()> {
     let probe = index.with_extension("probe");
     if copy_index(existing, index).is_ok() && copy_index(existing, &probe).is_ok() {
         let (flags, tree) = std::thread::scope(|s| {
@@ -232,7 +232,7 @@ fn head_index(dir: &Path, existing: &Path, index: &Path) -> Result<()> {
 fn git_command(dir: &Path, index: Option<&Path>) -> Command {
     prepare(Command::new("git"), dir, index)
 }
-fn prepare(mut cmd: Command, dir: &Path, index: Option<&Path>) -> Command {
+pub(super) fn prepare(mut cmd: Command, dir: &Path, index: Option<&Path>) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -526,7 +526,7 @@ impl Project {
         )?;
         Ok((requested.into(), start))
     }
-    fn create_at(
+    pub(super) fn create_at(
         &self,
         path: PathBuf,
         base: String,
@@ -798,7 +798,7 @@ impl Tree {
     }
     /// Checks that this is still the expected worktree and returns the path of its index.
     /// The checks only read settings, so they can run at the same time.
-    fn verify(&self) -> Result<PathBuf> {
+    pub(super) fn verify(&self) -> Result<PathBuf> {
         const COMMON: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
         const CHANGED: &str =
             "Worktree or branch changed. Check the Git worktree before continuing.";
@@ -1720,6 +1720,26 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn checkpoints_restore_files_without_staging() {
+        use crate::chat::checkpoints::{capture, restore};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let tree = sample(&root, 1);
+        let index = git(&tree.path, &["write-tree"]).unwrap();
+        let before = capture(&tree, 1).unwrap();
+        let added = tree.path.join("new.bin");
+        std::fs::write(&added, [0, 2, 3]).unwrap();
+        std::fs::remove_file(tree.path.join("d0/f0.txt")).unwrap();
+        let after = capture(&tree, 2).unwrap();
+        restore(&tree, &after, &before).unwrap();
+        assert!(!added.exists());
+        assert!(tree.path.join("d0/f0.txt").exists());
+        restore(&tree, &before, &after).unwrap();
+        assert_eq!(std::fs::read(added).unwrap(), [0, 2, 3]);
+        assert_eq!(git(&tree.path, &["write-tree"]).unwrap(), index);
+    }
     #[test]
     fn previews_show_edits_hidden_from_git() {
         let tmp = tempfile::tempdir().unwrap();

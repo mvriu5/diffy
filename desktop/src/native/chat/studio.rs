@@ -515,7 +515,7 @@ impl Board {
                     .on_click(cx.listener(move |b, _, _, cx| b.fork_at(id, i, edit, cx))),
             );
         }
-        tools.child(
+        tools.child(self.pin_button(t, i, cx)).child(
             ghost()
                 .size(px(24.))
                 .px_0()
@@ -541,47 +541,69 @@ impl Board {
         if selected.trim().is_empty() {
             return None;
         }
+        let excerpt = selected.clone();
         Some(
-            row().child(
-                ghost()
-                    .id("ask-selection")
-                    .gap(px(6.))
-                    .child(icon("chat", self.accent.light))
-                    .child(label("Ask about selection", FG, 12.))
-                    .child(
-                        label(
-                            selected
-                                .lines()
-                                .next()
-                                .unwrap_or("")
-                                .chars()
-                                .take(45)
-                                .collect::<String>(),
-                            MUTED,
-                            12.,
+            row()
+                .child(
+                    ghost()
+                        .id("attach-selection")
+                        .child(label("+ @selection", self.accent.light, 12.))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |b, _, _, cx| {
+                                b.drop_source(
+                                    None,
+                                    &flow::Source::Logs(
+                                        "@selection".into(),
+                                        Arc::new(excerpt.clone()),
+                                    ),
+                                    cx,
+                                );
+                                b.text_sel = None;
+                                cx.stop_propagation()
+                            }),
+                        ),
+                )
+                .child(
+                    ghost()
+                        .id("ask-selection")
+                        .gap(px(6.))
+                        .child(icon("chat", self.accent.light))
+                        .child(label("Reply to selection", FG, 12.))
+                        .child(
+                            label(
+                                selected
+                                    .lines()
+                                    .next()
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(45)
+                                    .collect::<String>(),
+                                MUTED,
+                                12.,
+                            )
+                            .truncate(),
                         )
-                        .truncate(),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |b, _, _, cx| {
-                            let t = b.chat_mut();
-                            if !t.prompt.is_empty() {
-                                t.prompt.push_str("\n\n")
-                            }
-                            for line in selected.lines() {
-                                t.prompt.push_str("> ");
-                                t.prompt.push_str(line);
-                                t.prompt.push('\n')
-                            }
-                            t.prompt.push('\n');
-                            b.text_sel = None;
-                            b.autofocus = Some(Field::Prompt);
-                            cx.stop_propagation();
-                            cx.notify()
-                        }),
-                    ),
-            ),
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |b, _, _, cx| {
+                                let t = b.chat_mut();
+                                if !t.prompt.is_empty() {
+                                    t.prompt.push_str("\n\n")
+                                }
+                                for line in selected.lines() {
+                                    t.prompt.push_str("> ");
+                                    t.prompt.push_str(line);
+                                    t.prompt.push('\n')
+                                }
+                                t.prompt.push('\n');
+                                b.text_sel = None;
+                                b.autofocus = Some(Field::Prompt);
+                                cx.stop_propagation();
+                                cx.notify()
+                            }),
+                        ),
+                ),
         )
     }
     pub(crate) fn pip_focus(&self) -> Option<(f32, f32, f32)> {
@@ -820,12 +842,30 @@ impl Board {
             .iter()
             .rfind(|(_, v)| **v <= y + 45.)
             .map(|(&i, _)| i);
-        let stride = anchors.len().div_ceil(22).max(1);
-        for &i in anchors.keys().step_by(stride) {
-            let Some(turn) = t.turns.get(i).filter(|t| t.user) else {
+        // Prefer important turns in each section instead of sampling every nth prompt.
+        let keys: Vec<_> = anchors
+            .keys()
+            .copied()
+            .filter(|i| *i < t.turns.len())
+            .collect();
+        for part in keys.chunks(keys.len().div_ceil(24).max(1)) {
+            let Some(&i) = part.iter().max_by_key(|&&i| match t.marker(i).0 {
+                "Pinned" => 5,
+                "Error" | "Decision" => 4,
+                _ if active == Some(i) => 3,
+                "Prompt" => 2,
+                _ => 1,
+            }) else {
                 continue;
             };
-            let text = turn.text.chars().take(64).collect::<String>();
+            let Some(turn) = t.turns.get(i) else {
+                continue;
+            };
+            let (kind, color) = t.marker(i);
+            let text = format!(
+                "{kind} · {}",
+                turn.text.chars().take(64).collect::<String>()
+            );
             let track = t.studio.track.clone();
             let current = active == Some(i);
             map = map.child(
@@ -841,7 +881,7 @@ impl Board {
                             .h(px(2.))
                             .rounded_full()
                             .w(px(if current { 14. } else { 7. }))
-                            .bg(rgb(if current { self.accent.light } else { DIM })),
+                            .bg(rgb(if current { self.accent.light } else { color })),
                     )
                     .side_tip(format!("jump-{i}"), self, cx, move || {
                         tooltip_label(text.clone(), FG)

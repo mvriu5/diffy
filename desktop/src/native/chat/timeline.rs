@@ -364,7 +364,7 @@ impl Timeline {
         }
     }
 
-    /// The prompts of each row, including those shown inside an answer.
+    /// Search and minimap targets, including prompts nested inside an answer.
     fn prompts(&self, cx: &App) -> Vec<(usize, usize)> {
         let Some(thread) = self.board.read(cx).chat.get(self.thread) else {
             return vec![];
@@ -375,7 +375,7 @@ impl Timeline {
                 Row::Message(turn) => out.push((at, turn)),
                 Row::Answer(turn) => {
                     let first = turn - pending(&thread.turns, turn);
-                    out.extend((first..turn).map(|t| (at, t)));
+                    out.extend((first..=turn).map(|t| (at, t)));
                 }
                 _ => {}
             }
@@ -558,7 +558,9 @@ impl gpui::Element for Timeline {
             for (row, turn) in prompts {
                 let base = top + start(&frame.heights, row);
                 if (frame.first..last).contains(&row) {
-                    if let Some(y) = anchors.get(&turn) {
+                    if matches!(self.rows[row], Row::Answer(i) if i==turn) {
+                        anchors.insert(turn, base + shift);
+                    } else if let Some(y) = anchors.get(&turn) {
                         track.prompts.insert(turn, y - base - shift);
                     }
                 } else {

@@ -10,6 +10,15 @@ fn parse(item: &str) -> Option<Page> {
 #[test]
 fn rejects_broken_cards_and_unsafe_resources() {
     for item in [
+        r##"{"type":"palette","colors":["#ghi000"]}"##,
+        r##"{"type":"controls","radius":33,"spacing":0,"color":"#000000","dark":true}"##,
+        r#"{"type":"form","fields":[]}"#,
+        r#"{"type":"architecture","items":[{"label":"A","detail":"x","links":[1]}]}"#,
+        r#"{"type":"codeexplorer","items":[{"label":"A","detail":"x","path":"../file","line":1}]}"#,
+        r#"{"type":"database","tables":[]}"#,
+        r#"{"type":"datagrid","columns":["x"],"rows":[[1,2]]}"#,
+        r#"{"type":"api","method":"GET","url":"https://a:b@example.org"}"#,
+        r#"{"type":"package","name":"x","manager":"shell","version":"2","description":"x","license":"MIT"}"#,
         r#"{"type":"filetree","items":[{"path":"../main.rs"}]}"#,
         r#"{"type":"graph","labels":["a","b"],"series":[{"label":"x","values":[1]}]}"#,
         r#"{"type":"graph","kind":"pie","labels":["a","b"],"series":[{"label":"x","values":[-1,2]}]}"#,

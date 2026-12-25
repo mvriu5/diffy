@@ -1724,7 +1724,7 @@ impl Board {
             controls = controls.child(motion::activity("Running Git…"))
         }
         controls = controls
-            .children(self.history_controls(t, cx))
+            .children(self.restore_draft_button(t, cx))
             .child(div().flex_1())
             .child(self.dropdown("model", title, "", cx));
         let accent = self.accent;

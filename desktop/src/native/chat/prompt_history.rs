@@ -94,48 +94,34 @@ impl Board {
         }
     }
 
-    pub(super) fn history_controls(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn restore_draft_button(
+        &self,
+        t: &Thread,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         if t.busy && t.followups.is_none() {
             return None;
         }
-        let mut controls = row().gap(px(2.)).child(
+        let r = t.recall()?;
+        Some(
             ghost()
-                .size(px(28.))
-                .px_0()
-                .id("prompt-history")
-                .child(icon("clock", MUTED))
-                .side_tip("prompt-history", self, cx, || {
-                    tooltip_label("Earlier prompts · ↑ / ↓", FG)
-                })
+                .id("restore-draft")
+                .px(px(6.))
+                .h(px(26.))
+                .child(label(
+                    format!("{} / {} · Restore draft", r.index + 1, r.entries.len()),
+                    MUTED,
+                    12.,
+                ))
                 .on_click(cx.listener(|b, _, _, cx| {
-                    if !b.browse_prompts(false, cx) {
-                        b.pulse.confirm("No earlier prompts");
+                    let t = b.chat_mut();
+                    if let Some(history) = t.tools.recall.take() {
+                        t.prompt = history.draft;
+                        b.autofocus = Some(Field::Prompt);
                         cx.notify();
                     }
                 })),
-        );
-        if let Some(r) = t.recall() {
-            controls = controls.child(
-                ghost()
-                    .id("restore-draft")
-                    .px(px(6.))
-                    .h(px(26.))
-                    .child(label(
-                        format!("{} / {} · Restore draft", r.index + 1, r.entries.len()),
-                        MUTED,
-                        12.,
-                    ))
-                    .on_click(cx.listener(|b, _, _, cx| {
-                        let t = b.chat_mut();
-                        if let Some(history) = t.tools.recall.take() {
-                            t.prompt = history.draft;
-                            b.autofocus = Some(Field::Prompt);
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
-        Some(controls)
+        )
     }
 }
 

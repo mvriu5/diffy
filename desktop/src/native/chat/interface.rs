@@ -1,7 +1,7 @@
 use super::*;
 
 fn prompt_bubble_text(key: &str, text: &str) -> Div {
-    let (ranges, urls): (Vec<_>, Vec<_>) = notes::live::bare_links(text).unzip();
+    let (ranges, urls): (Vec<_>, Vec<_>) = notes::live::prompt_links(text).unzip();
     if urls.is_empty() {
         return label(text.to_owned(), FG, 14.).whitespace_normal();
     }
@@ -1630,19 +1630,15 @@ impl Board {
         }
         let mut chips = row().flex_wrap().gap(px(6.));
         if t.pending_files > 0 {
-            chips = chips.child(muted("Preparing attachments…"));
+            let message = format!("Preparing attachments ({})…", t.pending_files);
+            chips = chips.child(if cx.reduce_motion() {
+                muted(message)
+            } else {
+                motion::activity(&message)
+            });
         }
         for (index, file) in t.files.iter().enumerate() {
-            let preview = match &file.data {
-                attachments::Data::Picture(pic) => div().rounded(px(6.)).overflow_hidden().child(
-                    img(pic.clone())
-                        .size(px(52.))
-                        .object_fit(gpui::ObjectFit::Contain),
-                ),
-                attachments::Data::Text(_) => {
-                    label(file.name.clone(), FG, 12.).max_w(px(210.)).truncate()
-                }
-            };
+            let preview = file.preview(self.accent.light);
             chips = chips.child(motion::chip(
                 "file-chip",
                 index,
@@ -1680,7 +1676,7 @@ impl Board {
                     .bg(rgb(self.accent.dark))
                     .px(px(6.))
                     .child(
-                        label(context::display(source), self.accent.light, 12.)
+                        self.attachment_label(t, source)
                             .max_w(px(280.))
                             .truncate()
                             .id(("attached", idx))
@@ -1728,6 +1724,7 @@ impl Board {
             controls = controls.child(motion::activity("Running Git…"))
         }
         controls = controls
+            .children(self.history_controls(t, cx))
             .child(div().flex_1())
             .child(self.dropdown("model", title, "", cx));
         let accent = self.accent;
@@ -1736,14 +1733,27 @@ impl Board {
             .id("chat-composer")
             .when(!t.busy, |el| {
                 el.on_drag_move(
-                    cx.listener(|b, e: &gpui::DragMoveEvent<flow::Source>, _, cx| b.magnet(e, cx)),
+                    cx.listener(|b, e: &gpui::DragMoveEvent<flow::Source>, _, cx| {
+                        b.chat_mut().studio.file_drag = None;
+                        b.magnet(e, cx)
+                    }),
                 )
                 .on_drag_move(cx.listener(
-                    |b, e: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| b.magnet(e, cx),
+                    |b, e: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| {
+                        b.chat_mut().studio.file_drag = e
+                            .bounds
+                            .contains(&e.event.position)
+                            .then(|| attachments::FileDrag::from_paths(e.drag(cx).paths()))
+                            .flatten();
+                        b.magnet(e, cx)
+                    },
                 ))
-                .on_drag_move(
-                    cx.listener(|b, e: &gpui::DragMoveEvent<tabs::TabDrag>, _, cx| b.magnet(e, cx)),
-                )
+                .on_drag_move(cx.listener(
+                    |b, e: &gpui::DragMoveEvent<tabs::TabDrag>, _, cx| {
+                        b.chat_mut().studio.file_drag = None;
+                        b.magnet(e, cx)
+                    },
+                ))
             })
             .when(!t.busy, |el| {
                 el.drag_over(move |s, _: &flow::Source, _, _| {
@@ -1774,8 +1784,14 @@ impl Board {
                         .bg(rgb(accent.dark))
                         .top(px(-3.))
                 })
+                .on_file_drop_exit(cx.listener(|b, _, _, cx| {
+                    if b.chat_mut().studio.file_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }))
                 .on_drop(cx.listener(|b, paths: &gpui::ExternalPaths, _, cx| {
                     cx.stop_propagation();
+                    b.chat_mut().studio.file_drag = None;
                     let files = paths
                         .paths()
                         .iter()
@@ -1812,12 +1828,19 @@ impl Board {
                     )
                 },
             )
+            .children(self.prompt_previews(t))
             .child(
                 col()
                     .px(px(7.))
                     .pt(px(5.))
                     .when(!t.prompt.is_empty(), |el| el.pb(px(8.)))
                     .id("chat-input")
+                    .capture_action(
+                        cx.listener(|b, _: &textfield::Up, _, cx| b.recall_key(false, cx)),
+                    )
+                    .capture_action(
+                        cx.listener(|b, _: &textfield::Down, _, cx| b.recall_key(true, cx)),
+                    )
                     .capture_action(cx.listener(Self::paste_files))
                     .child(self.input(Field::Prompt)),
             );
@@ -1839,6 +1862,16 @@ impl Board {
             footer = footer.child(self.send_control(t, window, cx));
         }
         compose = compose.child(footer).children(self.composer_signal(t, cx));
+        if !t.busy
+            && cx.has_active_drag()
+            && let Some(drag) = &t.studio.file_drag
+        {
+            compose = compose.child(drag.overlay(
+                t.free_attachment_slots(),
+                self.accent.light,
+                cx.reduce_motion(),
+            ));
+        }
         if let Some(request) = &t.partial.permission {
             area = area.child(self.permission_card(request, cx));
         }

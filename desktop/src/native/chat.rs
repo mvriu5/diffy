@@ -1,6 +1,7 @@
 mod checkpoints;
 mod execution;
 mod git_actions;
+mod prompt_history;
 mod tools;
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,7 @@ mod github;
 mod inspector;
 mod interface;
 pub(crate) use interface::clear_cache as clear_render_cache;
+mod link_preview;
 mod manager;
 mod models;
 mod picker;
@@ -813,6 +815,7 @@ impl Board {
     }
 
     pub(super) fn send_chat(&mut self, cx: &mut Context<Self>) {
+        self.chat_mut().tools.recall = None;
         #[cfg(windows)]
         if let Some(recording) = &self.chat.dictation {
             recording.finish();

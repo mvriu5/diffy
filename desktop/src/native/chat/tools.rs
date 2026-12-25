@@ -22,6 +22,7 @@ fn search_matches_code_and_tool_output_and_wraps() {
 
 #[derive(Default)]
 pub(crate) struct Tools {
+    pub(super) recall: Option<prompt_history::Recall>,
     pub query: String,
     pub input: String,
     pub editing: String,

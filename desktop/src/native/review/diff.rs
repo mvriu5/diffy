@@ -14,7 +14,7 @@ const STEP: usize = 20;
 const FOUND: u32 = 0xd2992259;
 const CURRENT: u32 = 0xf0883eb3;
 
-fn token_color(token: Token) -> u32 {
+pub(crate) fn token_color(token: Token) -> u32 {
     match token {
         Token::Comment => 0x8b949e,
         Token::String => 0xa5d6ff,

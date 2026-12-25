@@ -218,6 +218,17 @@ impl TextField {
     pub(super) fn insertion_point(&self) -> Option<usize> {
         (self.selected.is_empty() && self.marked.is_none()).then(|| self.cursor())
     }
+    pub(super) fn at_prompt_edge(&self, down: bool) -> bool {
+        let Some(cursor) = self.insertion_point() else {
+            return false;
+        };
+        let edge = if down { self.content.len() } else { 0 };
+        cursor == edge
+            || self
+                .position(cursor)
+                .zip(self.position(edge))
+                .is_some_and(|(here, end)| here.y == end.y)
+    }
     pub(super) fn selection(&self) -> Option<Range<usize>> {
         (!self.selected.is_empty()
             && self.marked.is_none()

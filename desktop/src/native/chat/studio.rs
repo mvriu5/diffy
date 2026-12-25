@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Scene {
+    pub file_drag: Option<attachments::FileDrag>,
     pub folded_activity: Option<(usize, usize)>,
     button: std::cell::Cell<Option<ButtonMotion>>,
     pub sent: Option<Instant>,
@@ -72,6 +73,7 @@ impl Thread {
         self.followups.is_some() && self.prompt.trim().is_empty()
     }
     pub(crate) fn typed(&mut self) {
+        self.tools.recall = None;
         self.studio.typed = Some(Instant::now())
     }
 }

@@ -1,5 +1,7 @@
 use super::*;
 use std::io::{Cursor, Read};
+mod drop_preview;
+pub(super) use drop_preview::FileDrag;
 
 #[derive(Clone)]
 pub(super) enum Data {
@@ -179,8 +181,10 @@ impl Board {
             return;
         }
         let id = t.id;
-        let remaining = 8usize.saturating_sub(t.links.len() + t.files.len() + t.pending_files);
-        if files.len() > remaining {
+        if files.is_empty() {
+            return;
+        }
+        if files.len() > t.free_attachment_slots() {
             t.notice = "Attach up to eight sources per message.".into();
             cx.notify();
             return;

@@ -24,18 +24,29 @@ pub(crate) fn drag(
 
 pub(crate) fn code(s: &str) -> Option<String> {
     let s = s.trim();
-    if s.contains("\u{60}\u{60}\u{60}") || s.len() > 16000 {
+    if s.len() > 16000 || s.contains("\u{60}\u{60}\u{60}") || s.contains("~~~") {
         return None;
     }
     let lang = if serde_json::from_str::<V>(s).is_ok() && s.starts_with(['{', '[']) {
         "json"
-    } else if ["fn ", "pub fn ", "impl ", "use std::"]
-        .iter()
-        .any(|x| s.starts_with(x))
+    } else if [
+        "fn ",
+        "pub fn ",
+        "async fn ",
+        "pub async fn ",
+        "impl ",
+        "use std::",
+        "let mut ",
+        "println!(",
+    ]
+    .iter()
+    .any(|x| s.starts_with(x))
         && s.contains(['{', ';'])
     {
         "rust"
     } else if s.starts_with("def ")
+        || s.starts_with("async def ") && s.contains("):")
+        || s.starts_with("print(") && s.ends_with(')')
         || s.starts_with("from ") && s.contains(" import ")
         || s.starts_with("class ") && s.contains(":\n")
     {
@@ -46,8 +57,10 @@ pub(crate) fn code(s: &str) -> Option<String> {
     {
         "typescript"
     } else if s.starts_with("function ")
+        || s.starts_with("async function ") && s.contains('{')
+        || s.starts_with("console.") && s.contains('(') && s.trim_end_matches(';').ends_with(')')
         || s.starts_with("export ")
-        || s.starts_with("const ") && s.contains('=')
+        || ["const ", "let ", "var "].iter().any(|p| s.starts_with(p)) && s.contains('=')
         || s.starts_with("import ") && s.contains(" from ")
     {
         "javascript"
@@ -461,6 +474,21 @@ impl Board {
 #[test]
 fn smart_paste_handles_code_and_plain_text() {
     assert!(code("fn main() {}").unwrap().contains("rust"));
+    for (snippet, lang) in [
+        ("pub async fn run() {}", "rust"),
+        ("print('hello')", "python"),
+        ("async def run():\n    pass", "python"),
+        ("console.log(42);", "javascript"),
+        ("let n = 1;", "javascript"),
+    ] {
+        assert_eq!(
+            code(snippet).unwrap(),
+            format!("\n```{lang}\n{snippet}\n```\n")
+        );
+    }
+    assert!(code("let us try again").is_none());
+    assert!(code("print this file").is_none());
+    assert!(code("~~~js\nlet n = 1;\n~~~").is_none());
     assert!(code("hello there").is_none());
     assert!(code("https://github.com/a/b/issues/1").is_none());
 }

@@ -4,11 +4,13 @@ mod diff;
 mod patch;
 mod remote;
 mod search;
-mod syntax;
+pub(super) mod syntax;
 mod view;
 mod viewed;
 use diff::tool;
-pub(super) use diff::{Document, PatchCache, PatchColors, clear_blocks, code_block, preview};
+pub(super) use diff::{
+    Document, PatchCache, PatchColors, clear_blocks, code_block, preview, token_color,
+};
 pub(super) use patch::Line;
 use patch::patch_lines;
 use std::{

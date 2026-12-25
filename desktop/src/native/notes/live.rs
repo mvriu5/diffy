@@ -2,6 +2,9 @@ use super::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
+mod prompt;
+pub(crate) use prompt::{project_prompt, prompt_links};
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Reference {
     pub token: String,
@@ -79,6 +82,7 @@ pub(crate) struct Style {
     bold: bool,
     italic: bool,
     code: bool,
+    syntax: Option<review::syntax::Token>,
     link: Option<usize>,
     task: bool,
     strike: bool,
@@ -89,6 +93,9 @@ impl Style {
         if self.code {
             run.font = gpui::font("Geist Mono");
             run.background_color = Some(rgb(LINE).into());
+        }
+        if let Some(token) = self.syntax {
+            run.color = rgb(review::token_color(token)).into();
         }
         if self.bold || self.heading > 0 || self.table_header {
             run.font.weight = FontWeight::BOLD;
@@ -363,28 +370,6 @@ pub(crate) struct Projection {
     pub text: String,
     pub offsets: Offsets,
     pub runs: Vec<(Range<usize>, Style)>,
-}
-
-pub(crate) fn project_prompt(source: &str) -> Projection {
-    let mut offsets = Offsets::default();
-    let mut runs = Vec::new();
-    for (range, url) in bare_links(source) {
-        let index = offsets.urls.len();
-        offsets.urls.push(url);
-        offsets.links.push((range.clone(), index));
-        runs.push((
-            range,
-            Style {
-                link: Some(index),
-                ..Default::default()
-            },
-        ));
-    }
-    Projection {
-        text: source.to_owned(),
-        offsets,
-        runs,
-    }
 }
 
 #[test]

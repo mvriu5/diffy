@@ -1,6 +1,46 @@
 use super::*;
 use gpui::{canvas, fill, point, rgba};
 
+/// GPUI clips children to a rectangle. Restore the frame over the four
+/// corners after both the tiled backdrop and the page have been painted.
+pub(super) fn page_corners() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |inner, _, window, _| {
+            let border = px(CONTENT_BORDER);
+            let frame = inner.dilate(border);
+            let radius = px(DIALOG_RADIUS)
+                .min(frame.size.width / 2.)
+                .min(frame.size.height / 2.);
+            if radius <= border {
+                return;
+            }
+            // The inside edge of this thick outline follows the outer frame.
+            let outside = frame.dilate(radius);
+            let side = radius - border;
+            for x in [inner.left(), inner.right() - side] {
+                for y in [inner.top(), inner.bottom() - side] {
+                    let bounds = Bounds::new(point(x, y), size(side, side));
+                    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                        window.paint_quad(
+                            gpui::outline(outside, rgb(SURFACE), gpui::BorderStyle::Solid)
+                                .corner_radii(radius * 2.)
+                                .border_widths(radius),
+                        );
+                        window.paint_quad(
+                            gpui::outline(frame, rgb(LINE), gpui::BorderStyle::Solid)
+                                .corner_radii(radius)
+                                .border_widths(border),
+                        );
+                    });
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 // A stable tile avoids generating noise or allocating a viewport-sized bitmap per frame.
 fn grain(review: bool) -> Arc<gpui::RenderImage> {
     use std::sync::OnceLock;

@@ -851,6 +851,10 @@ impl Board {
         self.error = None;
         cx.notify();
         let task = cx.background_spawn(async move {
+            #[cfg(windows)]
+            if req["action"] == "install-claude" {
+                return ai::install_claude().map(|_| json!({"claudeInstalled":true}));
+            }
             ai::handle(&req.to_string())
                 .and_then(|s| serde_json::from_str::<V>(&s).map_err(|_| "Settings not available."))
         });
@@ -869,7 +873,11 @@ impl Board {
                         b.load_usage(cx);
                         b.select_model(cx)
                     }
+                    Ok(v) if v["claudeInstalled"] == true => {
+                        b.settings["claudeInstalled"] = json!(true);
+                    }
                     Ok(_) => {}
+                    Err(ai::CLAUDE_MISSING) => b.settings["claudeInstalled"] = json!(false),
                     Err(e) => b.error = Some(e),
                 }
                 cx.notify()
@@ -880,6 +888,7 @@ impl Board {
     fn select_model(&mut self, cx: &mut Context<Self>) {
         self.model = text(&self.settings["models"], &self.provider).into();
         if (self.provider == "claude" || self.connected("claude"))
+            && self.settings["claudeInstalled"] != false
             && self.settings["options"]["claude"].is_null()
         {
             self.setting_request(json!({"action":"claudemodels"}), cx)
@@ -1847,7 +1856,7 @@ impl Board {
                             .child(motion::loading(skeleton(false))),
                     )
                 });
-            return root.child(self.workspace_row(content, cx));
+            return root.child(self.workspace_row(content.child(ambient::page_corners()), cx));
         }
         if self.api.is_none() {
             return root

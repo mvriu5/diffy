@@ -1043,9 +1043,50 @@ impl Board {
             .child(model_field)
     }
 
+    fn claude_setup(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.settings_pending;
+        let controls = row()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(
+                button("Installation guide")
+                    .id("claude-guide")
+                    .on_click(|_, _, cx| cx.open_url("https://code.claude.com/docs/en/setup")),
+            )
+            .child(div().flex_1())
+            .child(
+                pending_button("Check again", busy)
+                    .id("check-claude")
+                    .when(!busy, |el| {
+                        el.on_click(cx.listener(|b, _, _, cx| {
+                            b.setting_request(json!({"action":"settings"}), cx)
+                        }))
+                    }),
+            );
+        #[cfg(windows)]
+        let controls = controls.child(
+            submit("Install Claude Code", self.accent, busy)
+                .id("install-claude")
+                .when(!busy, |el| {
+                    el.on_click(cx.listener(|b, _, _, cx| {
+                        b.setting_request(json!({"action":"install-claude"}), cx)
+                    }))
+                }),
+        );
+        col()
+            .gap(px(8.))
+            .child(hint(if cfg!(windows) {
+                "Claude Code is missing. Install it with WinGet or follow the guide and check again."
+            } else {
+                "Claude Code is missing. Follow the installation guide, then check again."
+            }))
+            .child(controls)
+    }
+
     fn ai_settings(&self, cx: &mut Context<Self>) -> Div {
         let pending = self.settings_pending;
         let claude = self.provider == "claude";
+        let missing = claude && self.settings["claudeInstalled"] == false;
         let (service, title) = if claude {
             ("Claude Code", "Claude")
         } else {
@@ -1110,7 +1151,7 @@ impl Board {
                 )
                 .child(actions.pt(px(8.)).border_t_1().border_color(rgb(LINE)))
                 .child(hint(disconnect_hint));
-        } else {
+        } else if !missing {
             let login_hint = format!(
                 "Diffy uses your local {service} sign-in. If you’re already signed in, choose Check and enable."
             );
@@ -1213,14 +1254,17 @@ impl Board {
             .px(px(22.))
             .py(px(14.))
             .when_some(self.error, |el, e| el.child(error_notice(e)))
-            .child(
-                controls
-                    .child(div().flex_1())
-                    .when(pending, |el| {
-                        el.child(div().id("ai-pending").child(Refresh::new(true)))
-                    })
-                    .child(save),
-            );
+            .when(missing, |el| el.child(self.claude_setup(cx)))
+            .when(!missing, |el| {
+                el.child(
+                    controls
+                        .child(div().flex_1())
+                        .when(pending, |el| {
+                            el.child(div().id("ai-pending").child(Refresh::new(true)))
+                        })
+                        .child(save),
+                )
+            });
         col().flex_1().min_h_0().child(body).child(footer)
     }
 }

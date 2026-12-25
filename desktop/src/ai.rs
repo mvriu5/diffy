@@ -336,7 +336,12 @@ impl Settings {
                 .filter(|(time, _)| time.elapsed() < Duration::from_secs(300))
                 .map(|(_, models)| models.clone())
         });
-        json!({"active": self.active, "connected":self.connected,"models": self.models, "options": {"codex":codex_models(), "claude":cached}}).to_string()
+        json!({
+            "active": self.active, "connected": self.connected, "models": self.models,
+            "claudeInstalled": Provider::Claude.executable().is_ok(),
+            "options": {"codex": codex_models(), "claude": cached}
+        })
+        .to_string()
     }
 }
 
@@ -497,6 +502,39 @@ fn desktop_codex() -> Option<PathBuf> {
     }).clone()
 }
 
+pub(crate) const CLAUDE_MISSING: &str = "Claude Code is missing. Install it in AI providers.";
+
+#[cfg(windows)]
+pub(crate) fn install_claude() -> Result<(), &'static str> {
+    if Provider::Claude.executable().is_ok() {
+        return Ok(());
+    }
+    let unavailable = "WinGet is unavailable. Follow the installation guide, then check again.";
+    let winget = dirs::data_local_dir()
+        .map(|dir| dir.join("Microsoft/WindowsApps/winget.exe"))
+        .filter(|path| path.is_file())
+        .ok_or(unavailable)?;
+    let mut cmd = Command::new(winget);
+    cmd.args([
+        "install",
+        "--id",
+        "Anthropic.ClaudeCode",
+        "--exact",
+        "--source",
+        "winget",
+        "--scope",
+        "user",
+        "--disable-interactivity",
+    ]);
+    let failed = "WinGet could not install Claude Code. Try the installation guide.";
+    let result = run(cmd, None, 300, failed);
+    if Provider::Claude.executable().is_ok() {
+        return Ok(());
+    }
+    result.map_err(|_| failed)?;
+    Err("WinGet finished but Claude Code was not found. Restart Diffy and check again.")
+}
+
 impl Provider {
     fn executable(self) -> Result<PathBuf, &'static str> {
         #[cfg(windows)]
@@ -516,6 +554,13 @@ impl Provider {
         }
         if let Some(path) = env::var_os("PATH") {
             paths.extend(env::split_paths(&path).filter(|p| p.is_absolute()));
+        }
+        #[cfg(windows)]
+        if self == Self::Claude
+            && let Some(local) = dirs::data_local_dir()
+        {
+            // WinGet's portable link is usable before this process inherits a new PATH.
+            paths.push(local.join("Microsoft/WinGet/Links"));
         }
         #[cfg(windows)]
         if let Some(appdata) = dirs::data_dir() {
@@ -551,7 +596,7 @@ impl Provider {
         }
         Err(match self {
             Self::Codex => "Codex CLI is missing. Install Codex and restart Diffy.",
-            Self::Claude => "Claude Code is missing. Install Claude Code and restart Diffy.",
+            Self::Claude => CLAUDE_MISSING,
         })
     }
 

@@ -5,9 +5,65 @@ use std::time::{Duration, Instant};
 
 type Output<T> = std::result::Result<T, String>;
 
+#[cfg(windows)]
+static DIRECT_CORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+pub(super) fn direct_core() -> bool {
+    DIRECT_CORE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+fn core_command() -> Command {
+    // Same distribution, user and installed worker as Hatch for Windows.
+    let mut cmd = Command::new(r"C:\Windows\System32\wsl.exe");
+    cmd.args([
+        "-d",
+        "Ubuntu",
+        "-u",
+        "root",
+        "--exec",
+        "/opt/hatch/hatch-core-linux",
+    ]);
+    if std::env::var_os("HATCH_CORE_ONLY").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        cmd.arg("--core-only");
+    }
+    cmd
+}
+
+#[cfg(windows)]
+fn blocked_native_launch(cmd: &Command, error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(4551)
+        && cmd.get_args().next() == Some(std::ffi::OsStr::new("native"))
+        && std::path::Path::new(cmd.get_program()).file_name()
+            == Some(std::ffi::OsStr::new("hatch.exe"))
+        && std::env::var_os("HATCH_LINUX").is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_blocked_native_launches_use_direct_core() {
+        let blocked = std::io::Error::from_raw_os_error(4551);
+        let mut cmd = Command::new("hatch.exe");
+        cmd.args(["native", "ps"]);
+        assert_eq!(
+            blocked_native_launch(&cmd, &blocked),
+            std::env::var_os("HATCH_LINUX").is_none()
+        );
+        assert!(!blocked_native_launch(
+            &cmd,
+            &std::io::Error::from_raw_os_error(5)
+        ));
+        assert!(!blocked_native_launch(
+            Command::new("hatch.exe").arg("client"),
+            &blocked
+        ));
+        assert!(!blocked_native_launch(&core_command(), &blocked));
+    }
 
     #[test]
     fn only_installed_hatch_is_eligible() {
@@ -25,6 +81,12 @@ mod tests {
     #[ignore = "requires Hatch in Ubuntu"]
     fn hatch_inventory() {
         check_inventory(Engine::Hatch);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the Hatch Windows daemon"]
+    fn hatch_daemon_matches_cli() {
         let direct = daemon_inventory().expect("Hatch not running");
         let cli = Engine::Hatch
             .run(&["ps", "-a", "--no-trunc", "--format", "{{json .}}"], 15)
@@ -200,6 +262,10 @@ impl Engine {
     }
 
     pub(super) fn command(&self) -> Output<Command> {
+        #[cfg(windows)]
+        if direct_core() {
+            return Ok(core_command());
+        }
         let path = binary().ok_or_else(|| "Hatch is not installed.".to_owned())?;
         #[cfg(windows)]
         {
@@ -221,13 +287,23 @@ impl Engine {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let mut child = cmd
+        let child = cmd
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Cannot start Hatch. {e}"))?;
+            .spawn();
+        // Only retry a blocked launch. Once a child starts, replaying a command
+        // could perform a container operation twice.
+        #[cfg(windows)]
+        if matches!(&child, Err(e) if blocked_native_launch(&cmd, e)) {
+            let output = Self::capture(core_command(), args, timeout).map_err(|e| {
+                format!("Windows blocked hatch.exe (4551). Direct Hatch Core in Ubuntu: {e}")
+            })?;
+            DIRECT_CORE.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Ok(output);
+        }
+        let mut child = child.map_err(|e| format!("Cannot start Hatch. {e}"))?;
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let out = std::thread::spawn(move || read_pipe(stdout));
@@ -322,7 +398,11 @@ impl Engine {
             Tab::Containers => {
                 let format = r#"{{json .}}	{{json (.Label "com.docker.compose.project")}}	{{json (.Label "com.docker.compose.project.working_dir")}}	{{json (.Label "com.docker.compose.service")}}"#;
                 #[cfg(windows)]
-                let direct = daemon_inventory();
+                let direct = if direct_core() {
+                    None
+                } else {
+                    daemon_inventory()
+                };
                 #[cfg(not(windows))]
                 let direct: Option<Vec<V>> = None;
                 data.items = match direct {

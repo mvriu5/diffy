@@ -663,7 +663,12 @@ when installed under the build directory.
 ## Optional AI features
 
 Connect ChatGPT (Codex CLI), Claude (Claude Code) or both under **Settings → AI**.
-Install each CLI, sign in with your subscription and select **Check and enable**
+If Claude Code is missing on Windows, choose **Install Claude Code** to install
+it for your account with WinGet. On macOS or if WinGet fails, open the
+[installation guide](https://code.claude.com/docs/en/setup) and select
+**Check again** in Diffy after installing.
+
+Once the CLI is installed, sign in with your subscription and select **Check and enable**
 for each provider. **Make default** selects the provider for new chats and AI
 actions. Existing conversations keep their provider. Disconnecting leaves the
 CLI signed in. If the default is disconnected, the remaining provider becomes

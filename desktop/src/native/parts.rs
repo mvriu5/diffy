@@ -122,6 +122,7 @@ impl Board {
             } else {
                 layer().child(view)
             })
+            .child(ambient::page_corners())
     }
 
     fn pane(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {

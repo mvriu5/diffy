@@ -693,7 +693,7 @@ impl Board {
         let mut services =
             section("Services").child(label(data.services.clone(), MUTED, 13.).whitespace_normal());
         #[cfg(windows)]
-        {
+        if !engine::direct_core() {
             let mut bar = controls();
             for op in ["start", "stop", "restart"] {
                 bar = bar.child(action(Work::Service(op), "Hatch for Windows", cx));

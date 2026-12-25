@@ -225,7 +225,9 @@ pub(super) fn services(engine: &Engine) -> String {
         "stopped or unavailable"
     };
     #[cfg(windows)]
-    let prefix = if daemon_ready() {
+    let prefix = if engine::direct_core() {
+        "Hatch Core via WSL · "
+    } else if daemon_ready() {
         "Service running · "
     } else {
         "Service unavailable · "

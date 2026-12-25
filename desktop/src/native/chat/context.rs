@@ -61,11 +61,14 @@ fn excerpt(s: &str, n: usize) -> String {
     }
     cut
 }
+#[allow(clippy::too_many_arguments)]
 fn item(
     api: &api::Backend,
     link: &str,
     data: &Overview,
     current_feedback: bool,
+    budget: usize,
+    cancel: &AtomicBool,
     issue_branch: Option<&mut IssueBranch>,
     review: Option<&agent_review::Source>,
 ) -> Result<String> {
@@ -89,7 +92,12 @@ fn item(
         return std::fs::read_to_string(p).map_err(|_| "Could not read the selected text file.");
     }
     let (name, tail) = parse(link).ok_or("Invalid context URL.")?;
-    let get = |path: &str| api.json(&format!("/repos/{name}/{path}"), None);
+    let get = |path: &str| {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Stopped.");
+        }
+        api.json(&format!("/repos/{name}/{path}"), None)
+    };
     if tail.is_empty() {
         let root = get("contents")?;
         let names: Vec<_> = nodes(&root).iter().map(|n| text(n, "name")).collect();
@@ -115,9 +123,9 @@ fn item(
         ));
     }
     if tail.starts_with("actions/") {
-        let jobs = get(&format!("{tail}/jobs"))?;
+        let jobs = pagination::list(&format!("{tail}/jobs"), Some("jobs"), get)?;
         let mut s = String::new();
-        for job in nodes(&jobs["jobs"]) {
+        for job in nodes(&jobs) {
             s += &format!("{}: {}\n", job["name"], job["conclusion"]);
             if job["conclusion"] == "failure"
                 && s.len() < 12000
@@ -134,40 +142,104 @@ fn item(
     if let Some(branch) = issue_branch {
         branch.update(&v);
     }
-    let comments = get(&format!("issues/{n}/comments?per_page=30"))?;
+    // At most three independent reads per link. Pagination within each stays sequential.
+    let pull = v["pull_request"].is_object();
+    let source = review.filter(|s| s.item["url"] == link);
+    let (comments, reviews, loaded) = std::thread::scope(|scope| -> Result<_> {
+        let reviews = (pull && !current_feedback)
+            .then(|| scope.spawn(|| pagination::list(&format!("pulls/{n}/reviews"), None, get)));
+        let files = (pull && source.is_none())
+            .then(|| scope.spawn(|| pagination::list(&format!("pulls/{n}/files"), None, get)));
+        let comments = pagination::list(&format!("issues/{n}/comments"), None, get);
+        let reviews = reviews
+            .map(|job| job.join().unwrap_or(Err("Could not load reviews.")))
+            .transpose();
+        let files = files
+            .map(|job| job.join().unwrap_or(Err("Could not load files.")))
+            .transpose();
+        Ok((comments?, reviews?, files?))
+    })?;
     let mut s = format!(
         "{} {}\n{}\nLabels: {}\n",
         v["title"],
         v["state"],
-        excerpt(text(&v, "body"), 4000),
-        v["labels"]
+        excerpt(text(&v, "body"), (budget / 4).min(4000)),
+        excerpt(
+            &nodes(&v["labels"])
+                .iter()
+                .map(|label| text(label, "name"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            800
+        )
     );
-    if v["pull_request"].is_object() {
-        if let Some(source) = review.filter(|s| s.item["url"] == link) {
-            s += &compose::context(&source.files);
-        } else {
-            let files = get(&format!("pulls/{n}/files?per_page=100"))?;
-            s += &compose::context(&files);
+    let discussion = if pull { budget / 5 } else { budget / 2 };
+    append_recent(&mut s, &comments, "Comments", discussion);
+    if pull {
+        if let Some(reviews) = reviews {
+            append_recent(&mut s, &reviews, "Reviews", budget / 6);
         }
-        if !current_feedback {
-            for r in nodes(&get(&format!("pulls/{n}/reviews"))?) {
-                s += &format!("\nReview {}: {}", r["state"], excerpt(text(r, "body"), 600));
-            }
-        }
+        let files = source
+            .map(|s| &s.files)
+            .or(loaded.as_ref())
+            .ok_or("Missing pull request files.")?;
+        s += &format!("Changed files returned: {}\n", nodes(files).len());
+        let remaining = budget.saturating_sub(s.chars().count());
+        s += &compose::diff_excerpt(files, remaining);
     } else if let Ok(blockers) = get(&format!("issues/{n}/dependencies/blocked_by")) {
         for b in nodes(&blockers) {
             s += &format!("Blocked by {} {}\n", b["html_url"], b["title"]);
         }
     }
-    for c in nodes(&comments) {
-        s += &format!(
-            "\n{}: {}",
-            c["user"]["login"],
-            excerpt(text(c, "body"), 800)
-        );
-    }
     Ok(s)
 }
+
+fn append_recent(output: &mut String, rows: &V, label: &str, budget: usize) {
+    let rows = nodes(rows);
+    if rows.is_empty() {
+        return;
+    }
+    let mut entries = vec![];
+    let mut remaining = budget;
+    for row in rows.iter().rev() {
+        if remaining < 100 {
+            break;
+        }
+        let login = text(&row["user"], "login");
+        let state = text(row, "state");
+        let author = format!("{login} {state}");
+        let entry = format!(
+            "{}: {}\n",
+            author.trim(),
+            excerpt(text(row, "body"), remaining.min(800))
+        );
+        remaining = remaining.saturating_sub(entry.chars().count());
+        entries.push(entry);
+    }
+    output.push_str(&format!(
+        "{label} (latest {} of {}):\n",
+        entries.len(),
+        rows.len()
+    ));
+    for entry in entries.iter().rev() {
+        output.push_str(entry);
+    }
+}
+
+#[test]
+fn recent_discussion_keeps_chronology_and_reports_omissions() {
+    let comments = V::Array(
+        (0..105)
+            .map(|i| json!({"body":format!("msg-{i}"), "user":{"login":"dev"}}))
+            .collect(),
+    );
+    let mut output = String::new();
+    append_recent(&mut output, &comments, "Comments", 240);
+    assert!(output.contains("of 105"));
+    assert!(!output.contains("msg-0"));
+    assert!(output.find("msg-103").unwrap() < output.find("msg-104").unwrap());
+}
+
 pub(super) type Feedback = BTreeMap<String, Vec<(String, String)>>;
 
 fn version(thread: &V) -> Option<Vec<(String, String)>> {
@@ -410,6 +482,8 @@ pub(super) fn prepare(
             link,
             data,
             feedback == Some(link.as_str()),
+            budget,
+            cancel,
             branch,
             review,
         )?;

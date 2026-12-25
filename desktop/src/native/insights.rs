@@ -16,6 +16,9 @@ mod tests {
         let old = key(&p);
         p["headRefOid"] = json!("b");
         assert_ne!(key(&p), old);
+        let previous = key(&p);
+        p["baseRefOid"] = json!("c");
+        assert_ne!(key(&p), previous);
     }
     #[test]
     fn log_context_preserves_errors_and_removes_credentials() {
@@ -66,9 +69,10 @@ enum Request {
 }
 fn key(item: &V) -> String {
     format!(
-        "summary-v1-{}-{}-{}",
+        "summary-v2-{}-{}-{}-{}",
         repo(item),
         number(item),
+        text(item, "baseRefOid"),
         text(item, "headRefOid")
     )
 }
@@ -113,7 +117,8 @@ fn summary(api: &api::Backend, item: &V, refresh: bool) -> Result<Report> {
         &format!("/repos/{}/pulls/{}", repo(item), number(item)),
         None,
     )?;
-    if pr["head"]["sha"] != sha {
+    let base = text(item, "baseRefOid");
+    if pr["head"]["sha"] != sha || (!base.is_empty() && pr["base"]["sha"] != base) {
         return Err("New commits available. Refresh the pull request.");
     }
     let diff = compose::context(&files);

@@ -1217,7 +1217,13 @@ pub fn chat(
             let stopping = cancel.load(Ordering::Relaxed);
             let paused = followups.paused();
             // Publish the last buffered tokens before freezing or dropping the process.
-            if dirty && (stopping || paused || last.elapsed().as_millis() >= 32) {
+            // Large cumulative snapshots are expensive to clone, parse and lay out.
+            let frame_ms = if progress.text.len() > 64 * 1024 {
+                96
+            } else {
+                32
+            };
+            if dirty && (stopping || paused || last.elapsed().as_millis() >= frame_ms) {
                 partial(progress.clone());
                 dirty = false;
                 last = Instant::now();

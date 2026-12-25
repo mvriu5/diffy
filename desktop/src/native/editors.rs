@@ -1374,10 +1374,11 @@ impl Board {
                     list =
                         list.child(label("No status field in the project.", MUTED, 12.).p(px(8.)));
                 }
+                let shared = std::rc::Rc::new(project.clone());
                 for (i, (_, name, color)) in project.statuses.iter().enumerate() {
-                    let (p, it) = (project.clone(), item.clone());
+                    let (p, it) = (shared.clone(), item.clone());
                     let act: Act = std::rc::Rc::new(move |b: &mut Board, cx| {
-                        b.choose_status(p.clone(), Some(it.clone()), Some(i), cx)
+                        b.choose_status((*p).clone(), Some(it.clone()), Some(i), cx)
                     });
                     let lit = self.nav_pick(act.clone());
                     list = list.child(
@@ -1422,11 +1423,12 @@ impl Board {
                             .pt(px(if n == 0 { 5. } else { 9. }))
                             .pb(px(3.)),
                     );
+                    let shared = std::rc::Rc::new(project.clone());
                     for (i, (_, name, color)) in project.statuses.iter().enumerate() {
                         n += 1;
-                        let p = project.clone();
+                        let p = shared.clone();
                         let act: Act = std::rc::Rc::new(move |b: &mut Board, cx| {
-                            b.choose_status(p.clone(), None, Some(i), cx)
+                            b.choose_status((*p).clone(), None, Some(i), cx)
                         });
                         let lit = self.nav_pick(act.clone());
                         list = list.child(
@@ -1517,28 +1519,35 @@ impl Board {
             None => results = results.child(loading_lines(3)),
             Some(Err(err)) => results = results.child(error_notice(*err)),
             Some(Ok(Loaded::Issues(list))) => {
-                let mut shown = 0;
-                for (i, issue) in list.iter().enumerate() {
-                    if issue["id"] == e.item["id"] || current.iter().any(|c| c["id"] == issue["id"])
-                    {
-                        continue;
-                    }
-                    shown += 1;
-                    let pick = issue.clone();
-                    let act: Act = std::rc::Rc::new(move |b: &mut Board, cx| {
-                        b.toggle_blocker(pick.clone(), true, cx)
-                    });
-                    let lit = self.nav_pick(act.clone());
-                    results = results.child(
-                        Self::menu_row(issue_label(issue, &repo), ("blocker-option", i), None)
-                            .when(lit, |el| el.bg(rgb(ACTIVE)))
-                            .when(!e.busy, |el| {
-                                el.on_click(cx.listener(move |b, _, _, cx| act(b, cx)))
-                            }),
-                    )
-                }
-                if shown == 0 {
-                    results = results.child(label("No open issues found.", MUTED, 12.).p(px(8.)))
+                let choices: Vec<_> = list
+                    .iter()
+                    .filter(|issue| {
+                        issue["id"] != e.item["id"]
+                            && !current.iter().any(|c| c["id"] == issue["id"])
+                    })
+                    .cloned()
+                    .collect();
+                if choices.is_empty() {
+                    results = results.child(label("No open issues found.", MUTED, 12.).p(px(8.)));
+                } else {
+                    let choices = std::rc::Rc::new(choices);
+                    let rows = choices.clone();
+                    let generation = e.generation;
+                    results = results.child(self.virtual_options(
+                        "blocker-options",
+                        rows.len(),
+                        move |i, _| (issue_label(&rows[i], &repo), false, None, None),
+                        std::rc::Rc::new(move |i, b, cx| {
+                            if b.edits
+                                .open
+                                .as_ref()
+                                .is_some_and(|e| !e.busy && e.generation == generation)
+                            {
+                                b.toggle_blocker(choices[i].clone(), true, cx);
+                            }
+                        }),
+                        cx,
+                    ));
                 }
             }
             Some(Ok(_)) => {}
@@ -1549,13 +1558,7 @@ impl Board {
         if let Some(err) = e.error {
             results = results.child(error_notice(err))
         }
-        menu.child(
-            div()
-                .id("blocked-results")
-                .max_h(px(220.))
-                .overflow_y_scroll()
-                .child(results),
-        )
+        menu.child(results)
     }
 }
 

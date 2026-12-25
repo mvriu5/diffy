@@ -54,7 +54,7 @@ impl RenderOnce for Chevron {
         let state = state.read(cx);
         let (from, to, started) = state.get();
         let t = (now.duration_since(started).as_secs_f32() * 1000. / FOLD_MS as f32).min(1.);
-        let angle = if cx.reduce_motion() {
+        let angle = if !window.is_window_active() || cx.reduce_motion() {
             self.angle
         } else {
             to + (from - to) * (1. - t).powi(3)
@@ -375,7 +375,7 @@ impl RenderOnce for Counter {
         } else {
             (old, at)
         };
-        let t = if cx.reduce_motion() || old == self.0 {
+        let t = if !window.is_window_active() || cx.reduce_motion() || old == self.0 {
             1.
         } else {
             (now.duration_since(at).as_secs_f32() / 0.22).min(1.)
@@ -548,7 +548,7 @@ impl RenderOnce for ProgressFill {
         let track = state.read(cx);
         let (start, target, at) = track.get();
         let t = (now.duration_since(at).as_secs_f32() / 0.25).min(1.);
-        let shown = if cx.reduce_motion() {
+        let shown = if !window.is_window_active() || cx.reduce_motion() {
             self.0
         } else {
             target + (start - target) * (1. - t).powi(3)

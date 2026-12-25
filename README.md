@@ -8,6 +8,8 @@ A native GitHub dashboard for **Windows and macOS**. See which pull requests nee
 
 ![Diffy dashboard with two review requests, PR #252 nested under issue #241, and a failed check on PR #187](docs/images/dashboard.png)
 
+The [experimental iPhone companion](mobile/README.md) includes a standalone web demo. Pairing requires the matching desktop from the mobile branch.
+
 ## Get started
 
 When a release is available, choose the Windows x64 setup or the Apple silicon macOS package. Release builds require verified signatures. CI previews use temporary signing identities. On macOS, install [GitHub CLI](https://cli.github.com/) separately. See [updates and tray settings](docs/guide.md#updates-and-system-tray).

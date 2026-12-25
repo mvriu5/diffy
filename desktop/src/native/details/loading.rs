@@ -21,7 +21,7 @@ impl Board {
             let detail = self.details.get(id);
             if detail.is_some_and(|d| {
                 d.version == text(item, "updatedAt")
-                    && d.sha == text(item, "headRefOid")
+                    && d.same_revision(item)
                     && d.state == text(checks(item), "state")
             }) {
                 continue;
@@ -97,13 +97,11 @@ impl Board {
     }
 
     /// Files of this exact commit that were loaded a moment ago.
-    pub(crate) fn recent_files(&self, item: &V) -> Option<Vec<V>> {
+    pub(crate) fn recent_files(&self, item: &V) -> Option<Arc<Vec<V>>> {
         let detail = self.details.get(text(item, "id"))?;
         let recent = detail.files_started?.elapsed().as_secs() < 60;
         match &detail.files {
-            Some(Ok(files)) if recent && detail.sha == text(item, "headRefOid") => {
-                Some(files.clone())
-            }
+            Some(Ok(files)) if recent && detail.same_revision(item) => Some(files.clone()),
             _ => None,
         }
     }
@@ -125,7 +123,7 @@ impl Board {
         let detail = self.details.entry(key.clone()).or_default();
         let version = text(item, "updatedAt");
         let state = text(checks(item), "state");
-        if detail.sha == text(item, "headRefOid")
+        if detail.same_revision(item)
             && detail.version == version
             && detail.state == state
             && (detail.loading || detail.requested.is_some_and(|t| t.elapsed().as_secs() < 20))
@@ -145,9 +143,10 @@ impl Board {
         }));
         detail.generation += 1;
         let generation = detail.generation;
-        if detail.sha != text(item, "headRefOid") {
+        if !detail.same_revision(item) {
             detail.extra = None;
             detail.files = None;
+            detail.base_sha = text(item, "baseRefOid").into();
             detail.sha = text(item, "headRefOid").to_string();
             detail.open.clear();
             detail.previews.get_mut().clear();
@@ -244,18 +243,19 @@ impl Board {
                 .is_some_and(|key| key.splitn(3, '-').nth(2) == Some(id.as_str()))
                 && (d.version != text(item, "updatedAt")
                     || d.state != text(checks(item), "state")
-                    || d.sha != text(item, "headRefOid")
+                    || !d.same_revision(item)
                     || matches!(d.state.as_str(), "PENDING" | "EXPECTED")
                     || d.tab == 3
                     || d.extra.is_none())
             {
                 active = Some(item.clone());
             }
-            if d.sha != text(item, "headRefOid") {
+            if !d.same_revision(item) {
                 d.extra = None;
                 d.generation += 1;
                 d.requested = None;
                 d.loading = false;
+                d.base_sha = text(item, "baseRefOid").into();
                 d.sha = text(item, "headRefOid").into();
                 d.files = None;
                 d.open.clear();
@@ -264,6 +264,17 @@ impl Board {
                 if d.tab == 2 && self.open_row.as_ref().is_some_and(|k| k.ends_with(id)) {
                     reload.push(id.clone())
                 }
+            }
+            // Drop old previews only when neither a tab nor a dashboard row uses them.
+            if !d.loading_files
+                && d.files.is_some()
+                && d.files_started
+                    .is_some_and(|at| at.elapsed().as_secs() >= 120)
+                && !self.open_row.as_ref().is_some_and(|key| key.ends_with(id))
+                && !self.tabs.items().any(|it| text(it, "id") == id.as_str())
+            {
+                d.files = None;
+                d.previews.get_mut().clear();
             }
             true
         });
@@ -307,6 +318,8 @@ impl Board {
             return;
         };
         let sha = text(&item, "headRefOid").to_string();
+        let base = text(&item, "baseRefOid").to_owned();
+        detail.base_sha = base.clone();
         detail.sha = sha.clone();
         detail.loading_files = true;
         let pending_key = key.to_owned();
@@ -326,8 +339,9 @@ impl Board {
                 if b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner))
                     && let Some(d) = b.details.get_mut(&id)
                     && d.sha == sha
+                    && d.base_sha == base
                 {
-                    d.files = Some(result);
+                    d.files = Some(result.map(Arc::new));
                     d.loading_files = false;
                     cx.notify()
                 }
@@ -338,6 +352,10 @@ impl Board {
 }
 
 impl Detail {
+    fn same_revision(&self, item: &V) -> bool {
+        self.sha == text(item, "headRefOid") && self.base_sha == text(item, "baseRefOid")
+    }
+
     pub(crate) fn extra(&self) -> &V {
         self.extra.as_ref().unwrap_or(&V::Null)
     }
@@ -352,4 +370,16 @@ impl Detail {
             extra["autoMergeRequest"] = value;
         }
     }
+}
+
+#[test]
+fn changing_either_revision_invalidates_the_file_preview() {
+    let detail = Detail {
+        sha: "head".into(),
+        base_sha: "main".into(),
+        ..Default::default()
+    };
+    assert!(detail.same_revision(&json!({"headRefOid":"head","baseRefOid":"main"})));
+    assert!(!detail.same_revision(&json!({"headRefOid":"head","baseRefOid":"other"})));
+    assert!(!detail.same_revision(&json!({"headRefOid":"new","baseRefOid":"main"})));
 }

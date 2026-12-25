@@ -54,6 +54,9 @@ impl<T> Cache<T> {
             return value.clone();
         }
         let value = std::rc::Rc::new(parse(source));
+        if source.len() + OVERHEAD > self.max {
+            return value;
+        }
         self.bytes += source.len() + OVERHEAD;
         if let Some((text, ..)) = self
             .entries
@@ -61,7 +64,7 @@ impl<T> Cache<T> {
         {
             self.bytes -= text.len() + OVERHEAD;
         }
-        if self.bytes > self.max {
+        while self.bytes > self.max {
             let mut ages: Vec<_> = self.entries.values().map(|e| e.2).collect();
             let middle = ages.len() / 2;
             let limit = *ages.select_nth_unstable(middle).1;
@@ -70,7 +73,6 @@ impl<T> Cache<T> {
         }
         value
     }
-    #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;
@@ -87,7 +89,6 @@ thread_local! {
 fn blocks(source: &str, live: bool) -> std::rc::Rc<Vec<Block>> {
     if live { &LIVE } else { &BLOCKS }.with_borrow_mut(|cache| cache.get(source, parse))
 }
-#[cfg(test)]
 pub(super) fn clear_cache() {
     BLOCKS.with_borrow_mut(Cache::clear);
     LIVE.with_borrow_mut(Cache::clear);
@@ -112,6 +113,8 @@ fn cache_reuses_equal_text_and_stays_bounded() {
     assert!(cache.bytes <= 4096 && cache.entries.len() <= 16);
     // One long text over the limit is still returned.
     assert_eq!(*cache.get(&"x".repeat(9000), str::len), 9000);
+    assert!(cache.bytes <= 4096);
+    assert_eq!(*cache.get("a", |_| panic!("evicted hot entry")), 1);
 }
 
 #[derive(Default)]

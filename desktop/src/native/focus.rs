@@ -105,6 +105,9 @@ impl Board {
 
     fn picker_key(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.nav_key(key, cx) {
+            if self.nav.borrow().list.is_some() {
+                return;
+            }
             let index = self.nav.borrow().index;
             if let Some(index) = index {
                 self.edits.flow.scroll.scroll_to_item(index)

@@ -81,12 +81,13 @@ fn options(kind: editors::Kind, current: &V, all: &[V], query: &str) -> Vec<(V, 
     let mut seen = HashSet::new();
     let mut rows: Vec<_> = nodes(current)
         .iter()
-        .map(|v| (v.clone(), true))
-        .chain(all.iter().map(|v| (v.clone(), false)))
+        .map(|v| (v, true))
+        .chain(all.iter().map(|v| (v, false)))
         .filter(|(v, _)| {
             let name = text(v, key).to_lowercase();
             !name.is_empty() && name.contains(&query) && seen.insert(name)
         })
+        .map(|(v, on)| (v.clone(), on))
         .collect();
     rows.sort_by_cached_key(|(v, chosen)| (!chosen, text(v, key).to_lowercase()));
     rows
@@ -283,43 +284,41 @@ impl Board {
         };
         let (list, key) = field(kind);
         let current = d.extra.as_ref().map_or(&V::Null, |v| &v[list]["nodes"]);
-        let mut rows = col()
-            .id("member-options")
-            .max_h(px(250.))
-            .overflow_y_scroll()
-            .track_scroll(&self.edits.flow.scroll);
-        let choices = options(kind, current, all, &query);
-        if choices.is_empty() {
-            rows = rows.child(label("Nothing found.", MUTED, 12.).p(px(8.)));
-        }
-        for (i, (value, chosen)) in choices.into_iter().enumerate() {
-            let name = text(&value, key).to_owned();
-            let busy = d
-                .changing
-                .contains(&format!("{list}:{}", name.to_lowercase()));
-            let lead = if kind == editors::Kind::Labels {
-                dot(u32::from_str_radix(text(&value, "color"), 16).unwrap_or(DIM))
-            } else {
-                self.avatar(&value)
-            };
+        let choices = std::rc::Rc::new(options(kind, current, all, &query));
+        let rows = if choices.is_empty() {
+            label("Nothing found.", MUTED, 12.).p(px(8.))
+        } else {
+            let items = choices.clone();
             let target = item.clone();
-            let act: Act = std::rc::Rc::new(move |b: &mut Board, cx| {
-                b.toggle_member(&target, kind, value.clone(), !chosen, cx)
-            });
-            let lit = self.nav_pick(act.clone());
-            rows = rows.child(
-                select_option(("member", i), false)
-                    .when(lit, |el| el.bg(rgb(ACTIVE)))
-                    .when(busy, |el| el.opacity(0.5))
-                    .child(lead)
-                    .child(label(name, FG, 13.).truncate().flex_1().min_w_0())
-                    .when(chosen, |el| el.child(motion::tick(self.accent.light)))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        cx.stop_propagation();
-                        act(b, cx)
-                    })),
-            );
-        }
+            let id = text(item, "id").to_owned();
+            self.virtual_options(
+                "member-options",
+                items.len(),
+                move |i, b| {
+                    let (value, chosen) = &items[i];
+                    let name = text(value, key).to_owned();
+                    let busy = b.details.get(&id).is_some_and(|d| {
+                        d.changing
+                            .contains(&format!("{list}:{}", name.to_lowercase()))
+                    });
+                    let mut lead = if kind == editors::Kind::Labels {
+                        dot(u32::from_str_radix(text(value, "color"), 16).unwrap_or(DIM))
+                    } else {
+                        b.avatar(value)
+                    };
+                    if busy {
+                        lead = lead.opacity(0.5);
+                    }
+                    (name, *chosen, Some(lead), None)
+                },
+                std::rc::Rc::new(move |i, b, cx| {
+                    let (value, chosen) = &choices[i];
+                    cx.stop_propagation();
+                    b.toggle_member(&target, kind, value.clone(), !*chosen, cx);
+                }),
+                cx,
+            )
+        };
         menu.child(rows)
             .when_some(editor.error, |el, e| el.child(error_notice(e)))
     }

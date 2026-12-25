@@ -1,0 +1,35 @@
+const { chromium } = require("playwright")
+const path = require("node:path")
+async function run() {
+    const b = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge" })
+    try {
+        const p = await b.newPage({ viewport: { width: 393, height: 852 } })
+        p.on("pageerror", (e) => console.error(e.message))
+        await p.route("**/*", async (r) => {
+            const url = new URL(r.request().url())
+            const file = path.resolve("dist", "." + (url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname)))
+            if (url.host !== "localhost" || !file.startsWith(path.resolve("dist") + path.sep)) return r.abort()
+            await r.fulfill({ path: file }).catch(() => r.abort())
+        })
+        await p.goto("http://localhost/")
+        await p.getByText("Review requested").waitFor({ timeout: 8000 })
+        await p.evaluate(() => document.fonts.ready)
+        const snap = (name) => p.screenshot({ path: "../docs/images/mobile-" + name + ".png" })
+        await snap("home")
+        await p.getByText("Reviews", { exact: true }).click()
+        await p.getByText("Make saved routes available offline").waitFor({ state: "hidden" })
+        await p.getByText("Settings", { exact: true }).click()
+        await snap("settings")
+        await p.getByText("Chats", { exact: true }).click()
+        await p.getByText("Offline routes").click()
+        await p.getByText("Cache only the tiles along the route.").waitFor()
+        await snap("chat")
+        await p.getByText("View diff").click()
+        await p.getByText("+ await cacheTiles(route)", { exact: true }).waitFor()
+        await p.getByText("Docker", { exact: true }).click()
+        await p.getByText("atlas-db").waitFor()
+    } finally {
+        await b.close()
+    }
+}
+run()

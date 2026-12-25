@@ -423,3 +423,16 @@ fn measure_long_chat() {
         }
     });
 }
+
+#[test]
+fn long_threads_measure_only_nearby_messages() {
+    let mut heights = vec![100.; 10000];
+    let known = vec![true; heights.len()];
+    let mut measured = 0;
+    let (visible, _) = arrange(&mut heights, &known, &view(500000.), Place::Keep, |_| {
+        measured += 1;
+        100.
+    });
+    assert!(visible.start > 4000);
+    assert!(measured <= 12);
+}

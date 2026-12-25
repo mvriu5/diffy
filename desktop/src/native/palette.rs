@@ -82,7 +82,7 @@ impl State {
         let repos = q.starts_with("repo:");
         let q = q.strip_prefix("repo:").unwrap_or(q).trim();
         let words: Vec<_> = q.split_whitespace().collect();
-        let mut results = Vec::new();
+        let mut results = [Vec::new(), Vec::new(), Vec::new()];
         for (i, e) in self.entries.iter().enumerate() {
             if repos && e.kind != "Repository" {
                 continue;
@@ -102,12 +102,11 @@ impl State {
             } else {
                 continue;
             };
-            results.push((rank, i));
+            results[rank].push(i);
         }
-        results.sort_unstable();
         // Order sections by their best hit, then preserve relevance within each one.
         let mut sections: Vec<(&str, Vec<usize>)> = Vec::new();
-        for (_, i) in results {
+        for i in results.into_iter().flatten() {
             let section = self.entries[i].section();
             if let Some((_, hits)) = sections.iter_mut().find(|(name, _)| *name == section) {
                 hits.push(i);
@@ -479,6 +478,24 @@ impl Board {
                     ))),
             );
         centered_dialog(panel, cx)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn sample(count: usize) -> State {
+    State {
+        entries: (0..count)
+            .map(|i| Entry::new("Repository", format!("org/repo-{i}"), Action::Repositories))
+            .collect(),
+        query: "repo: org".into(),
+        ..Default::default()
+    }
+}
+#[cfg(test)]
+impl State {
+    pub(super) fn measure_filter(&mut self) -> usize {
+        self.filter();
+        self.hits.len()
     }
 }
 

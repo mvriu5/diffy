@@ -43,6 +43,23 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --release --locked
+      - name: Measure desktop performance
+        shell: bash
+        run: |
+          {
+            echo "### Desktop performance ($RUNNER_OS)"
+            echo "| Workload | Median (µs) | p95 (µs) |"
+            echo "| --- | ---: | ---: |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cargo +stable test --release --locked frames::measure_core -- --ignored --exact --nocapture --test-threads=1
+      - name: Measure hidden window frames
+        if: runner.os == 'Windows'
+        # Desktop access and GPU availability vary across hosted runners.
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          DIFFY_BENCH: home,dropdown,chat,running answer,diff
+        run: cargo +stable test --release --locked frames::measure_frames -- --ignored --exact --nocapture --test-threads=1
       - run: cargo +stable build --release --locked
       - name: Package macOS application
         if: runner.os == 'macOS'

@@ -154,7 +154,7 @@ impl Board {
         let recent = self.recent_files(&pull);
         let files = cx.background_spawn(async move {
             match recent {
-                Some(files) => Ok(files),
+                Some(files) => Ok(Arc::unwrap_or_clone(files)),
                 None => pull_files(&client, &pull),
             }
         });

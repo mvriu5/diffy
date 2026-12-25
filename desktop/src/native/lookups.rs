@@ -60,6 +60,8 @@ impl<T: Clone> Cache<T> {
 }
 pub(super) struct Lookups {
     pub tips: Cache<String>,
+    pub planning: Cache<V>,
+    pub choices: Cache<(Vec<String>, bool)>,
     pub people: Cache<Vec<V>>,
     pub labels: Cache<Vec<V>>,
     pub projects: Cache<Vec<editors::Project>>,
@@ -70,6 +72,8 @@ impl Default for Lookups {
     fn default() -> Self {
         Self {
             tips: Cache::new(600),
+            planning: Cache::new(60),
+            choices: Cache::new(30),
             people: Cache::new(600),
             labels: Cache::new(600),
             projects: Cache::new(600),

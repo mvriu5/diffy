@@ -77,7 +77,19 @@ async fn draw(
         .unwrap()
 }
 
-/// Median and slowest of 100 frames after the entrance animations ended.
+fn summary_line(line: &str) {
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+/// Median and p95 of 100 frames after the entrance animations ended.
 /// `DIFFY_BENCH=chat,home` limits the run to the cases whose name contains one of these.
 async fn measure(name: &str, window: gpui::WindowHandle<Board>, cx: &mut gpui::AsyncApp) {
     if std::env::var("DIFFY_BENCH").is_ok_and(|only| !only.split(',').any(|s| name.contains(s))) {
@@ -95,8 +107,13 @@ async fn measure(name: &str, window: gpui::WindowHandle<Board>, cx: &mut gpui::A
         times.sort_unstable();
         println!(
             "{name}, {change:?}: median {:?}, 95 % {:?}",
-            times[50], times[95]
+            times[50], times[94]
         );
+        summary_line(&format!(
+            "| {name} ({change:?}) | {} | {} |",
+            times[50].as_micros(),
+            times[94].as_micros()
+        ));
     }
 }
 
@@ -211,10 +228,56 @@ fn browser_stays_while_its_pane_is_drawn() {
     });
 }
 
+/// Network-free workload for hosted CI runners without a GPU or a desktop session.
+#[test]
+#[ignore = "release performance measurements"]
+fn measure_core() {
+    fn bench(name: &str, mut work: impl FnMut()) {
+        work();
+        let mut micros = Vec::with_capacity(31);
+        for _ in 0..31 {
+            let at = Instant::now();
+            work();
+            micros.push(at.elapsed().as_micros());
+        }
+        micros.sort_unstable();
+        let line = format!("| {name} | {} | {} |", micros[15], micros[29]);
+        println!("{line}");
+        summary_line(&line);
+    }
+    let files = V::Array(review(900, 150));
+    bench("PR context (150 files)", || {
+        let excerpt = std::hint::black_box(compose::context(&files));
+        assert!(excerpt.contains("module_149/"));
+        assert!(excerpt.chars().count() <= 24000);
+    });
+    let mut palette = palette::sample(10000);
+    bench("Search (10,000 entries)", || {
+        assert_eq!(std::hint::black_box(palette.measure_filter()), 10000);
+    });
+    bench("REST pagination (2,000 rows)", || {
+        let mut calls = 0;
+        let result = pagination::list("/user/repos", None, |_| {
+            calls += 1;
+            Ok(if calls <= 20 {
+                json!(vec!["org/repo"; 100])
+            } else {
+                json!([])
+            })
+        })
+        .unwrap();
+        assert_eq!(nodes(&result).len(), 2000);
+        assert_eq!(calls, 21);
+    });
+}
+
 /// Runs against a hidden window without network access or saved data.
 #[test]
 #[ignore = "local performance measurement"]
 fn measure_frames() {
+    summary_line(
+        "### Window draw time (Windows)\n\n| View | Median (µs) | p95 (µs) |\n| --- | ---: | ---: |",
+    );
     gpui_platform::application().run(|cx| {
         let size = size(px(1900.), px(1000.));
         let opened = cx.open_window(
@@ -240,6 +303,17 @@ fn measure_frames() {
                 .unwrap();
             assert!(viewport.width > px(1000.), "unusable size {viewport:?}");
             measure("empty home", handle, cx).await;
+            view.update(cx, |b, _| {
+                b.panel = "issue".into();
+                b.options_open = true;
+                b.choices.names = (0..10000).map(|i| format!("org/repo-{i}")).collect();
+            });
+            measure("dropdown, 10000 repositories", handle, cx).await;
+            view.update(cx, |b, _| {
+                b.panel.clear();
+                b.options_open = false;
+                b.choices = Default::default();
+            });
             for items in [30, 80, 300] {
                 view.update(cx, |b, _| {
                     b.data = Arc::new(Overview {

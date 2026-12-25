@@ -329,6 +329,7 @@ impl Board {
                             return;
                         };
                         let mut persist = true;
+                        let mut text_only = false;
                         match event {
                             Event::ProjectStatus(ok) => {
                                 persist = false;
@@ -351,6 +352,10 @@ impl Board {
                                 persist = false;
                             }
                             Event::Text(s) => {
+                                text_only = s.permission.is_none()
+                                    && t.partial.permission.is_none()
+                                    && !t.paused()
+                                    && t.paused_answer.is_none();
                                 if t.new_permission(&s) {
                                     cx.emit(attention::InputNeeded(id));
                                 }
@@ -460,7 +465,16 @@ impl Board {
                                 b.refresh_background_tree(id, cx);
                             }
                         }
-                        cx.notify();
+                        if text_only
+                            && b.tabs.split().is_none()
+                            && b.tabs.chat_id() == Some(id)
+                            && b.panel.is_empty()
+                            && let Some(parts) = &b.parts
+                        {
+                            parts.redraw_chat(cx);
+                        } else {
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {

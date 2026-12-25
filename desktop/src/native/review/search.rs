@@ -21,6 +21,7 @@ pub(crate) struct Search {
     /// Text of every file, copied once for the background search.
     corpus: Option<Arc<Vec<String>>>,
     generation: usize,
+    pending: Arc<()>,
     pub(super) reveal: std::cell::Cell<bool>,
 }
 impl Search {
@@ -33,6 +34,7 @@ impl Search {
         self.counts.clear();
         self.corpus = None;
         self.generation += 1;
+        self.pending = Arc::new(());
     }
 }
 
@@ -135,6 +137,7 @@ impl Board {
         search.current = first;
         search.reveal.set(true);
         search.generation += 1;
+        search.pending = Arc::new(());
         search.counts.clear();
         cx.notify();
         if !search.all || search.query.is_empty() {
@@ -148,14 +151,28 @@ impl Board {
             })
             .clone();
         let (needle, generation) = (needle(&search.query), search.generation);
-        let task = cx.background_spawn(async move {
-            corpus
-                .iter()
-                .map(|patch| count(patch, &needle))
-                .collect::<Vec<_>>()
-        });
+        let active = Arc::downgrade(&search.pending);
+        let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let counts = task.await;
+            executor.timer(std::time::Duration::from_millis(90)).await;
+            if active.upgrade().is_none() {
+                return;
+            }
+            let valid = active.clone();
+            let counts = executor
+                .spawn(async move {
+                    let mut counts = Vec::with_capacity(corpus.len());
+                    for patch in corpus.iter() {
+                        valid.upgrade()?;
+                        counts.push(count(patch, &needle));
+                    }
+                    Some(counts)
+                })
+                .await;
+            let Some(counts) = counts else { return };
+            if active.upgrade().is_none() {
+                return;
+            }
             let _ = this.update(cx, |b, cx| {
                 if let Some(state) = b.tabs.review_by_id(page)
                     && state.search.generation == generation
@@ -215,7 +232,9 @@ impl Board {
         self.search_diff(cx);
     }
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.review_mut().search.open = false;
+        let search = &mut self.tabs.review_mut().search;
+        search.open = false;
+        search.reset();
         if let Some(root) = &self.focus {
             root.focus(window, cx);
         }

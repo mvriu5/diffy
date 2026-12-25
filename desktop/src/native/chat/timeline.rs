@@ -163,7 +163,7 @@ fn pending(turns: &[Turn], index: usize) -> usize {
 
 impl Board {
     fn timeline_rows(&self, t: &Thread) -> Vec<Row> {
-        let mut rows = vec![];
+        let mut rows = Vec::with_capacity(t.turns.len() + t.queued.len() + 4);
         if t.parent
             .as_ref()
             .is_some_and(|p| self.chat.get(p.id).is_some())
@@ -270,6 +270,13 @@ impl Board {
         let track = t.studio.track.clone();
         {
             let mut track = track.borrow_mut();
+            if track.guesses.len() > rows.len() + 32 {
+                let live: HashSet<_> = rows.iter().copied().collect();
+                track.guesses.retain(|row, _| live.contains(row));
+                track.heights.retain(|row, _| live.contains(row));
+                track.seen.retain(|row, _| live.contains(row));
+                track.prompts.retain(|i, _| *i < t.turns.len());
+            }
             for &row in &rows {
                 track.guesses.entry(row).or_insert_with(|| guess(t, row));
             }

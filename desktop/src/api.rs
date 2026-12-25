@@ -35,7 +35,11 @@ impl Reply {
     }
 }
 
+#[path = "native/reads.rs"]
+mod reads;
+
 pub struct Backend {
+    reads: reads::Shared,
     token: RwLock<String>,
     client: Client,
     pub(crate) cache: Option<Cache>,
@@ -122,6 +126,17 @@ impl Backend {
     }
 
     pub fn json(
+        &self,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, &'static str> {
+        if body.is_none() {
+            return self.reads.get(path, || self.fetch_json(path, None));
+        }
+        self.fetch_json(path, body)
+    }
+
+    fn fetch_json(
         &self,
         path: &str,
         body: Option<serde_json::Value>,
@@ -216,6 +231,7 @@ impl Backend {
             cache.adopt(&token, crate::data::SNAPSHOT);
         }
         *self.token.write().unwrap() = token;
+        self.reads.invalidate();
         *self.scopes.lock().unwrap() = renewed.scopes.lock().unwrap().clone();
         *self.synced.lock().unwrap() = renewed.synced.lock().unwrap().clone();
         self.projects.reset();
@@ -246,6 +262,7 @@ impl Backend {
 
     fn assemble(token: String, client: Client, cache: Option<Cache>) -> Self {
         Self {
+            reads: Default::default(),
             cache,
             client,
             token: RwLock::new(token),
@@ -289,6 +306,14 @@ impl Backend {
                 body,
             });
         }
+        // A read begun before a write must not be joined after that write.
+        let _invalidate = (call.method != "GET"
+            && (call.path != "/graphql"
+                || call
+                    .body
+                    .as_deref()
+                    .is_some_and(|body| body.contains("mutation"))))
+        .then(|| self.reads.writing());
         let url = endpoint(&call.path)?;
         let method = match call.method.as_str() {
             "GET" => Method::GET,

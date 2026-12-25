@@ -76,6 +76,10 @@ impl Parts {
         }
     }
 
+    pub(super) fn redraw_chat(&self, cx: &mut App) {
+        self.pages[0].update(cx, |_, cx| cx.notify());
+    }
+
     #[cfg(test)]
     pub(super) fn animate(&self, page: bool, cx: &mut App) {
         let part = if page { &self.pages[0] } else { &self.sidebar };

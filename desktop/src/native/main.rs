@@ -29,6 +29,7 @@ mod markdown;
 mod media;
 mod notes;
 mod notifications;
+mod pagination;
 mod palette;
 mod panels;
 mod parts;
@@ -221,6 +222,8 @@ struct Nav {
     index: Option<usize>,
     picks: Vec<Act>,
     drawn: Vec<Act>,
+    list: Option<(usize, panels::Choose)>,
+    scroll: gpui::UniformListScrollHandle,
 }
 
 /// The app's text fields; each mirrors one string of the board's state.
@@ -337,6 +340,7 @@ struct Board {
     nav: std::cell::RefCell<Nav>,
     pending_pulls: PendingPulls,
     push_generation: usize,
+    push_scan: Arc<()>,
     pushes: Vec<pushes::Push>,
     /// Text selected with the mouse in a comment or description.
     text_sel: Option<markdown::Selection>,
@@ -400,6 +404,7 @@ struct Board {
     panel: String,
     profile: profile::State,
     panel_data: V,
+    choices: panels::Choices,
     panel_error: Option<&'static str>,
     request_id: usize,
     jobs: workflows::Jobs,
@@ -815,12 +820,7 @@ impl Board {
                 self.form = Default::default();
                 self.options_open = false;
                 self.autofocus = Some(Field::Title);
-                self.load_panel(
-                    "issue",
-                    "/user/repos?sort=pushed&per_page=100".into(),
-                    None,
-                    cx,
-                )
+                self.load_panel("issue", "/user/repos?sort=pushed".into(), None, cx)
             }
             "help" => self.load_panel(
                 "help",
@@ -944,7 +944,8 @@ impl Board {
     fn nav_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let (len, index) = {
             let nav = self.nav.borrow();
-            (nav.drawn.len(), nav.index)
+            let len = nav.list.as_ref().map_or(nav.drawn.len(), |(n, _)| *n);
+            (len, nav.index.filter(|i| *i < len))
         };
         if len == 0 {
             return false;
@@ -954,12 +955,24 @@ impl Board {
             "up" => self.nav.borrow_mut().index = Some(index.map_or(0, |i| i.saturating_sub(1))),
             "enter" => {
                 let Some(i) = index else { return false };
+                let choose = self.nav.borrow().list.clone();
+                if let Some((_, choose)) = choose {
+                    choose(i, self, cx);
+                    cx.notify();
+                    return true;
+                }
                 let act = self.nav.borrow().drawn.get(i).cloned();
                 if let Some(act) = act {
                     act(self, cx)
                 }
             }
             _ => return false,
+        }
+        let nav = self.nav.borrow();
+        if nav.list.is_some()
+            && let Some(i) = nav.index
+        {
+            nav.scroll.scroll_to_item(i, gpui::ScrollStrategy::Nearest);
         }
         cx.notify();
         true
@@ -1849,14 +1862,18 @@ impl Board {
         self.sync_note(window, cx);
         let split = self.tabs.split();
         // Open menus register their options and browsers their position on every frame.
-        let reuse = split.is_none() && self.nav.get_mut().picks.is_empty();
+        let reuse = split.is_none()
+            && self.nav.get_mut().picks.is_empty()
+            && self.nav.get_mut().list.is_none();
         #[cfg(windows)]
         let reuse = reuse && self.browsers.is_empty();
         {
             let menu = self.open_menu();
             let nav = self.nav.get_mut();
+            nav.list = None;
             nav.drawn = std::mem::take(&mut nav.picks);
             if nav.menu != menu {
+                nav.scroll = Default::default();
                 nav.menu = menu;
                 nav.index = None;
                 nav.drawn.clear()
@@ -1955,7 +1972,7 @@ impl Board {
 impl Board {
     /// Starts closing a foldable section and redraws until it is shut.
     fn fold(&mut self, key: &str, cx: &mut Context<Self>) {
-        if cx.reduce_motion() {
+        if self.polling.inactive() || cx.reduce_motion() {
             return;
         }
         self.folding
@@ -1964,8 +1981,17 @@ impl Board {
         cx.spawn(async move |this, cx| {
             for _ in 0..16 {
                 executor.timer(std::time::Duration::from_millis(16)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
+                if !this
+                    .update(cx, |b, cx| {
+                        if b.polling.inactive() {
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
                 }
             }
             let _ = this.update(cx, |b, cx| {
@@ -2036,7 +2062,7 @@ impl Board {
             self.last_panel = self.panel.clone();
         }
         let (name, start) = self.leaving.clone()?;
-        let p = if cx.reduce_motion() {
+        let p = if !window.is_window_active() || cx.reduce_motion() {
             1.
         } else {
             start.elapsed().as_secs_f32() * 1000. / motion::DIALOG_MS as f32
@@ -2049,6 +2075,7 @@ impl Board {
         self.panel = name.clone();
         let layer = self.overlay_layer(window, cx);
         self.panel.clear();
+        self.nav.get_mut().list = None;
         window.request_animation_frame();
         let (dx, dy) = match name.as_str() {
             "settings" => (-80. * e, 0.),

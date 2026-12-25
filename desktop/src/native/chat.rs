@@ -27,6 +27,7 @@ pub(crate) mod flow;
 mod github;
 mod inspector;
 mod interface;
+pub(crate) use interface::clear_cache as clear_render_cache;
 mod manager;
 mod models;
 mod picker;

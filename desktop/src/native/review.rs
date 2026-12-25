@@ -8,7 +8,7 @@ mod syntax;
 mod view;
 mod viewed;
 use diff::tool;
-pub(super) use diff::{Document, PatchCache, PatchColors, code_block, preview};
+pub(super) use diff::{Document, PatchCache, PatchColors, clear_blocks, code_block, preview};
 pub(super) use patch::Line;
 use patch::patch_lines;
 use std::{

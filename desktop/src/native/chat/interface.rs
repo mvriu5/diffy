@@ -197,8 +197,7 @@ thread_local! {
 fn parts(body: &str, live: bool) -> std::rc::Rc<Vec<Part>> {
     if live { &LIVE_PARTS } else { &PARTS }.with_borrow_mut(|cache| cache.get(body, split))
 }
-#[cfg(test)]
-pub(super) fn clear_cache() {
+pub(crate) fn clear_cache() {
     PARTS.with_borrow_mut(markdown::Cache::clear);
     LIVE_PARTS.with_borrow_mut(markdown::Cache::clear);
 }

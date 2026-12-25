@@ -17,6 +17,9 @@ pub(super) struct Polling {
     pub snapshot: Option<i64>,
 }
 impl Polling {
+    pub fn inactive(&self) -> bool {
+        self.inactive
+    }
     pub fn begin(&mut self) {
         self.refreshing = true;
         self.last = Some(Instant::now());
@@ -97,6 +100,10 @@ impl Board {
         cx.observe_window_activation(window, |b, window, cx| {
             b.polling.inactive = !window.is_window_active();
             b.pulse.activity(!b.polling.inactive, true);
+            if b.polling.inactive {
+                b.push_scan = Arc::new(());
+                b.hover_task = None;
+            }
             if !b.polling.inactive {
                 if b.pulse.returning() && b.api.is_some() && !b.feed.loading {
                     b.load_runs(cx)
@@ -108,10 +115,11 @@ impl Board {
         .detach();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let mut ticks = 0;
+            let mut ticks = 0u64;
+            let mut delay = 1;
             loop {
-                executor.timer(Duration::from_secs(1)).await;
-                ticks += 1;
+                executor.timer(Duration::from_secs(delay)).await;
+                ticks += delay;
                 if this
                     .update(cx, |b, cx| {
                         if !b.polling.inactive
@@ -123,10 +131,16 @@ impl Board {
                         {
                             cx.notify()
                         }
-                        if ticks % 15 != 0 {
+                        delay = if b.polling.inactive {
+                            15 - ticks % 15
+                        } else {
+                            1
+                        };
+                        if !ticks.is_multiple_of(15) {
                             return;
                         }
-                        if ticks % 300 == 0
+                        if ticks.is_multiple_of(300)
+                            && !b.polling.inactive
                             && b.usage_loading.is_empty()
                             && b.api.is_some()
                             && b.settings["active"].is_string()
@@ -202,6 +216,17 @@ impl Board {
     fn end_session(&mut self, cx: &mut Context<Self>) {
         self.pulse = Default::default();
         self.api = None;
+        self.request_id += 1;
+        self.meta_generation += 1;
+        self.form = Default::default();
+        self.options_open = false;
+        self.choices = Default::default();
+        self.panel_data = V::Null;
+        self.lookups = Default::default();
+        self.nav = Default::default();
+        self.push_scan = Arc::new(());
+        self.push_generation += 1;
+        self.pushes.clear();
         self.polling.snapshot = None;
         self.access.projects_missing = false;
         self.pending_pulls = Default::default();
@@ -220,6 +245,9 @@ impl Board {
         self.tab = 0;
         self.panel.clear();
         self.details.clear();
+        markdown::clear_cache();
+        chat::clear_render_cache();
+        review::clear_blocks();
         self.avatars.clear();
         self.pending_avatars.clear();
         self.open_row = None;
@@ -469,7 +497,9 @@ impl Board {
                         .detach();
                         b.reload_page(cx);
                         b.refresh_notifications(cx);
-                        b.load_pushes(cx);
+                        if !b.polling.inactive {
+                            b.load_pushes(cx);
+                        }
                         b.check_chat_merges(cx);
                         let viewer_url = avatar_url(&data.viewer).to_owned();
                         let known = b.avatars.keys().cloned().collect();

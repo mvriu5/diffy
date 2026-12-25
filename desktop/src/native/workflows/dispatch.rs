@@ -8,8 +8,8 @@ const QUERY: &str = r#"query($owner:String!,$name:String!,$tree:String!,$ref:Str
  viewerPermission defaultBranchRef{name} ref(qualifiedName:$ref){name}
  base:object(expression:"HEAD:.github/workflows"){... on Tree{entries{name}}}
  tree:object(expression:$tree){... on Tree{entries{name object{... on Blob{text isTruncated}}}}}
- heads:refs(refPrefix:"refs/heads/",first:100,orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){nodes{name}}
- tags:refs(refPrefix:"refs/tags/",first:50,orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){nodes{name}}
+ heads:refs(refPrefix:"refs/heads/",first:100,orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){nodes{name} pageInfo{hasNextPage endCursor}}
+ tags:refs(refPrefix:"refs/tags/",first:50,orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){nodes{name} pageInfo{hasNextPage endCursor}}
 }}"#;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +156,19 @@ fn startable(repository: &V, states: &[V]) -> Vec<Workflow> {
     rows
 }
 
+const REFS: &str = r#"query($owner:String!,$name:String!,$prefix:String!,$cursor:String!){
+ repository(owner:$owner,name:$name){
+ refs(refPrefix:$prefix,first:100,after:$cursor,orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){
+ nodes{name} pageInfo{hasNextPage endCursor}
+ }}}"#;
+
+fn names(rows: &V) -> Vec<String> {
+    nodes(rows)
+        .iter()
+        .map(|v| text(v, "name").to_owned())
+        .collect()
+}
+
 fn load(
     request: &dyn Fn(&str, Option<V>) -> Result<V>,
     repo: &str,
@@ -189,29 +202,40 @@ fn load(
     if !reference.is_empty() && repository["ref"].is_null() {
         return Err("This branch or tag does not exist.");
     }
-    let states = request(
-        &format!("/repos/{repo}/actions/workflows?per_page=100"),
-        None,
-    )?;
-    let workflows = startable(repository, nodes(&states["workflows"]));
+    let collection = |path: &str, key| {
+        pagination::list(&format!("/repos/{repo}/{path}"), Some(key), |url| {
+            request(url, None)
+        })
+    };
+    let states = collection("actions/workflows", "workflows")?;
+    let workflows = startable(repository, nodes(&states));
     let wants_environment = workflows
         .iter()
         .flat_map(|w| &w.inputs)
         .any(|i| i.kind == Kind::Environment);
     // Without this list the field accepts free text.
     let environments = if wants_environment {
-        request(&format!("/repos/{repo}/environments?per_page=100"), None).unwrap_or(V::Null)
+        collection("environments", "environments").unwrap_or(V::Null)
     } else {
         V::Null
     };
-    let names = |rows: &V| -> Vec<String> {
-        nodes(rows)
-            .iter()
-            .map(|v| text(v, "name").to_owned())
-            .collect()
-    };
-    let mut refs = names(&repository["heads"]["nodes"]);
-    refs.extend(names(&repository["tags"]["nodes"]));
+    let mut refs = vec![];
+    for kind in ["heads", "tags"] {
+        if repository[kind].is_null() {
+            continue;
+        }
+        let rows = pagination::connection(repository[kind].clone(), |cursor| {
+            let mut next = request(
+                "/graphql",
+                Some(json!({
+                    "query":REFS,
+                    "variables":{"owner":owner,"name":name,"prefix":format!("refs/{kind}/"),"cursor":cursor}
+                })),
+            )?;
+            Ok(next["data"]["repository"]["refs"].take())
+        })?;
+        refs.extend(names(&rows));
+    }
     Ok(Catalog {
         reference: if reference.is_empty() {
             text(&repository["defaultBranchRef"], "name").into()
@@ -220,7 +244,7 @@ fn load(
         },
         refs,
         workflows,
-        environments: names(&environments["environments"]),
+        environments: names(&environments),
     })
 }
 
@@ -316,8 +340,8 @@ impl Board {
             return;
         };
         let previous = form.chosen().map(|w| w.file.clone());
-        let token = Arc::new(());
-        form.token = token.clone();
+        form.token = Arc::new(());
+        let token = Arc::downgrade(&form.token);
         form.loaded = None;
         form.values.clear();
         form.invalid = None;
@@ -325,8 +349,18 @@ impl Board {
         let repo = form.repo.clone();
         let reference = form.reference.read(cx).text().trim().to_owned();
         cx.notify();
+        let active = token.clone();
         let task = cx.background_spawn(async move {
-            load(&|path, body| api.json(path, body), &repo, &reference)
+            load(
+                &|path, body| {
+                    if active.upgrade().is_none() {
+                        return Err("Stopped.");
+                    }
+                    api.json(path, body)
+                },
+                &repo,
+                &reference,
+            )
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -334,7 +368,7 @@ impl Board {
                 let Some(form) = &mut b.item_action.dispatch else {
                     return;
                 };
-                if !Arc::ptr_eq(&form.token, &token) {
+                if !token.ptr_eq(&Arc::downgrade(&form.token)) {
                     return;
                 }
                 if let Ok(catalog) = &result {
@@ -511,7 +545,7 @@ impl Board {
         &self,
         picker: Picker,
         value: String,
-        options: Vec<(usize, String)>,
+        options: impl FnOnce() -> Vec<(usize, String)>,
         cx: &mut Context<Self>,
     ) -> Div {
         let form = self.item_action.dispatch.as_ref();
@@ -533,40 +567,41 @@ impl Board {
                         form.picker = (!closed && !open).then_some(picker);
                     }
                     b.nav.get_mut().index = Some(0);
-                    b.edits.flow.scroll.scroll_to_item(0);
+                    b.nav
+                        .get_mut()
+                        .scroll
+                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
                     cx.notify()
                 }))
             });
         let mut field = col().min_w_0().child(face);
         if open {
-            let mut list = select_list("dispatch-options", 320.)
-                .max_h(px(260.))
-                .overflow_y_scroll()
-                .track_scroll(&self.edits.flow.scroll)
-                .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+            let options = std::rc::Rc::new(options());
+            let mut list = select_list("dispatch-options", 320.).on_mouse_down_out(cx.listener(
+                |b, _, _, cx| {
                     b.item_action.close_picker();
                     b.note_closed("dispatch-select".into());
                     cx.notify()
-                }));
+                },
+            ));
             if options.is_empty() {
                 list = list.child(label("Nothing to choose from.", MUTED, 12.).p(px(8.)));
             }
-            for (row, (index, name)) in options.into_iter().enumerate() {
-                // Releasing Enter would click the select again.
-                let lit = self.nav_pick(std::rc::Rc::new(move |b: &mut Board, cx| {
-                    b.note_closed("dispatch-select".into());
-                    b.dispatch_pick(picker, index, cx)
-                }));
-                let chosen = name == value;
-                list = list.child(
-                    select_option(("dispatch-option", row), chosen)
-                        .when(lit, |el| el.bg(rgb(ACTIVE)))
-                        .child(label(name, FG, 13.).truncate().flex_1().min_w_0())
-                        .when(chosen, |el| el.child(motion::tick(FG)))
-                        .on_click(
-                            cx.listener(move |b, _, _, cx| b.dispatch_pick(picker, index, cx)),
-                        ),
-                );
+            if !options.is_empty() {
+                let rows = options.clone();
+                list = list.child(self.virtual_options(
+                    "dispatch-items",
+                    rows.len(),
+                    move |i, _| {
+                        let name = &rows[i].1;
+                        (name.clone(), *name == value, None, None)
+                    },
+                    std::rc::Rc::new(move |i, b, cx| {
+                        b.note_closed("dispatch-select".into());
+                        b.dispatch_pick(picker, options[i].0, cx);
+                    }),
+                    cx,
+                ));
             }
             field = field.child(floating(list));
         }
@@ -629,7 +664,7 @@ impl Board {
                     .child(self.dispatch_select(
                         Picker::Input(i),
                         options.get(*at).cloned().unwrap_or_default(),
-                        options.iter().cloned().enumerate().collect(),
+                        || options.iter().cloned().enumerate().collect(),
                         cx,
                     ))
             }
@@ -646,7 +681,7 @@ impl Board {
                 self.dispatch_select(
                     Picker::Repo,
                     form.repo.clone(),
-                    form.repos.iter().cloned().enumerate().collect(),
+                    || form.repos.iter().cloned().enumerate().collect(),
                     cx,
                 ),
             ))
@@ -677,13 +712,15 @@ impl Board {
             } else {
                 String::new()
             };
-            let options = catalog
-                .refs
-                .iter()
-                .cloned()
-                .enumerate()
-                .filter(|(_, name)| name.to_lowercase().contains(&query))
-                .collect();
+            let options = || {
+                catalog
+                    .refs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+                    .map(|(i, name)| (i, name.clone()))
+                    .collect()
+            };
             reference = reference.child(
                 self.dispatch_select(Picker::Ref, "Browse".into(), options, cx)
                     .w(px(110.))
@@ -724,7 +761,7 @@ impl Board {
                         .child(self.dispatch_select(
                             Picker::Workflow,
                             form.chosen().map(title).unwrap_or_default(),
-                            catalog.workflows.iter().map(title).enumerate().collect(),
+                            || catalog.workflows.iter().map(title).enumerate().collect(),
                             cx,
                         )),
                 );
@@ -895,4 +932,31 @@ fn loading_explains_missing_refs_and_permissions() {
     assert!(run("WRITE", false, "x").is_err());
     assert!(run("READ", true, "x").unwrap_err().contains("write access"));
     assert!(run("WRITE", true, "x:y").is_err());
+}
+
+#[test]
+fn catalog_includes_workflows_and_branches_from_later_pages() {
+    let catalog = load(&|path, body| {
+        if let Some(query) = body {
+            if query["query"] == REFS {
+                assert_eq!(query["variables"]["cursor"], "next");
+                assert_eq!(query["variables"]["prefix"], "refs/heads/");
+                return Ok(json!({"data":{"repository":{"refs":{"nodes":[{"name":"release"}],"pageInfo":{"hasNextPage":false}}}}}));
+            }
+            return Ok(json!({"data":{"repository":{
+                "viewerPermission":"WRITE",
+                "defaultBranchRef":{"name":"main"},
+                "base":{"entries":[{"name":"deploy.yml"}]},
+                "tree":{"entries":[{"name":"deploy.yml","object":{"text":"on: workflow_dispatch"}}]},
+                "heads":{"nodes":[{"name":"main"}],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}
+            }}}));
+        }
+        match path {
+            "/repos/o/r/actions/workflows?per_page=100&page=1" => Ok(json!({"workflows":vec![V::Null;100],"total_count":101})),
+            "/repos/o/r/actions/workflows?per_page=100&page=2" => Ok(json!({"workflows":[{"id":101,"path":".github/workflows/deploy.yml","state":"active"}]})),
+            _ => Err("Unexpected request"),
+        }
+    }, "o/r", "").unwrap();
+    assert_eq!(catalog.refs, ["main", "release"]);
+    assert_eq!(catalog.workflows[0].id, 101);
 }

@@ -785,3 +785,18 @@ The Windows executable is `desktop/target/release/diffy.exe`. Diffy is native on
 
 
 Set `DIFFY_TIMINGS=1` when running from a terminal to log authentication, validated preview (when available), and overview fetch durations to stderr. These durations exclude rendering. On Windows use a debug build for console output.
+
+### Measuring desktop performance
+
+Run the following commands from `desktop/` on Windows or macOS with the Rust toolchain installed.
+
+```sh
+cargo test --release --locked frames::measure_core -- --ignored --exact --nocapture --test-threads=1
+cargo test --release --locked frames::measure_frames -- --ignored --exact --nocapture --test-threads=1
+```
+
+The first command measures local search, PR context preparation and pagination with synthetic data. It requires no GitHub account. The second opens a hidden window and measures draw times after warm-up. Set `DIFFY_BENCH=dropdown,chat,diff` to select specific window cases. A 60 Hz display has about 16.7 ms per frame, including work outside the drawing measurement.
+
+The Desktop workflow reports median and 95th percentile times in microseconds. Compare the same workload and runner across several runs. The Windows window test is optional because some runners lack a usable graphics session. A missing window result means that the run did not measure that case.
+
+For an interactive check, open a repository list with more than 100 entries and scroll past the first page with the arrow keys. Check that the selected row stays visible and Enter selects the right entry. Repeat after changing accounts. To check idle CPU and memory, let a release build settle with no running agents and compare the same dashboard in the foreground and background for one minute each.

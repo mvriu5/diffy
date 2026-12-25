@@ -17,3 +17,5 @@
 .env*
 
 !.env.example
+/mobile/dist/
+/mobile/.expo/

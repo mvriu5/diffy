@@ -3,7 +3,7 @@
 use super::*;
 
 const RECENT: &str = r#"query{viewer{login repositories(first:10,affiliations:[OWNER,COLLABORATOR,ORGANIZATION_MEMBER],orderBy:{field:PUSHED_AT,direction:DESC}){nodes{nameWithOwner pushedAt isArchived}} repositoriesContributedTo(first:25,includeUserRepositories:true,contributionTypes:[COMMIT,PULL_REQUEST,ISSUE,PULL_REQUEST_REVIEW,REPOSITORY],orderBy:{field:PUSHED_AT,direction:DESC}){nodes{nameWithOwner pushedAt isArchived}}}}"#;
-const BRANCHES: &str = r#"query($o:String!,$n:String!){repository(owner:$o,name:$n){defaultBranchRef{name target{oid}} refs(refPrefix:"refs/heads/",first:100){nodes{name target{... on Commit{oid committedDate author{user{login}} committer{user{login}}}}}}}}"#;
+const BRANCHES: &str = r#"query($o:String!,$n:String!,$cursor:String){repository(owner:$o,name:$n){defaultBranchRef{name target{oid}} refs(refPrefix:"refs/heads/",first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{name target{... on Commit{oid committedDate author{user{login}} committer{user{login}}}}}}}}"#;
 /// Pushes older than this are no longer suggested, like on GitHub.
 const WINDOW: i64 = 60 * 60;
 
@@ -69,7 +69,7 @@ fn should_suggest(
 }
 
 /// Recent branches by the viewer without an open pull request, newest first.
-pub(super) fn recent(api: &api::Backend) -> Result<Vec<Push>> {
+fn recent(api: &api::Backend, active: std::sync::Weak<()>) -> Result<Vec<Push>> {
     let data = editors::gql(api, RECENT, json!({}))?;
     let viewer = &data["viewer"];
     let login = text(viewer, "login").to_owned();
@@ -91,12 +91,26 @@ pub(super) fn recent(api: &api::Backend) -> Result<Vec<Push>> {
         let Some((owner, name)) = repo.split_once('/') else {
             continue;
         };
-        let Ok(data) = editors::gql(api, BRANCHES, json!({"o": owner, "n": name})) else {
+        let load = |cursor: Option<&str>| {
+            if active.upgrade().is_none() {
+                return Err("Stopped.");
+            }
+            editors::gql(api, BRANCHES, json!({"o":owner,"n":name,"cursor":cursor}))
+        };
+        let Ok(data) = load(None) else {
             continue;
         };
         let r = &data["repository"];
         let base = text(&r["defaultBranchRef"], "name").to_owned();
-        for b in nodes(&r["refs"]["nodes"]) {
+        let Ok(branches) = pagination::connection(r["refs"].clone(), |cursor| {
+            Ok(load(Some(cursor))?["repository"]["refs"].take())
+        }) else {
+            continue;
+        };
+        for b in nodes(&branches) {
+            if active.upgrade().is_none() {
+                return Err("Stopped.");
+            }
             let t = &b["target"];
             let branch = text(b, "name");
             let mine = text(&t["author"]["user"], "login") == login
@@ -170,7 +184,9 @@ impl Board {
         let Some(api) = self.api.clone() else { return };
         self.push_generation += 1;
         let generation = self.push_generation;
-        let task = cx.background_spawn(async move { recent(&api) });
+        self.push_scan = Arc::new(());
+        let active = Arc::downgrade(&self.push_scan);
+        let task = cx.background_spawn(async move { recent(&api, active) });
         cx.spawn(async move |this, cx| {
             if let Ok(list) = task.await {
                 let _ = this.update(cx, |b, cx| {

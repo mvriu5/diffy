@@ -65,14 +65,21 @@ fn styled(text: String, spans: &[Span], marks: &[(Range<usize>, bool)]) -> Style
 }
 
 type Colored = Vec<(String, Box<[Span]>)>;
-/// Lines of a fenced code block. The result is kept, because chats render on every frame.
+type Highlight = (String, String, Rc<Colored>, usize);
+thread_local! {
+    static BLOCKS: RefCell<std::collections::VecDeque<Highlight>> = Default::default();
+}
+pub(crate) fn clear_blocks() {
+    BLOCKS.with_borrow_mut(|blocks| blocks.clear());
+}
+/// Promote hot blocks and cap both the number of entries and their estimated heap size.
 pub(crate) fn code_block(info: &str, code: &str) -> Vec<StyledText> {
-    thread_local! {
-        static BLOCKS: RefCell<std::collections::VecDeque<(String, String, Rc<Colored>)>> = Default::default();
-    }
     let block = BLOCKS.with_borrow_mut(|blocks| {
-        if let Some((_, _, block)) = blocks.iter().find(|b| b.0 == info && b.1 == code) {
-            return block.clone();
+        if let Some(i) = blocks.iter().position(|b| b.0 == info && b.1 == code) {
+            let hit = blocks.remove(i).unwrap();
+            let block = hit.2.clone();
+            blocks.push_front(hit);
+            return block;
         }
         let lang = syntax::fence(info);
         let mut state = syntax::State::default();
@@ -85,8 +92,21 @@ pub(crate) fn code_block(info: &str, code: &str) -> Vec<StyledText> {
                 })
                 .collect(),
         );
-        blocks.push_front((info.into(), code.into(), block.clone()));
-        blocks.truncate(64);
+        let size = info.len()
+            + code.len()
+            + block.capacity() * std::mem::size_of::<(String, Box<[Span]>)>()
+            + block
+                .iter()
+                .map(|(line, spans)| line.capacity() + std::mem::size_of_val(&**spans))
+                .sum::<usize>();
+        const MAX: usize = 4 << 20;
+        if size <= MAX {
+            let mut used = size + blocks.iter().map(|b| b.3).sum::<usize>();
+            while used > MAX || blocks.len() >= 64 {
+                used -= blocks.pop_back().unwrap().3;
+            }
+            blocks.push_front((info.into(), code.into(), block.clone(), size));
+        }
         block
     });
     block

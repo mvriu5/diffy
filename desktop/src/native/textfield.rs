@@ -79,6 +79,9 @@ const MIN_AREA: f32 = 72.;
 
 pub struct TextField {
     focus: FocusHandle,
+    pub(super) chat_prompt: bool,
+    blink: Option<gpui::Task<()>>,
+    caret_hidden: bool,
     content: String,
     dictated: Vec<(Range<usize>, Instant)>,
     placeholder: SharedString,
@@ -118,6 +121,9 @@ impl TextField {
     pub fn new(placeholder: &str, multiline: bool, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
+            chat_prompt: false,
+            blink: None,
+            caret_hidden: false,
             content: String::new(),
             placeholder: placeholder.to_owned().into(),
             multiline,
@@ -167,6 +173,7 @@ impl TextField {
             text.replace(['\r', '\n'], " ")
         };
         if text != self.content {
+            self.reset_blink();
             self.dictated.clear();
             self.content = text;
             self.vertical.set_offset(point(px(0.), px(0.)));
@@ -280,7 +287,12 @@ impl TextField {
             .next()
             .map_or(self.content.len(), |c| offset + c.len_utf8())
     }
+    fn reset_blink(&mut self) {
+        self.blink = None;
+        self.caret_hidden = false;
+    }
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.reset_blink();
         self.selected = offset..offset;
         self.reversed = false;
         cx.notify()
@@ -675,6 +687,7 @@ impl EntityInputHandler for TextField {
             self.content.replace_range(r, &text);
             caret
         };
+        self.reset_blink();
         self.selected = caret..caret;
         self.reversed = false;
         self.marked = None;
@@ -740,6 +753,23 @@ impl EntityInputHandler for TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
+        if self.chat_prompt {
+            if !focused || !self.selected.is_empty() || self.marked.is_some() {
+                self.reset_blink();
+            } else if self.blink.is_none() {
+                let timer = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_millis(530));
+                self.blink = Some(cx.spawn_in(window, async move |this, cx| {
+                    timer.await;
+                    let _ = this.update_in(cx, |field, window, cx| {
+                        field.blink = None;
+                        field.caret_hidden = field.focus.is_focused(window) && !field.caret_hidden;
+                        cx.notify();
+                    });
+                }));
+            }
+        }
         let multiline = self.multiline;
         let me = cx.entity();
         div()
@@ -886,13 +916,17 @@ fn shape(
     window: &mut Window,
     marked: Option<Range<usize>>,
     markdown_caret: Option<usize>,
+    chat_prompt: bool,
     images: &Images,
     dictated: &[(Range<usize>, Instant)],
 ) -> (Lines, Pixels, Rc<Offsets>) {
     let mut cache = cache.borrow_mut();
     let rem = window.rem_size();
     // Colors and words that still fade in change without a new key.
-    let settled = dictated.is_empty() && !fading();
+    let dictating = dictated
+        .iter()
+        .any(|(_, start)| start.elapsed().as_millis() < 200);
+    let settled = !dictating && !fading();
     if settled
         && let Some(at) = cache.iter().position(|s| {
             let k = &s.key;
@@ -944,8 +978,18 @@ fn shape(
     let mut top = px(0.);
     let mut start = 0;
     let markdown = markdown_caret.is_some();
-    let mut projection = (markdown && !placeholder && marked.is_none())
-        .then(|| live::project_editor(text, markdown_caret, Some(images), width));
+    let mut projection = if placeholder || marked.is_some() {
+        None
+    } else if markdown {
+        Some(live::project_editor(
+            text,
+            markdown_caret,
+            Some(images),
+            width,
+        ))
+    } else {
+        (chat_prompt && !dictating).then(|| live::project_prompt(text))
+    };
     let mut offsets = projection.as_mut().map(|p| std::mem::take(&mut p.offsets));
     let mut picture_index = 0;
     let (text, runs) = if let Some(view) = &projection {
@@ -971,7 +1015,7 @@ fn shape(
                 });
                 runs.push(run(start + para.len() - m.end));
             }
-            _ if markdown && !placeholder => {
+            _ if projection.is_some() => {
                 let mut at = start;
                 let end = start + para.len();
                 while let Some((range, style)) = spans.peek() {
@@ -1110,6 +1154,7 @@ impl Element for FieldText {
         };
         let placeholder = input.content.is_empty();
         let markdown_caret = input.markdown.then(|| input.cursor());
+        let chat_prompt = input.chat_prompt;
         let marked = input.marked.clone();
         let cache = input.shaped.clone();
         let images = input.images.clone();
@@ -1129,6 +1174,7 @@ impl Element for FieldText {
                 window,
                 marked.clone(),
                 markdown_caret,
+                chat_prompt,
                 &images,
                 &[],
             );
@@ -1162,6 +1208,7 @@ impl Element for FieldText {
             window,
             input.marked.clone(),
             input.markdown.then(|| input.cursor()),
+            input.chat_prompt,
             &input.images,
             &input.dictated,
         );
@@ -1229,7 +1276,7 @@ impl Element for FieldText {
         } else {
             pos(cursor, scroll)
         };
-        let caret = selected.is_empty().then(|| {
+        let caret = (selected.is_empty() && !input.caret_hidden).then(|| {
             fill(
                 Bounds::new(
                     bounds.origin + point(c.x, c.y + px(2.)),
@@ -1501,7 +1548,7 @@ mod shape_tests {
                     let token = images.clipboard(&item).unwrap().unwrap();
                     let mut note = format!("**Before**\n{token}\nAfter");
                     for expected in [200.,100.] {
-                        let (lines,_,offsets) = shape(&kept,&window.text_style(),&note,false,width,window,None,Some(note.len()),&images,&[]);
+                        let (lines,_,offsets) = shape(&kept,&window.text_style(),&note,false,width,window,None,Some(note.len()),false,&images,&[]);
                         let img = &offsets.images[0];
                         assert_eq!(img.bounds.size,size(px(expected),px(expected/2.)));
                         assert_eq!(lines[2].2-lines[1].2,px(expected/2.+8.));
@@ -1510,7 +1557,7 @@ mod shape_tests {
                     }
                     let base = "# Title\n\nfirst **bold** text that has to wrap in the field\n- [ ] task\nlast";
                     let run = |cache: &RefCell<Vec<Shaped>>, text: &str, at, window: &mut Window| {
-                        shape(cache, &window.text_style(), text, false, width, window, None, Some(at), &Images::default(), &[])
+                        shape(cache, &window.text_style(), text, false, width, window, None, Some(at), false, &Images::default(), &[])
                     };
                     let (first, ..) = run(&kept, base, 0, window);
                     for (text, at) in [

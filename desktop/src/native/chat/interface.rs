@@ -1,4 +1,30 @@
 use super::*;
+
+fn prompt_bubble_text(key: &str, text: &str) -> Div {
+    let (ranges, urls): (Vec<_>, Vec<_>) = notes::live::bare_links(text).unzip();
+    if urls.is_empty() {
+        return label(text.to_owned(), FG, 14.).whitespace_normal();
+    }
+    let styled = gpui::StyledText::new(text.to_owned()).with_highlights(
+        ranges.iter().cloned().map(|range| {
+            (
+                range,
+                gpui::HighlightStyle {
+                    color: Some(rgb(0x79b8ff).into()),
+                    ..Default::default()
+                },
+            )
+        }),
+    );
+    div()
+        .text_color(rgb(FG))
+        .text_size(px(14.))
+        .whitespace_normal()
+        .child(
+            gpui::InteractiveText::new(gpui::SharedString::from(format!("links-{key}")), styled)
+                .on_click(ranges, move |which, _, cx| cx.open_url(&urls[which])),
+        )
+}
 // Stored transcripts and incoming CLI events use the same activity keys.
 pub(super) fn activity_label(step: &str) -> &str {
     match step {
@@ -293,7 +319,7 @@ impl Board {
                 }
                 bubble.child(files)
             })
-            .child(label(text.clone(), FG, 14.).whitespace_normal())
+            .child(prompt_bubble_text(&key, text))
             .when(queued, |bubble| bubble.child(muted("Queued")))
             .bg(rgb(self.accent.dark))
             .rounded(px(12.))

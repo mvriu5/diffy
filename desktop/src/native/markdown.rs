@@ -140,6 +140,23 @@ impl std::hash::Hash for Block {
 }
 
 impl Block {
+    fn push_text(&mut self, text: &str) {
+        if self.code || self.link {
+            self.push(text, false);
+            return;
+        }
+        let mut at = 0;
+        for (range, url) in notes::live::bare_links(text) {
+            self.push(&text[at..range.start], false);
+            let start = self.text.len();
+            self.link = true;
+            self.push(&text[range.clone()], false);
+            self.link = false;
+            self.links.push((start..self.text.len(), url));
+            at = range.end;
+        }
+        self.push(&text[at..], false);
+    }
     fn push(&mut self, part: &str, inline_code: bool) {
         let start = self.text.len();
         self.text.push_str(part);
@@ -410,7 +427,7 @@ fn parse(source: &str) -> Vec<Block> {
                 block.finish(&mut out);
                 block.bullet = true
             }
-            Event::Text(s) => block.push(&s, false),
+            Event::Text(s) => block.push_text(&s),
             Event::Code(s) => block.push(&format!(" {s} "), true),
             Event::TaskListMarker(checked) => block.push(if checked { "☑ " } else { "☐ " }, false),
             Event::SoftBreak | Event::HardBreak => block.push("\n", false),
@@ -422,6 +439,29 @@ fn parse(source: &str) -> Vec<Block> {
     }
     block.finish(&mut out);
     out
+}
+
+#[test]
+fn bare_chat_links_ignore_code_and_preserve_explicit_targets() {
+    let blocks = parse(
+        "🚀 https://example.org/a, **www.example.org** `https://code.org` [https://label.org](https://target.org)\n\n```\nhttps://code.org\n```",
+    );
+    let links: Vec<_> = blocks
+        .iter()
+        .flat_map(|b| {
+            b.links
+                .iter()
+                .map(|(r, target)| (&b.text[r.clone()], target.as_str()))
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("https://example.org/a", "https://example.org/a"),
+            ("www.example.org", "https://www.example.org/"),
+            ("https://label.org", "https://target.org")
+        ]
+    );
 }
 
 #[test]

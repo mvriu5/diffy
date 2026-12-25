@@ -8,6 +8,7 @@ impl Board {
                     t = t.tab_stop();
                 }
                 t.plain = matches!(field, Field::Prompt | Field::Palette);
+                t.chat_prompt = field == Field::Prompt;
                 t.max_height = matches!(
                     field,
                     Field::Body | Field::Prompt | Field::CommitMessage | Field::AgentSummary

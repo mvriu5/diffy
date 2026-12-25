@@ -125,7 +125,7 @@ pub(crate) fn spans(source: &str) -> Vec<(Range<usize>, Style)> {
     styled_spans(source, &mut Vec::new(), |_, _| {})
 }
 
-fn bare_links(text: &str) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
+pub(crate) fn bare_links(text: &str) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
     let mut at = 0;
     let boundary = |c: char| c.is_whitespace() || "<>\"'“”„«»".contains(c);
     text.split_inclusive(boundary).filter_map(move |part| {
@@ -363,6 +363,41 @@ pub(crate) struct Projection {
     pub text: String,
     pub offsets: Offsets,
     pub runs: Vec<(Range<usize>, Style)>,
+}
+
+pub(crate) fn project_prompt(source: &str) -> Projection {
+    let mut offsets = Offsets::default();
+    let mut runs = Vec::new();
+    for (range, url) in bare_links(source) {
+        let index = offsets.urls.len();
+        offsets.urls.push(url);
+        offsets.links.push((range.clone(), index));
+        runs.push((
+            range,
+            Style {
+                link: Some(index),
+                ..Default::default()
+            },
+        ));
+    }
+    Projection {
+        text: source.to_owned(),
+        offsets,
+        runs,
+    }
+}
+
+#[test]
+fn prompt_links_keep_source_offsets() {
+    let text = "Grüße 🚀 https://example.org/a,\nwww.example.org. javascript:alert(1)";
+    let view = project_prompt(text);
+    assert_eq!(view.text, text);
+    assert_eq!(view.runs.len(), 2);
+    for (range, _) in view.runs {
+        assert_eq!(view.offsets.display(range.start), range.start);
+        assert!(view.offsets.link_at(range.start).is_some());
+        assert!(view.offsets.link_at(range.end).is_none());
+    }
 }
 
 pub(crate) fn project(source: &str, caret: Option<usize>) -> Projection {

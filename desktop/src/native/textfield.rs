@@ -1419,7 +1419,8 @@ impl Element for FieldText {
                 input.update(cx, |f, cx| {
                     if let Some(url) = f.pressed_link.take()
                         && e.button == MouseButton::Left
-                        && f.selecting && f.selected.is_empty()
+                        && f.selecting
+                        && f.selected.is_empty()
                         && f.link_at(e.position) == Some(url.as_str())
                     {
                         cx.open_url(&url);

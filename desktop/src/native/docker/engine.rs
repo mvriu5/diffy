@@ -40,195 +40,6 @@ fn blocked_native_launch(cmd: &Command, error: &std::io::Error) -> bool {
         && std::env::var_os("HATCH_LINUX").is_none()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn only_blocked_native_launches_use_direct_core() {
-        let blocked = std::io::Error::from_raw_os_error(4551);
-        let mut cmd = Command::new("hatch.exe");
-        cmd.args(["native", "ps"]);
-        assert_eq!(
-            blocked_native_launch(&cmd, &blocked),
-            std::env::var_os("HATCH_LINUX").is_none()
-        );
-        assert!(!blocked_native_launch(
-            &cmd,
-            &std::io::Error::from_raw_os_error(5)
-        ));
-        assert!(!blocked_native_launch(
-            Command::new("hatch.exe").arg("client"),
-            &blocked
-        ));
-        assert!(!blocked_native_launch(&core_command(), &blocked));
-    }
-
-    #[test]
-    fn only_installed_hatch_is_eligible() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("hatch.exe");
-        assert_eq!(select_binary([path.clone()]), None);
-        std::fs::write(root.path().join("docker.exe"), b"").unwrap();
-        assert_eq!(select_binary([path.clone()]), None);
-        std::fs::write(&path, b"").unwrap();
-        assert_eq!(select_binary([path.clone()]), Some(path));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "requires Hatch in Ubuntu"]
-    fn hatch_inventory() {
-        check_inventory(Engine::Hatch);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "requires the Hatch Windows daemon"]
-    fn hatch_daemon_matches_cli() {
-        let direct = daemon_inventory().expect("Hatch not running");
-        let cli = Engine::Hatch
-            .run(&["ps", "-a", "--no-trunc", "--format", "{{json .}}"], 15)
-            .unwrap();
-        let expected = rows(&cli).unwrap();
-        assert_eq!(direct.len(), expected.len());
-        for row in direct {
-            assert!(
-                expected
-                    .iter()
-                    .any(|v| v["ID"] == row["ID"] && v["Names"] == row["Names"])
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    fn check_inventory(engine: Engine) {
-        for tab in [Tab::Containers, Tab::Images, Tab::Volumes, Tab::Tools] {
-            let data = engine.snapshot(tab, None).unwrap();
-            if let Some(item) = data.items.first()
-                && matches!(tab, Tab::Images | Tab::Volumes)
-            {
-                let key = if tab == Tab::Images { "ID" } else { "Name" };
-                let info = engine
-                    .execute(&Action::Inspect(tab, text(item, key).into()))
-                    .unwrap();
-                assert!(info.lines().count() > 2);
-            }
-            assert!(data.warning.is_none(), "{:?}", data.warning);
-            eprintln!(
-                "{tab:?}: {} records, {} stats, {} linked volumes, {} projects",
-                data.items.len(),
-                data.stats.len(),
-                data.mounts.len(),
-                groups(&data.items).len()
-            );
-            for item in &data.items {
-                match tab {
-                    Tab::Tools => assert!(item["Name"].is_string()),
-                    Tab::Containers => {
-                        assert!(valid_id(text(item, "ID")));
-                        assert!(item["Names"].is_string());
-                        assert!(item["Command"].is_null());
-                    }
-                    Tab::Images => assert!(!image_ref(item).is_empty()),
-                    Tab::Volumes => {
-                        assert!(valid_volume(text(item, "Name")));
-                        assert!(item["Size"].is_string());
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn compose_groups_and_named_mounts_are_exact() {
-        let rows = containers("{\"ID\":\"0123456789ab\",\"Names\":\"demo-1\",\"State\":\"running\"}\t\"demo\"\t\"/work/demo\"\t\"web\"\n{\"Names\":\"other\"}\t\"\"\t\"\"\t\"\"").unwrap();
-        let projects = groups(&rows);
-        assert_eq!(projects.len(), 1);
-        assert!(running(projects["demo"][0]));
-        assert_eq!(projects["demo"][0]["Service"], "web");
-        let mut data = Snapshot::default();
-        collect_mounts(
-            &mut data,
-            "\"/demo-1\"\t[{\"Type\":\"volume\",\"Name\":\"db\",\"Destination\":\"/data\"},{\"Type\":\"bind\",\"Destination\":\"/app\"}]",
-        );
-        assert_eq!(data.mounts["db"], ["demo-1 → /data"]);
-        assert_eq!(data.mounts.len(), 1);
-    }
-
-    #[test]
-    fn commands_target_exact_resources_without_executing_them() {
-        let engine = Engine::Hatch;
-        let mut commands = Vec::new();
-        for action in [
-            Action::Containers("start", vec!["0123456789ab".into(), "123456789abc".into()]),
-            Action::Containers("stop", vec!["123456789abc".into()]),
-            Action::Containers("restart", vec!["0123456789ab".into()]),
-            Action::Containers("rm", vec!["0123456789ab".into()]),
-            Action::Build("demo:v1".into(), "C:/folder with spaces".into()),
-            Action::Pull("demo:v2".into()),
-            Action::RemoveImage("demo:v1".into()),
-            Action::RemoveVolume("db".into()),
-            Action::Browse("cache".into()),
-        ] {
-            engine
-                .execute_with(&action, |args, _| {
-                    commands.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
-                    Ok(String::new())
-                })
-                .unwrap();
-        }
-        assert_eq!(
-            commands[0],
-            ["container", "start", "0123456789ab", "123456789abc"]
-        );
-        assert_eq!(commands[1], ["container", "stop", "123456789abc"]);
-        assert_eq!(commands[2][1], "restart");
-        assert_eq!(commands[3], ["container", "rm", "0123456789ab"]);
-        assert_eq!(
-            commands[4],
-            [
-                "build",
-                "--tag",
-                "demo:v1",
-                "--",
-                if cfg!(windows) {
-                    "/mnt/c/folder with spaces"
-                } else {
-                    "C:/folder with spaces"
-                }
-            ]
-        );
-        assert_eq!(commands[5], ["pull", "--", "demo:v2"]);
-        assert_eq!(commands[6], ["image", "rm", "--", "demo:v1"]);
-        assert_eq!(commands[7], ["volume", "rm", "--", "db"]);
-        assert_eq!(commands[8], ["volume", "inspect", "cache"]);
-        assert!(
-            commands[9]
-                .iter()
-                .any(|arg| arg.contains("source=cache,target=/data,readonly"))
-        );
-        assert!(!commands.iter().flatten().any(|arg| arg == "--force"));
-    }
-
-    #[test]
-    fn resource_arguments_are_validated() {
-        assert!(valid_image("registry:5000/org/app:v2"));
-        assert!(!valid_image("--all"));
-        assert!(!valid_image("image; echo"));
-        assert!(!valid_id("bad id"));
-        assert!(!valid_volume("a,target=/tmp"));
-        assert_eq!(
-            image_ref(&json!({"Repository":"<none>","Tag":"<none>","ID":"sha256:abc"})),
-            "sha256:abc"
-        );
-        assert!(Action::RemoveVolume("db".into()).destructive());
-        assert!(Action::Containers("rm", vec![]).destructive());
-        assert!(!Action::Containers("stop", vec![]).destructive());
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum Engine {
     #[default]
@@ -794,4 +605,193 @@ fn daemon_inventory() -> Option<Vec<V>> {
     recv.recv_timeout(Duration::from_millis(1200))
         .ok()
         .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_blocked_native_launches_use_direct_core() {
+        let blocked = std::io::Error::from_raw_os_error(4551);
+        let mut cmd = Command::new("hatch.exe");
+        cmd.args(["native", "ps"]);
+        assert_eq!(
+            blocked_native_launch(&cmd, &blocked),
+            std::env::var_os("HATCH_LINUX").is_none()
+        );
+        assert!(!blocked_native_launch(
+            &cmd,
+            &std::io::Error::from_raw_os_error(5)
+        ));
+        assert!(!blocked_native_launch(
+            Command::new("hatch.exe").arg("client"),
+            &blocked
+        ));
+        assert!(!blocked_native_launch(&core_command(), &blocked));
+    }
+
+    #[test]
+    fn only_installed_hatch_is_eligible() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("hatch.exe");
+        assert_eq!(select_binary([path.clone()]), None);
+        std::fs::write(root.path().join("docker.exe"), b"").unwrap();
+        assert_eq!(select_binary([path.clone()]), None);
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(select_binary([path.clone()]), Some(path));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Hatch in Ubuntu"]
+    fn hatch_inventory() {
+        check_inventory(Engine::Hatch);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the Hatch Windows daemon"]
+    fn hatch_daemon_matches_cli() {
+        let direct = daemon_inventory().expect("Hatch not running");
+        let cli = Engine::Hatch
+            .run(&["ps", "-a", "--no-trunc", "--format", "{{json .}}"], 15)
+            .unwrap();
+        let expected = rows(&cli).unwrap();
+        assert_eq!(direct.len(), expected.len());
+        for row in direct {
+            assert!(
+                expected
+                    .iter()
+                    .any(|v| v["ID"] == row["ID"] && v["Names"] == row["Names"])
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    fn check_inventory(engine: Engine) {
+        for tab in [Tab::Containers, Tab::Images, Tab::Volumes, Tab::Tools] {
+            let data = engine.snapshot(tab, None).unwrap();
+            if let Some(item) = data.items.first()
+                && matches!(tab, Tab::Images | Tab::Volumes)
+            {
+                let key = if tab == Tab::Images { "ID" } else { "Name" };
+                let info = engine
+                    .execute(&Action::Inspect(tab, text(item, key).into()))
+                    .unwrap();
+                assert!(info.lines().count() > 2);
+            }
+            assert!(data.warning.is_none(), "{:?}", data.warning);
+            eprintln!(
+                "{tab:?}: {} records, {} stats, {} linked volumes, {} projects",
+                data.items.len(),
+                data.stats.len(),
+                data.mounts.len(),
+                groups(&data.items).len()
+            );
+            for item in &data.items {
+                match tab {
+                    Tab::Tools => assert!(item["Name"].is_string()),
+                    Tab::Containers => {
+                        assert!(valid_id(text(item, "ID")));
+                        assert!(item["Names"].is_string());
+                        assert!(item["Command"].is_null());
+                    }
+                    Tab::Images => assert!(!image_ref(item).is_empty()),
+                    Tab::Volumes => {
+                        assert!(valid_volume(text(item, "Name")));
+                        assert!(item["Size"].is_string());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compose_groups_and_named_mounts_are_exact() {
+        let rows = containers("{\"ID\":\"0123456789ab\",\"Names\":\"demo-1\",\"State\":\"running\"}\t\"demo\"\t\"/work/demo\"\t\"web\"\n{\"Names\":\"other\"}\t\"\"\t\"\"\t\"\"").unwrap();
+        let projects = groups(&rows);
+        assert_eq!(projects.len(), 1);
+        assert!(running(projects["demo"][0]));
+        assert_eq!(projects["demo"][0]["Service"], "web");
+        let mut data = Snapshot::default();
+        collect_mounts(
+            &mut data,
+            "\"/demo-1\"\t[{\"Type\":\"volume\",\"Name\":\"db\",\"Destination\":\"/data\"},{\"Type\":\"bind\",\"Destination\":\"/app\"}]",
+        );
+        assert_eq!(data.mounts["db"], ["demo-1 → /data"]);
+        assert_eq!(data.mounts.len(), 1);
+    }
+
+    #[test]
+    fn commands_target_exact_resources_without_executing_them() {
+        let engine = Engine::Hatch;
+        let mut commands = Vec::new();
+        for action in [
+            Action::Containers("start", vec!["0123456789ab".into(), "123456789abc".into()]),
+            Action::Containers("stop", vec!["123456789abc".into()]),
+            Action::Containers("restart", vec!["0123456789ab".into()]),
+            Action::Containers("rm", vec!["0123456789ab".into()]),
+            Action::Build("demo:v1".into(), "C:/folder with spaces".into()),
+            Action::Pull("demo:v2".into()),
+            Action::RemoveImage("demo:v1".into()),
+            Action::RemoveVolume("db".into()),
+            Action::Browse("cache".into()),
+        ] {
+            engine
+                .execute_with(&action, |args, _| {
+                    commands.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+                    Ok(String::new())
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            commands[0],
+            ["container", "start", "0123456789ab", "123456789abc"]
+        );
+        assert_eq!(commands[1], ["container", "stop", "123456789abc"]);
+        assert_eq!(commands[2][1], "restart");
+        assert_eq!(commands[3], ["container", "rm", "0123456789ab"]);
+        assert_eq!(
+            commands[4],
+            [
+                "build",
+                "--tag",
+                "demo:v1",
+                "--",
+                if cfg!(windows) {
+                    "/mnt/c/folder with spaces"
+                } else {
+                    "C:/folder with spaces"
+                }
+            ]
+        );
+        assert_eq!(commands[5], ["pull", "--", "demo:v2"]);
+        assert_eq!(commands[6], ["image", "rm", "--", "demo:v1"]);
+        assert_eq!(commands[7], ["volume", "rm", "--", "db"]);
+        assert_eq!(commands[8], ["volume", "inspect", "cache"]);
+        assert!(
+            commands[9]
+                .iter()
+                .any(|arg| arg.contains("source=cache,target=/data,readonly"))
+        );
+        assert!(!commands.iter().flatten().any(|arg| arg == "--force"));
+    }
+
+    #[test]
+    fn resource_arguments_are_validated() {
+        assert!(valid_image("registry:5000/org/app:v2"));
+        assert!(!valid_image("--all"));
+        assert!(!valid_image("image; echo"));
+        assert!(!valid_id("bad id"));
+        assert!(!valid_volume("a,target=/tmp"));
+        assert_eq!(
+            image_ref(&json!({"Repository":"<none>","Tag":"<none>","ID":"sha256:abc"})),
+            "sha256:abc"
+        );
+        assert!(Action::RemoveVolume("db".into()).destructive());
+        assert!(Action::Containers("rm", vec![]).destructive());
+        assert!(!Action::Containers("stop", vec![]).destructive());
+    }
 }

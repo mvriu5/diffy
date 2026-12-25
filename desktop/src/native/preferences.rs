@@ -2,164 +2,6 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn picker_skips_duplicates_and_inherited_exclusions() {
-        let mut prefs = Preferences::default();
-        prefs.excluded.extend(["org".into(), "other/app".into()]);
-        let repos = ["ORG/lib", "Other/app", "Other/Test", "other/test", ""];
-        assert_eq!(
-            prefs.exclusion_choices(repos.into_iter()),
-            BTreeSet::from(["other".into(), "other/test".into()])
-        );
-        prefs.excluded.remove("org");
-        assert!(
-            prefs
-                .exclusion_choices(repos.into_iter())
-                .contains("org/lib")
-        );
-    }
-    #[test]
-    fn drag_sections_preserves_neighbor_order_and_visibility() {
-        use Section::*;
-        let mut prefs = Preferences::default();
-        prefs.hidden.insert(Reviews);
-        prefs.move_section(1, 3);
-        assert!(prefs.order == [Pushes, Assigned, Other, Reviews]);
-        prefs.move_section(3, 1);
-        prefs.move_section(1, 1);
-        prefs.move_section(0, 3);
-        prefs.move_section(2, 0);
-        assert!(prefs.order == [Pushes, Reviews, Assigned, Other]);
-        let loaded: Preferences =
-            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
-        assert!(loaded.order == prefs.order && !loaded.show(Reviews));
-    }
-    #[test]
-    fn saves_and_reopens_preferences() {
-        let file = std::env::temp_dir().join(format!(
-            "diffy-prefs-{}-{}.json",
-            std::process::id(),
-            jiff::Timestamp::now().as_nanosecond()
-        ));
-        let mut p = Preferences::default();
-        portable::File::default().write(&file).unwrap();
-        p.order = [
-            Section::Other,
-            Section::Reviews,
-            Section::Pushes,
-            Section::Assigned,
-        ];
-        p.hidden.insert(Section::Pushes);
-        p.sort = Sort::Age;
-        p.theme = Theme::White;
-        p.muted.insert("comment".into());
-        portable::File {
-            preferences: p,
-            ..Default::default()
-        }
-        .write(&file)
-        .unwrap();
-        let loaded = portable::File::read(&file)
-            .unwrap()
-            .preferences
-            .normalized();
-        std::fs::remove_file(file).unwrap();
-        assert_eq!(loaded.theme, Theme::White);
-        assert!(
-            loaded.order
-                == [
-                    Section::Pushes,
-                    Section::Other,
-                    Section::Reviews,
-                    Section::Assigned
-                ]
-        );
-        assert!(loaded.show(Section::Pushes));
-        assert!(loaded.sort == Sort::Age && loaded.muted.contains("comment"));
-    }
-    #[test]
-    fn older_files_enable_desktop_notifications() {
-        let old: Preferences = serde_json::from_str(r#"{"chat_sound":false}"#).unwrap();
-        assert!(old.desktop_notifications && !old.chat_sound);
-        let off: Preferences = serde_json::from_str(r#"{"desktop_notifications":false}"#).unwrap();
-        assert!(!off.desktop_notifications);
-    }
-    #[test]
-    fn round_trip_and_filter_without_mutating_source() {
-        let mut b = Board::default();
-        b.preferences.order.swap(1, 2);
-        b.preferences
-            .excluded
-            .extend(["org".into(), "other/app".into()]);
-        b.preferences.bots = Bots::Hide;
-        b.preferences.drafts = true;
-        b.preferences.hidden.insert(Section::Other);
-        b.preferences.sounds.insert("mention".into());
-        let raw = serde_json::to_vec(&b.preferences).unwrap();
-        b.preferences = serde_json::from_slice(&raw).unwrap();
-        assert!(b.preferences.order[1] == Section::Assigned);
-        assert!(b.preferences.sounds.contains("mention"));
-        let pull = |repo: &str, draft: bool, login: &str| {
-            Arc::new(
-                json!({"__typename":"PullRequest","repository":{"nameWithOwner":repo},"isDraft":draft,"author":{"login":login}}),
-            )
-        };
-        let rows = vec![
-            pull("ORG/lib", false, "a"),
-            pull("Other/App", false, "a"),
-            pull("Other/b", true, "a"),
-            pull("Other/b", false, "renovate[bot]"),
-            pull("Other/b", false, "dependabot"),
-            pull("Org2/b", false, "a"),
-        ];
-        b.data = Arc::new(Overview {
-            assigned: rows.clone(),
-            reviews: rows,
-            ..Default::default()
-        });
-        let result = b.dashboard_data();
-        assert_eq!(result.assigned.len(), 1);
-        assert_eq!(repo(&result.reviews[0]), "Org2/b");
-        assert_eq!(b.data.reviews.len(), 6);
-        b.preferences.hidden.insert(Section::Reviews);
-        assert!(b.dashboard_data().reviews.is_empty());
-    }
-    #[test]
-    fn sort_and_blockers() {
-        let mut b = Board::default();
-        let issue = |id: &str, created: &str, updated: &str, rank: &str, blocked: bool| {
-            Arc::new(
-                json!({"id":id,"createdAt":created,"updatedAt":updated,"projectItems":{"nodes":[{"priority":{"name":rank}}]},"blockedBy":{"nodes":if blocked{json!([{"state":"OPEN"}])}else{json!([])}}}),
-            )
-        };
-        b.data = Arc::new(Overview {
-            assigned: vec![
-                issue("a", "2", "3", "", false),
-                issue("b", "1", "2", "P1", false),
-                issue("c", "3", "1", "P0", true),
-            ],
-            ..Default::default()
-        });
-        let order = |b: &Board| {
-            b.dashboard_data()
-                .assigned
-                .iter()
-                .map(|i| text(i, "id"))
-                .collect::<String>()
-        };
-        assert_eq!(order(&b), "abc");
-        b.preferences.sort = Sort::Age;
-        assert_eq!(order(&b), "bac");
-        b.preferences.sort = Sort::Priority;
-        assert_eq!(order(&b), "cba");
-        b.preferences.blocked_last = true;
-        assert_eq!(order(&b), "bac");
-    }
-}
-
 #[derive(Clone, Copy, Hash, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) enum Section {
     Pushes,
@@ -829,5 +671,163 @@ impl Board {
                 .p(px(22.))
                 .child(list.flex_none()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn picker_skips_duplicates_and_inherited_exclusions() {
+        let mut prefs = Preferences::default();
+        prefs.excluded.extend(["org".into(), "other/app".into()]);
+        let repos = ["ORG/lib", "Other/app", "Other/Test", "other/test", ""];
+        assert_eq!(
+            prefs.exclusion_choices(repos.into_iter()),
+            BTreeSet::from(["other".into(), "other/test".into()])
+        );
+        prefs.excluded.remove("org");
+        assert!(
+            prefs
+                .exclusion_choices(repos.into_iter())
+                .contains("org/lib")
+        );
+    }
+    #[test]
+    fn drag_sections_preserves_neighbor_order_and_visibility() {
+        use Section::*;
+        let mut prefs = Preferences::default();
+        prefs.hidden.insert(Reviews);
+        prefs.move_section(1, 3);
+        assert!(prefs.order == [Pushes, Assigned, Other, Reviews]);
+        prefs.move_section(3, 1);
+        prefs.move_section(1, 1);
+        prefs.move_section(0, 3);
+        prefs.move_section(2, 0);
+        assert!(prefs.order == [Pushes, Reviews, Assigned, Other]);
+        let loaded: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert!(loaded.order == prefs.order && !loaded.show(Reviews));
+    }
+    #[test]
+    fn saves_and_reopens_preferences() {
+        let file = std::env::temp_dir().join(format!(
+            "diffy-prefs-{}-{}.json",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        let mut p = Preferences::default();
+        portable::File::default().write(&file).unwrap();
+        p.order = [
+            Section::Other,
+            Section::Reviews,
+            Section::Pushes,
+            Section::Assigned,
+        ];
+        p.hidden.insert(Section::Pushes);
+        p.sort = Sort::Age;
+        p.theme = Theme::White;
+        p.muted.insert("comment".into());
+        portable::File {
+            preferences: p,
+            ..Default::default()
+        }
+        .write(&file)
+        .unwrap();
+        let loaded = portable::File::read(&file)
+            .unwrap()
+            .preferences
+            .normalized();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(loaded.theme, Theme::White);
+        assert!(
+            loaded.order
+                == [
+                    Section::Pushes,
+                    Section::Other,
+                    Section::Reviews,
+                    Section::Assigned
+                ]
+        );
+        assert!(loaded.show(Section::Pushes));
+        assert!(loaded.sort == Sort::Age && loaded.muted.contains("comment"));
+    }
+    #[test]
+    fn older_files_enable_desktop_notifications() {
+        let old: Preferences = serde_json::from_str(r#"{"chat_sound":false}"#).unwrap();
+        assert!(old.desktop_notifications && !old.chat_sound);
+        let off: Preferences = serde_json::from_str(r#"{"desktop_notifications":false}"#).unwrap();
+        assert!(!off.desktop_notifications);
+    }
+    #[test]
+    fn round_trip_and_filter_without_mutating_source() {
+        let mut b = Board::default();
+        b.preferences.order.swap(1, 2);
+        b.preferences
+            .excluded
+            .extend(["org".into(), "other/app".into()]);
+        b.preferences.bots = Bots::Hide;
+        b.preferences.drafts = true;
+        b.preferences.hidden.insert(Section::Other);
+        b.preferences.sounds.insert("mention".into());
+        let raw = serde_json::to_vec(&b.preferences).unwrap();
+        b.preferences = serde_json::from_slice(&raw).unwrap();
+        assert!(b.preferences.order[1] == Section::Assigned);
+        assert!(b.preferences.sounds.contains("mention"));
+        let pull = |repo: &str, draft: bool, login: &str| {
+            Arc::new(
+                json!({"__typename":"PullRequest","repository":{"nameWithOwner":repo},"isDraft":draft,"author":{"login":login}}),
+            )
+        };
+        let rows = vec![
+            pull("ORG/lib", false, "a"),
+            pull("Other/App", false, "a"),
+            pull("Other/b", true, "a"),
+            pull("Other/b", false, "renovate[bot]"),
+            pull("Other/b", false, "dependabot"),
+            pull("Org2/b", false, "a"),
+        ];
+        b.data = Arc::new(Overview {
+            assigned: rows.clone(),
+            reviews: rows,
+            ..Default::default()
+        });
+        let result = b.dashboard_data();
+        assert_eq!(result.assigned.len(), 1);
+        assert_eq!(repo(&result.reviews[0]), "Org2/b");
+        assert_eq!(b.data.reviews.len(), 6);
+        b.preferences.hidden.insert(Section::Reviews);
+        assert!(b.dashboard_data().reviews.is_empty());
+    }
+    #[test]
+    fn sort_and_blockers() {
+        let mut b = Board::default();
+        let issue = |id: &str, created: &str, updated: &str, rank: &str, blocked: bool| {
+            Arc::new(
+                json!({"id":id,"createdAt":created,"updatedAt":updated,"projectItems":{"nodes":[{"priority":{"name":rank}}]},"blockedBy":{"nodes":if blocked{json!([{"state":"OPEN"}])}else{json!([])}}}),
+            )
+        };
+        b.data = Arc::new(Overview {
+            assigned: vec![
+                issue("a", "2", "3", "", false),
+                issue("b", "1", "2", "P1", false),
+                issue("c", "3", "1", "P0", true),
+            ],
+            ..Default::default()
+        });
+        let order = |b: &Board| {
+            b.dashboard_data()
+                .assigned
+                .iter()
+                .map(|i| text(i, "id"))
+                .collect::<String>()
+        };
+        assert_eq!(order(&b), "abc");
+        b.preferences.sort = Sort::Age;
+        assert_eq!(order(&b), "bac");
+        b.preferences.sort = Sort::Priority;
+        assert_eq!(order(&b), "cba");
+        b.preferences.blocked_last = true;
+        assert_eq!(order(&b), "bac");
     }
 }

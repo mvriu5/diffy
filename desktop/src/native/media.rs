@@ -9,63 +9,6 @@ static FRAME: AtomicU64 = AtomicU64::new(1);
 type Gallery = Arc<Vec<Source>>;
 const MEMORY: usize = 64 * 1024 * 1024;
 const INVALID: &str = "Unsupported or damaged image";
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn preview_and_full_image() {
-        let img = image::DynamicImage::new_rgba8(1400, 800);
-        let mut buf = Cursor::new(Vec::new());
-        img.write_to(&mut buf, ImageFormat::Png).unwrap();
-        let data = encoded(buf.into_inner()).unwrap();
-        let preview = decode(data.clone(), false, false).unwrap();
-        let full = decode(data, true, false).unwrap();
-        assert!(preview.cost < full.cost);
-        assert_eq!(full.image.as_bytes(0).unwrap().len(), 1400 * 800 * 4);
-        assert!(encoded(b"<svg></svg>".to_vec()).is_err());
-    }
-    #[test]
-    fn gif_animation_is_opt_in() {
-        let mut bytes = Vec::new();
-        let frame = Frame::new(image::RgbaImage::new(4, 4));
-        image::codecs::gif::GifEncoder::new(&mut bytes)
-            .encode_frames([frame.clone(), frame])
-            .unwrap();
-        let data = encoded(bytes).unwrap();
-        assert_eq!(
-            decode(data.clone(), false, false)
-                .unwrap()
-                .image
-                .frame_count(),
-            1
-        );
-        assert_eq!(decode(data, false, true).unwrap().image.frame_count(), 2);
-    }
-    #[test]
-    fn external_download_requires_consent() {
-        let mut state = State::default();
-        let prefs = preferences::Preferences::default();
-        let src = Source::parse("https://cdn.example.org/file.png", "a/b", "").unwrap();
-        assert!(!state.permitted(&src, &prefs));
-        let local = Source::parse("img.png", "a/b", "main").unwrap();
-        let gallery = Arc::new(vec![local, src.clone()]);
-        let viewer = Viewer::new(gallery, 1);
-        assert!(!state.permitted(viewer.source(), &prefs));
-        state.allowed.insert(src.clone());
-        assert!(state.permitted(&src, &prefs));
-        assert!(
-            state.permitted(
-                &Source::parse(
-                    "https://github.com/user-attachments/assets/1234-abcd",
-                    "",
-                    ""
-                )
-                .unwrap(),
-                &prefs
-            )
-        );
-    }
-}
 
 struct Picture {
     image: Arc<gpui::RenderImage>,
@@ -741,5 +684,63 @@ impl Board {
                 .child(head)
                 .child(stage),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preview_and_full_image() {
+        let img = image::DynamicImage::new_rgba8(1400, 800);
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, ImageFormat::Png).unwrap();
+        let data = encoded(buf.into_inner()).unwrap();
+        let preview = decode(data.clone(), false, false).unwrap();
+        let full = decode(data, true, false).unwrap();
+        assert!(preview.cost < full.cost);
+        assert_eq!(full.image.as_bytes(0).unwrap().len(), 1400 * 800 * 4);
+        assert!(encoded(b"<svg></svg>".to_vec()).is_err());
+    }
+    #[test]
+    fn gif_animation_is_opt_in() {
+        let mut bytes = Vec::new();
+        let frame = Frame::new(image::RgbaImage::new(4, 4));
+        image::codecs::gif::GifEncoder::new(&mut bytes)
+            .encode_frames([frame.clone(), frame])
+            .unwrap();
+        let data = encoded(bytes).unwrap();
+        assert_eq!(
+            decode(data.clone(), false, false)
+                .unwrap()
+                .image
+                .frame_count(),
+            1
+        );
+        assert_eq!(decode(data, false, true).unwrap().image.frame_count(), 2);
+    }
+    #[test]
+    fn external_download_requires_consent() {
+        let mut state = State::default();
+        let prefs = preferences::Preferences::default();
+        let src = Source::parse("https://cdn.example.org/file.png", "a/b", "").unwrap();
+        assert!(!state.permitted(&src, &prefs));
+        let local = Source::parse("img.png", "a/b", "main").unwrap();
+        let gallery = Arc::new(vec![local, src.clone()]);
+        let viewer = Viewer::new(gallery, 1);
+        assert!(!state.permitted(viewer.source(), &prefs));
+        state.allowed.insert(src.clone());
+        assert!(state.permitted(&src, &prefs));
+        assert!(
+            state.permitted(
+                &Source::parse(
+                    "https://github.com/user-attachments/assets/1234-abcd",
+                    "",
+                    ""
+                )
+                .unwrap(),
+                &prefs
+            )
+        );
     }
 }

@@ -81,7 +81,7 @@ fn decode(bytes: &[u8]) -> Option<Picture> {
         return None;
     }
     let mut image = image::load_from_memory(bytes).ok()?.into_rgba8();
-    for pixel in image.chunks_exact_mut(4) {
+    for pixel in image.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(Picture {

@@ -137,6 +137,9 @@ pub(super) struct Thread {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     needs_attention: bool,
     project: Option<Project>,
+    /// A directly edited directory, never a connected GitHub project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<PathBuf>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     project_from_folder: bool,
     tree: Option<Tree>,
@@ -681,7 +684,7 @@ impl Board {
             t.links.push(link);
             t.studio.attached = Some(std::time::Instant::now());
         }
-        if t.project.is_none() && t.tree.is_none() {
+        if t.workspace_root().is_none() {
             t.project = local;
         }
         t.search.clear();
@@ -806,15 +809,7 @@ impl Board {
                 "Provider disconnected. Choose a connected model or reconnect in Settings.",
             );
         }
-        if t.mode == Mode::Agent && t.project.is_none() {
-            return Err("Choose a connected local repository for Agent mode.");
-        }
-        if let Some(p) = &t.project
-            && !self.chat.store.projects.contains(p)
-        {
-            return Err("This repository was disconnected. Reconnect it or select another folder.");
-        }
-        Ok(())
+        t.validate_workspace(&self.chat.store.projects)
     }
 
     pub(super) fn send_chat(&mut self, cx: &mut Context<Self>) {

@@ -615,7 +615,7 @@ impl Board {
             }
         }
         if !live && text.trim().is_empty() {
-            reply = reply.child(self.turn_tools(thread,index,cx));
+            reply = reply.child(self.turn_tools(thread, index, cx));
         }
         if !live && thread.turns[index].interrupted {
             reply = reply.child(label("Interrupted", DIM, 11.).pl(px(30.)))
@@ -1132,6 +1132,7 @@ impl Board {
                         if t.project.as_ref() != Some(&project) {
                             t.base.clear();
                         }
+                        t.folder = None;
                         t.project = Some(project.clone());
                         t.project_from_folder = false;
                         t.menu = "";
@@ -1141,10 +1142,10 @@ impl Board {
             );
             hits += 1;
         }
-        if hits == 0 {
+        if hits == 0 && t.folder.is_none() {
             choices = choices.child(
                 muted(if self.chat.store.projects.is_empty() {
-                    "Choose Folder to connect a local repository."
+                    "Choose a local folder or connect a GitHub repository."
                 } else {
                     "No matching repositories."
                 })
@@ -1153,12 +1154,28 @@ impl Board {
         }
         col()
             .child(div().p(px(4.)).child(self.input(Field::ChatSearch)))
+            .when_some(t.folder.as_ref(), |el, path| {
+                el.child(
+                    col()
+                        .p(px(8.))
+                        .gap(px(4.))
+                        .child(
+                            label("Local folder · Agent edits files directly", GOLD, 12.)
+                                .whitespace_normal(),
+                        )
+                        .child(label(path.display().to_string(), FG, 12.).whitespace_normal()),
+                )
+            })
             .child(choices)
-            .when(t.project_from_folder, |el| {
+            .when(t.tree.is_none(), |el| {
                 el.child(
                     select_option("change-folder", false)
                         .child(icon("folder", MUTED))
-                        .child("Change folder…")
+                        .child(if t.project_from_folder {
+                            "Change folder…"
+                        } else {
+                            "Choose folder…"
+                        })
                         .on_click(cx.listener(|b, _, _, cx| {
                             b.chat_mut().menu = "";
                             b.choose_chat_folder(cx);
@@ -1168,26 +1185,29 @@ impl Board {
             })
             .when(t.project.is_some(), |el| {
                 el.child(div().p(px(4.)).child(self.input(Field::BaseBranch)))
-                    .child(
-                        select_option("no-project", false)
-                            .child(icon("close", DIM))
-                            .child(if t.project_from_folder {
-                                "Clear folder"
-                            } else {
-                                "Clear repository"
-                            })
-                            .on_click(cx.listener(|b, _, _, cx| {
-                                let t = b.chat_mut();
-                                t.project = None;
-                                t.project_from_folder = false;
-                                t.mode = Mode::Ask;
-                                t.compare_model = None;
-                                t.base.clear();
-                                t.menu = "";
-                                b.save_chat();
-                                cx.notify()
-                            })),
-                    )
+            })
+            .when(t.project.is_some() || t.folder.is_some(), |el| {
+                el.child(
+                    select_option("no-project", false)
+                        .child(icon("close", DIM))
+                        .child(if t.project_from_folder {
+                            "Clear folder"
+                        } else {
+                            "Clear repository"
+                        })
+                        .on_click(cx.listener(|b, _, _, cx| {
+                            let t = b.chat_mut();
+                            t.project = None;
+                            t.folder = None;
+                            t.project_from_folder = false;
+                            t.mode = Mode::Ask;
+                            t.compare_model = None;
+                            t.base.clear();
+                            t.menu = "";
+                            b.save_chat();
+                            cx.notify()
+                        })),
+                )
             })
     }
     fn mode_menu(&self, cx: &mut Context<Self>) -> Div {
@@ -1482,7 +1502,11 @@ impl Board {
                     .child(icon("repo", MUTED))
                     .child(
                         label(
-                            format!("{} / {}", tree.project.name, tree.branch),
+                            format!(
+                                "{} / {}",
+                                t.folder_name().as_deref().unwrap_or(&tree.project.name),
+                                tree.branch
+                            ),
                             MUTED,
                             13.,
                         )
@@ -1490,23 +1514,14 @@ impl Board {
                         .truncate(),
                     ),
             );
+        } else if let Some(name) = t.folder_name() {
+            bar = bar.child(self.dropdown("project", name, "folder", cx));
+            if t.folder.is_some() && t.mode == Mode::Agent {
+                bar = bar.child(label("Edits in place", GOLD, 12.));
+            }
         } else if let Some(project) = &t.project {
-            let (name, glyph) = if t.project_from_folder {
-                (
-                    project
-                        .path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&project.name),
-                    "folder",
-                )
-            } else {
-                (
-                    project.name.rsplit('/').next().unwrap_or(&project.name),
-                    "repo",
-                )
-            };
-            bar = bar.child(self.dropdown("project", name.into(), glyph, cx));
+            let name = project.name.rsplit('/').next().unwrap_or(&project.name);
+            bar = bar.child(self.dropdown("project", name.into(), "repo", cx));
         } else {
             bar = bar
                 .child(self.dropdown("project", "Repo".into(), "repo", cx))
@@ -1517,7 +1532,10 @@ impl Board {
                         .child(icon("folder", MUTED))
                         .child(label("Folder", MUTED, 13.))
                         .side_tip("chat-folder", self, cx, || {
-                            tooltip_label("Connect a local repository folder", FG)
+                            tooltip_label(
+                                "Choose a folder · Agent edits non-GitHub folders directly",
+                                FG,
+                            )
                         })
                         .on_click(cx.listener(|b, _, _, cx| b.choose_chat_folder(cx))),
                 );
@@ -1556,7 +1574,7 @@ impl Board {
     }
     fn composer(&self, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
-        let mut area = col().gap(px(6.)).child(self.chat_tools(t,cx));
+        let mut area = col().gap(px(6.)).child(self.chat_tools(t, cx));
         if t.busy
             && t.tree.is_some()
             && let Some((path, plus, minus)) = t.live.current_file(&t.partial.details)
@@ -1825,6 +1843,18 @@ impl Board {
             .child(
                 col()
                     .when(!t.busy, |el| el.child(self.context_bar(t, cx)))
+                    .when(t.busy, |el| {
+                        el.when_some(t.folder_name(), |el, name| {
+                            el.child(
+                                row()
+                                    .gap(px(6.))
+                                    .px(px(12.))
+                                    .py(px(4.))
+                                    .child(icon("folder", MUTED))
+                                    .child(label(name, FG, 13.).truncate()),
+                            )
+                        })
+                    })
                     .child(compose),
             );
         col().child(
@@ -1992,8 +2022,8 @@ impl Board {
             .child(info)
             .when(!has_work, |el| {
                 el.when(chat.busy, |el| el.child(dot(self.accent.light)))
-                    .when_some(chat.project.as_ref(), |el, p| {
-                        el.child(label(p.name.clone(), DIM, 12.).max_w(px(180.)).truncate())
+                    .when_some(chat.worktree_label(), |el, name| {
+                        el.child(label(name, DIM, 12.).max_w(px(180.)).truncate())
                     })
             })
             .when_some(chat.tree.as_ref(), |el, tree| {

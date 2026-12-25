@@ -84,7 +84,14 @@ impl Thread {
     pub(super) fn worktree_label(&self) -> Option<String> {
         self.tree
             .as_ref()
-            .map(|tree| format!("{}  /  {}", tree.project.name, tree.branch))
+            .map(|tree| {
+                format!(
+                    "{}  /  {}",
+                    self.folder_name().as_deref().unwrap_or(&tree.project.name),
+                    tree.branch
+                )
+            })
+            .or_else(|| self.folder_name())
             .or_else(|| self.project.as_ref().map(|p| p.name.clone()))
     }
 

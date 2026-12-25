@@ -512,6 +512,7 @@ impl State {
             }
         }
         let draft = &self.draft;
+        (&draft.folder, draft.project_from_folder).hash(&mut hasher);
         (&draft.links, &draft.provider, &draft.model).hash(&mut hasher);
         (draft.mode as u8, &draft.compare_model, &draft.base).hash(&mut hasher);
         if let Some(project) = &draft.project {

@@ -299,7 +299,13 @@ and cached image downloads. Authenticated downloads stay in memory.
 ## Chat and local agents
 
 1. Enable a signed-in provider under **Settings → AI**.
-2. In **Settings → Repositories**, locate a trusted checkout, scan a parent
+2. For a local folder, choose **Folder** in Chat. The composer shows the folder
+   name. Open its menu to see the full path, change folders or clear the selection.
+   In a folder without a recognized GitHub origin, **Agent edits files directly**
+   in the selected directory. No Git setup is required. Ask and Plan stay read-only.
+   GitHub worktrees, checkpoints and publishing require a connected repository.
+
+   For a GitHub repository, in **Settings → Repositories**, locate a trusted checkout, scan a parent
    directory or clone an `owner/repository` into a selected folder. Diffy
    recognizes GitHub HTTPS and SSH origins. Git clone and push use the local
    Git installation and its configured credentials. Multiple checkouts of
@@ -340,7 +346,7 @@ and cached image downloads. Authenticated downloads stay in memory.
    Check the folder in **Repo** before sending. This dropdown lists local
    checkouts connected in Settings. Select **Clear repository** to work with
    attached context alone. The model dropdown groups models by provider.
-4. New chats default to **Agent** and require a connected repository in
+4. New chats default to **Agent** and require a folder or connected repository in
    that mode. Choose **Ask** or **Plan** in the mode dropdown for read-only
    work without a checkout. Each conversation remembers its selected mode.
 5. Send with **Ctrl+Enter**. The first message opens a tab. Closing it keeps
@@ -425,7 +431,7 @@ chat with the issue attached. Diffy preselects the repository when exactly
 one local checkout matches. Review the prompt, choose a model and send with
 **Ctrl + Enter**. Your existing chat draft stays separate.
 
-**Ask** and **Plan** request read-only operation. **Agent** creates a linked
+**Ask** and **Plan** request read-only operation. For connected repositories, **Agent** creates a linked
 Git worktree under the local application data directory in
 `Diffy/worktrees`. Issue builds use names like
 `feature/452-test-login-and-recovery-pages` or `fix/453-login-timeout`.

@@ -33,7 +33,8 @@ const INVALID: &str = "Invalid task split. No chats started. Specify 2–8 indep
 
 impl Scope {
     pub fn new(thread: &Thread, prompt: &str) -> Option<Self> {
-        if thread.mode != Mode::Agent
+        if thread.folder.is_some()
+            || thread.mode != Mode::Agent
             || thread.parent.is_some()
             || !thread.target_pr.is_empty()
             || !thread.origin_issue.is_empty()

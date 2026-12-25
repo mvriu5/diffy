@@ -16,16 +16,11 @@ fn permitted(path: &str) -> bool {
 }
 fn picture(path: &str, b: &Board) -> Div {
     let t = b.conversation();
-    let image = t
-        .tree
-        .as_ref()
-        .map(|t| &t.path)
-        .or_else(|| t.project.as_ref().map(|p| &p.path))
-        .and_then(|root| {
-            let root = root.canonicalize().ok()?;
-            let file = root.join(path).canonicalize().ok()?;
-            (file.starts_with(root) && file.is_file()).then_some(file)
-        });
+    let image = t.workspace_root().and_then(|root| {
+        let root = root.canonicalize().ok()?;
+        let file = root.join(path).canonicalize().ok()?;
+        (file.starts_with(root) && file.is_file()).then_some(file)
+    });
     let frame = row()
         .size_full()
         .justify_center()

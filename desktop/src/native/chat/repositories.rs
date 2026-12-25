@@ -1,4 +1,128 @@
 use super::*;
+/// The chat picker accepts a directory even when GitHub integration is unavailable.
+/// The repository settings picker still requires a verified GitHub origin.
+fn chat_folder(path: &Path) -> Result<Vec<Project>> {
+    check_folder(path)?;
+    Ok(projects::inspect(path).ok().into_iter().collect())
+}
+
+pub(super) fn check_folder(path: &Path) -> Result<()> {
+    if !path.is_absolute() || !path.is_dir() || std::fs::read_dir(path).is_err() {
+        return Err("The selected folder is unavailable. Choose another folder.");
+    }
+    Ok(())
+}
+
+impl Thread {
+    pub(super) fn workspace_root(&self) -> Option<&PathBuf> {
+        self.tree
+            .as_ref()
+            .map(|w| &w.path)
+            .or_else(|| self.project.as_ref().map(|p| &p.path))
+            .or(self.folder.as_ref())
+    }
+
+    pub(super) fn folder_name(&self) -> Option<String> {
+        let path = self.folder.as_ref().or_else(|| {
+            self.project
+                .as_ref()
+                .filter(|_| self.project_from_folder)
+                .map(|p| &p.path)
+        })?;
+        Some(
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
+    fn select_folder(&mut self, path: PathBuf, project: Option<Project>) {
+        if self.project != project || (project.is_none() && self.folder.as_ref() != Some(&path)) {
+            self.base.clear();
+        }
+        self.folder = project.is_none().then_some(path);
+        if self.folder.is_some() {
+            self.compare_model = None;
+        }
+        self.project = project;
+        self.project_from_folder = true;
+        self.notice.clear();
+    }
+
+    pub(super) fn validate_workspace(&self, projects: &[Project]) -> Result<()> {
+        if self.folder.is_some() {
+            if self.project.is_some()
+                || self.tree.is_some()
+                || !self.target_pr.is_empty()
+                || self.agent_review
+                || self.comparison.is_some()
+            {
+                return Err(
+                    "This task requires a connected repository. Select it or start a new folder chat.",
+                );
+            }
+        } else if self.mode == Mode::Agent && self.project.is_none() {
+            return Err("Choose a folder or a connected repository for Agent mode.");
+        }
+        if let Some(p) = &self.project
+            && !projects.contains(p)
+        {
+            return Err("This repository was disconnected. Reconnect it or select another folder.");
+        }
+        Ok(())
+    }
+}
+#[test]
+fn agent_accepts_plain_folders_and_restores_their_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Meine Entwürfe");
+    std::fs::create_dir(&path).unwrap();
+    let mut t = Thread::default();
+    assert!(t.validate_workspace(&[]).is_err());
+    let candidates = chat_folder(&path).unwrap();
+    assert!(candidates.is_empty());
+    t.select_folder(path.clone(), candidates.into_iter().next());
+    assert!(t.validate_workspace(&[]).is_ok());
+    assert_eq!(t.workspace_root(), Some(&path));
+    assert_eq!(t.folder_name().as_deref(), Some("Meine Entwürfe"));
+    assert!(t.project.is_none() && t.tree.is_none() && !path.join(".git").exists());
+    let restored: Thread = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+    assert_eq!(restored.worktree_label(), t.folder_name());
+    assert_eq!(restored.workspace_root(), Some(&path));
+    std::fs::remove_dir(&path).unwrap();
+    assert!(check_folder(&path).is_err());
+}
+
+#[test]
+fn local_git_without_origin_is_a_folder_but_github_keeps_worktrees() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    projects::git(root, &["init", "-b", "main"]).unwrap();
+    assert!(chat_folder(root).unwrap().is_empty());
+    projects::git(
+        root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    )
+    .unwrap();
+    let projects = chat_folder(root).unwrap();
+    let mut t = Thread::default();
+    t.select_folder(root.to_owned(), projects.first().cloned());
+    assert!(t.folder.is_none());
+    assert_eq!(t.project.as_ref().unwrap().name, "example/project");
+    assert!(t.validate_workspace(&[]).is_err());
+    assert!(t.validate_workspace(&projects).is_ok());
+    assert_eq!(
+        t.folder_name().unwrap(),
+        root.file_name().unwrap().to_string_lossy()
+    );
+}
+
 #[derive(Clone)]
 enum Pick {
     Locate(Option<String>),
@@ -33,6 +157,7 @@ impl Board {
                 .and_then(|v| v.ok())
                 .flatten()
                 .and_then(|v| v.into_iter().next());
+            let selected_path = folder.clone();
             let result = if let Some(path) = folder {
                 let _ = this.update(cx, |b, cx| {
                     b.chat.status = "Checking repositories…".into();
@@ -41,6 +166,7 @@ impl Board {
                 Some(
                     cx.background_spawn(async move {
                         match how {
+                            Pick::Locate(None) if chat_id.is_some() => chat_folder(&path),
                             Pick::Scan => projects::scan(&path),
                             Pick::Locate(expected) => projects::inspect(&path).and_then(|p| {
                                 if expected.is_some_and(|name| !name.eq_ignore_ascii_case(&p.name))
@@ -70,12 +196,9 @@ impl Board {
                     if t.id == id && !t.busy && t.tree.is_none() {
                         match &result {
                             Some(Ok(list)) => {
-                                if t.project.as_ref() != list.first() {
-                                    t.base.clear();
+                                if let Some(path) = selected_path {
+                                    t.select_folder(path, list.first().cloned());
                                 }
-                                t.project = list.first().cloned();
-                                t.project_from_folder = t.project.is_some();
-                                t.notice.clear();
                             }
                             Some(Err(e)) => t.notice = (*e).into(),
                             None => {}
@@ -91,7 +214,11 @@ impl Board {
                             b.chat.store.projects.retain(|old| old.path != p.path);
                             b.chat.store.projects.push(p);
                         }
-                        b.chat.status = format!("{n} local repositories verified.");
+                        b.chat.status = if n == 0 && chat_id.is_some() {
+                            String::new()
+                        } else {
+                            format!("{n} local repositories verified.")
+                        };
                         b.chat.repo_name.clear();
                         b.save_chat();
                     }

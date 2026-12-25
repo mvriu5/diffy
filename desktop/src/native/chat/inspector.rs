@@ -392,6 +392,11 @@ impl Board {
                 if let Some((input, output)) = info.tokens {
                     list = list.child(field("Tokens", format!("{input} in · {output} out")));
                 }
+                if let Some(path) = &t.folder {
+                    list = list
+                        .child(section("Workspace"))
+                        .child(field("Local folder", path.display().to_string()));
+                }
                 if let Some(project) = &t.project {
                     list = list
                         .child(section("Workspace"))

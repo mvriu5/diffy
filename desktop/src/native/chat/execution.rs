@@ -85,6 +85,7 @@ impl Board {
         let files = t.files.clone();
         let mode = if coordinate { Mode::Ask } else { t.mode };
         let project = t.project.clone();
+        let folder = t.folder.clone();
         let mut start_issue = project
             .as_ref()
             .filter(|_| write && t.pushed.is_empty() && t.pr.is_empty() && t.target_pr.is_empty())
@@ -150,6 +151,9 @@ impl Board {
             let mut snapshot = context::Feedback::new();
             let mut review = None;
             let run = || -> Result<ai::chat_cli::Progress> {
+                if let Some(path) = &folder {
+                    repositories::check_folder(path)?;
+                }
                 let verified = ai::chat_cli::verify(&provider, &model)?;
                 if draft_review {
                     review = Some(agent_review::Source::load(&client, &target_pr)?);
@@ -159,6 +163,7 @@ impl Board {
                     &client,
                     &data,
                     context::Sources {
+                        local_folder: folder.is_some(),
                         review: review.as_ref(),
                         github: github.as_ref(),
                         issue_branch: issue_branch.as_mut(),
@@ -181,8 +186,7 @@ impl Board {
                 if let Some(p) = &project {
                     p.check()?;
                 }
-                if (write || (agent_review && project.is_some())) && tree.is_none() {
-                    let project = project.as_ref().unwrap();
+                if (write || agent_review) && tree.is_none() && let Some(project) = &project {
                     let merge = if target_pr.is_empty() {
                         None
                     } else {
@@ -219,7 +223,7 @@ impl Board {
                     w.check()?;
                     Some(w.path.clone())
                 } else {
-                    project.map(|p| p.path)
+                    project.map(|p| p.path).or(folder)
                 };
                 if write
                     && let Some(w) = &tree

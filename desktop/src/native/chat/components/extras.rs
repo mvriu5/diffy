@@ -122,10 +122,7 @@ impl MapCard {
                         .on_click(cx.listener(move |b, _, _, cx| {
                             let t = b.conversation();
                             let result = t
-                                .tree
-                                .as_ref()
-                                .map(|x| &x.path)
-                                .or_else(|| t.project.as_ref().map(|x| &x.path))
+                                .workspace_root()
                                 .and_then(|root| {
                                     let root = root.canonicalize().ok()?;
                                     let p = root.join(&file).canonicalize().ok()?;

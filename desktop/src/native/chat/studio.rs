@@ -473,6 +473,8 @@ impl Board {
             }),
             title: title(&format!("Branch · {}", t.title)),
             project: t.project.clone(),
+            folder: t.folder.clone(),
+            project_from_folder: t.project_from_folder,
             links: t.links.clone(),
             model: t.model.clone(),
             provider: t.provider.clone(),

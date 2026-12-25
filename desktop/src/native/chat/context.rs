@@ -418,6 +418,7 @@ fn review_feedback(
 }
 
 pub(super) struct Sources<'a> {
+    pub local_folder: bool,
     pub issue_branch: Option<&'a mut IssueBranch>,
     pub review: Option<&'a agent_review::Source>,
     pub github: Option<&'a github::Snapshot>,
@@ -437,6 +438,7 @@ pub(super) fn prepare(
     cancel: &AtomicBool,
 ) -> Result<String> {
     let Sources {
+        local_folder,
         mut issue_branch,
         review,
         github,
@@ -491,7 +493,7 @@ pub(super) fn prepare(
             json!({"source":display(link),"excerpt":excerpt(&insights::filtered(&raw),budget)}),
         );
     }
-    let mut prompt = build_prompt(docs, turns, mode)?;
+    let mut prompt = build_prompt(docs, turns, mode, local_folder)?;
     if !selected.is_empty() && mode == Mode::Agent {
         prompt.push_str(r#"
 
@@ -520,7 +522,7 @@ pub(super) fn reported_fixes(progress: &mut ai::chat_cli::Progress, snapshot: &m
     let end = progress.text.trim_end().len() - last.len();
     progress.text.truncate(end);
 }
-fn build_prompt(docs: Vec<V>, turns: &[Turn], mode: Mode) -> Result<String> {
+fn build_prompt(docs: Vec<V>, turns: &[Turn], mode: Mode, local_folder: bool) -> Result<String> {
     let Some((request, previous)) = turns.split_last().filter(|(t, _)| t.user) else {
         return Err("Missing current user message.");
     };
@@ -542,6 +544,9 @@ fn build_prompt(docs: Vec<V>, turns: &[Turn], mode: Mode) -> Result<String> {
         Mode::Plan => {
             "Make a concrete implementation plan with files, risks and tests. Read only. Do not modify anything."
         }
+        Mode::Agent if local_folder => {
+            "Work directly inside the selected local folder, which is your working directory. Edits affect the user's files immediately. No isolated worktree or GitHub repository is provided. Keep changes inside this folder, preserve unrelated edits, and do not initialize Git, commit, push, switch branches or create pull requests. Implement the request and run relevant checks when available. Report changes and actual test results."
+        }
         Mode::Agent => {
             "Work inside the designated worktree only. Implement the request. Use the shell to run the project's typecheck, lint and tests when available, one command at a time from the worktree root. Use the project's package manager. If dependencies are missing, install them from the lockfile (for example npm ci) without changing manifests or lockfiles, then retry the affected checks. Report failed or unavailable checks accurately. Summarize changes and actual test results. For an explicit merge or conflict resolution request, use diffy_merge_start only if no merge is open, edit conflicting files and use diffy_merge_finish to commit the reviewed merge locally. If these tools are unavailable leave the merge for Diffy. Never make other commits, push, create a PR or change branches. Diffy handles publishing separately."
         }
@@ -552,6 +557,23 @@ fn build_prompt(docs: Vec<V>, turns: &[Turn], mode: Mode) -> Result<String> {
         json!({"sources":docs,"conversation":history}),
         request.text
     ))
+}
+#[test]
+fn folder_agent_instructions_distinguish_direct_changes_from_worktrees() {
+    let turns = [Turn::request("Create a file".into(), &[], &[])];
+    let local = build_prompt(vec![], &turns, Mode::Agent, true).unwrap();
+    assert!(local.contains("selected local folder"));
+    assert!(!local.contains("designated worktree only"));
+    assert!(
+        build_prompt(vec![], &turns, Mode::Agent, false)
+            .unwrap()
+            .contains("designated worktree only")
+    );
+    assert!(
+        build_prompt(vec![], &turns, Mode::Ask, true)
+            .unwrap()
+            .contains("Read only")
+    );
 }
 #[test]
 fn feedback_only_includes_current_open_threads() {
@@ -606,11 +628,11 @@ fn latest_request_is_separate_from_multilingual_context() {
         },
     ];
     for mode in [Mode::Ask, Mode::Plan, Mode::Agent] {
-        let prompt = build_prompt(vec![json!("Guten Tag")], &turns, mode).unwrap();
+        let prompt = build_prompt(vec![json!("Guten Tag")], &turns, mode, false).unwrap();
         assert!(prompt.ends_with("Current request:\nExplain the change"));
         assert_eq!(prompt.matches("Explain the change").count(), 1);
         assert!(prompt.contains("answer English questions in English"));
-        assert!(build_prompt(vec![], &turns[..1], mode).is_err());
+        assert!(build_prompt(vec![], &turns[..1], mode, false).is_err());
     }
 }
 

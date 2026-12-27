@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn temporary_chats_are_excluded_from_tab_restore_and_active_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tabs.json");
+    let mut tabs = Tabs::load(path.clone());
+    tabs.chat(1, "Saved".into());
+    tabs.mark_temporary(2);
+    tabs.chat(2, "Private".into());
+    tabs.chat(3, "Latest".into());
+    tabs.save(4).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("Private"));
+    let restored = Tabs::load(path);
+    assert_eq!(restored.pages.len(), 2);
+    assert_eq!(restored.chat_id(), Some(3));
+}
+
+#[test]
 fn reopening_a_loading_page_reuses_the_request_unless_revision_changed() {
     let mut tabs = Tabs::default();
     let target = Target::parse("https://github.com/org/project/pull/42").unwrap();

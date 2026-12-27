@@ -124,6 +124,15 @@ impl Thread {
         if self.busy {
             return (1, "Running Git", 0x54a7ff);
         }
+        if self.batch.is_some() && !self.needs_attention {
+            return (1, "Waiting for group", 0x54a7ff);
+        }
+        if self.delegated
+            && (self.outcome == Some(false)
+                || self.turns.last().is_some_and(|turn| turn.interrupted))
+        {
+            return (0, self.child_status(), GOLD);
+        }
         if self.needs_attention
             || self.live.error.is_some()
             || (self.turns.is_empty() && !self.prompt.is_empty())
@@ -150,10 +159,9 @@ impl Thread {
 }
 impl State {
     pub(crate) fn has_running_agent(&self) -> bool {
-        self.store
-            .threads
-            .iter()
-            .any(|t| t.mode == Mode::Agent && t.cancel.is_some())
+        self.store.threads.iter().any(|t| {
+            (t.mode == Mode::Agent || t.researcher || t.batch.is_some()) && t.cancel.is_some()
+        })
     }
 }
 impl Board {

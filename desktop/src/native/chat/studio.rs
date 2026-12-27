@@ -465,29 +465,12 @@ impl Board {
     }
 }
 impl Board {
-    fn fork_at(&mut self, id: u64, i: usize, edit: bool, cx: &mut Context<Self>) {
+    fn fork_at(&mut self, id: u64, i: usize, cx: &mut Context<Self>) {
         let Some(t) = self.chat.get(id) else { return };
-        let Some(turn) = t.turns.get(i) else { return };
-        let thread = Thread {
-            parent: Some(delegation::Parent {
-                id,
-                turn: i + usize::from(!edit),
-            }),
-            title: title(&format!("Branch · {}", t.title)),
-            project: t.project.clone(),
-            folder: t.folder.clone(),
-            project_from_folder: t.project_from_folder,
-            links: t.links.clone(),
-            model: t.model.clone(),
-            provider: t.provider.clone(),
-            mode: t.mode,
-            prompt: if edit {
-                turn.text.clone()
-            } else {
-                String::new()
-            },
-            ..Default::default()
-        };
+        if i >= t.turns.len() {
+            return;
+        }
+        let thread = self.chat.fork_snapshot(id, i + 1);
         self.start_thread(thread);
         self.save_chat();
         self.autofocus = Some(Field::Prompt);
@@ -495,46 +478,51 @@ impl Board {
     }
     pub(super) fn turn_tools(&self, t: &Thread, i: usize, cx: &mut Context<Self>) -> Div {
         let id = t.id;
-        let turn = &t.turns[i];
+        let key = format!("copy-message-{id}-{i}");
         let mut tools = row()
             .gap(px(2.))
+            .flex_none()
             .invisible()
-            .group_hover(format!("turn-{id}-{i}"), |s| s.visible());
-        for (edit, glyph, tip) in [
-            (false, "branch", "Branch from here"),
-            (true, "pencil", "Edit in a new branch"),
+            .group_hover(format!("turn-{id}-{i}"), |s| s.visible())
+            .child(
+                self.copy_button(
+                    key.clone(),
+                    t.turns[i].text.clone(),
+                    gpui::SharedString::from(key.clone()),
+                    cx,
+                )
+                .side_tip(key, self, cx, || tooltip_label("Copy message", FG)),
+            );
+        for (glyph, tip) in [
+            ("branch", "Branch from here"),
+            ("reply", "Reply to message"),
         ] {
-            if edit && !turn.user {
-                continue;
-            }
-            let key = format!("fork-{id}-{i}-{edit}");
+            let key = format!("{glyph}-{id}-{i}");
             tools = tools.child(
                 ghost()
-                    .size(px(24.))
+                    .size(px(26.))
                     .px_0()
                     .justify_center()
                     .id(gpui::SharedString::from(key.clone()))
                     .child(icon(glyph, DIM))
                     .side_tip(key, self, cx, move || tooltip_label(tip, FG))
-                    .on_click(cx.listener(move |b, _, _, cx| b.fork_at(id, i, edit, cx))),
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        if b.conversation().id != id {
+                            return;
+                        }
+                        if glyph == "branch" {
+                            b.fork_at(id, i, cx);
+                        } else {
+                            b.chat_mut().reply_to = Some(i);
+                            b.text_sel = None;
+                            b.autofocus = Some(Field::Prompt);
+                            b.save_chat();
+                            cx.notify();
+                        }
+                    })),
             );
         }
-        tools.child(self.pin_button(t, i, cx)).child(
-            ghost()
-                .size(px(24.))
-                .px_0()
-                .justify_center()
-                .id(("drag-turn", i))
-                .child(icon("paperclip", DIM))
-                .cursor(gpui::CursorStyle::OpenHand)
-                .side_tip(format!("grab-{id}-{i}"), self, cx, || {
-                    tooltip_label("Drag message into prompt", FG)
-                })
-                .on_drag(
-                    flow::Source::Logs(format!("Message {}", i + 1), Arc::new(turn.text.clone())),
-                    flow::drag,
-                ),
-        )
+        tools
     }
     pub(super) fn selection_prompt(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Div> {
         let s = self
@@ -854,7 +842,6 @@ impl Board {
             .collect();
         for part in keys.chunks(keys.len().div_ceil(24).max(1)) {
             let Some(&i) = part.iter().max_by_key(|&&i| match t.marker(i).0 {
-                "Pinned" => 5,
                 "Error" | "Decision" => 4,
                 _ if active == Some(i) => 3,
                 "Prompt" => 2,

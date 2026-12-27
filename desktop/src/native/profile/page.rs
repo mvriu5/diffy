@@ -1,29 +1,47 @@
 use super::*;
 impl Board {
-    fn sign_out(&self, unsaved: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        button(if unsaved {
+    fn switch_profile(
+        &self,
+        target: github::Session,
+        unsaved: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let local = target == github::Session::Local;
+        button(if local {
+            "Use local chat"
+        } else if self.local_profile() {
+            "Back to sign-in"
+        } else if unsaved {
             "Save drafts and sign out"
         } else {
             "Sign out"
         })
-        .id("logout")
-        .text_color(rgb(RED))
-        .on_click(cx.listener(|b, _, window, cx| {
-            if b.tabs.reviews().any(|r| r.sending) || b.item_action.busy || b.form.busy {
-                return;
-            }
-            if !b.notes.flush() || b.tabs.save(b.tab).is_err() {
-                b.profile.logout_error =
-                    Some("Could not save notes or drafts. Retry before signing out.");
+        .id(if local { "switch-local" } else { "logout" })
+        .when(!local && !self.local_profile(), |el| {
+            el.text_color(rgb(RED))
+        })
+        .on_click(cx.listener(move |b, _, window, cx| {
+            if b.tabs.reviews().any(|r| r.sending)
+                || b.item_action.busy
+                || b.form.busy
+                || b.chat.has_running_session()
+            {
+                b.profile.logout_error = Some("Finish active tasks before switching profiles.");
                 cx.notify();
                 return;
             }
-            if let Err(e) = github::set_signed_out(true) {
+            if !b.notes.flush() || !b.chat.flush() || b.tabs.save(b.tab).is_err() {
+                b.profile.logout_error =
+                    Some("Could not save notes, chats or drafts. Retry before switching profiles.");
+                cx.notify();
+                return;
+            }
+            if let Err(e) = target.save() {
                 b.profile.logout_error = Some(e);
                 cx.notify();
                 return;
             }
-            if let Some(db) = b.api.as_ref().and_then(|api| api.cache.as_ref()) {
+            if !local && let Some(db) = b.api.as_ref().and_then(|api| api.cache.as_ref()) {
                 db.forget_snapshot(data::SNAPSHOT);
                 db.forget_snapshot(profile::CACHE_KEY);
                 db.forget_snapshot(activity::COMMIT_KEY);
@@ -36,6 +54,15 @@ impl Board {
 
 impl Board {
     pub(crate) fn profile_page(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        if self.local_profile() {
+            return col()
+                .items_start()
+                .gap(px(14.))
+                .child(label("Local profile", FG, 22.).font_weight(FontWeight::SEMIBOLD))
+                .child(label("Chats, notes and tabs are stored separately from GitHub accounts. Your configured AI providers still receive the messages you send.", MUTED, 14.).whitespace_normal())
+                .child(self.switch_profile(github::Session::Disconnected, false, cx))
+                .when_some(self.profile.logout_error, |el, e| el.child(error_notice(e)));
+        }
         let viewer = &self.data.viewer;
         let login = text(viewer, "login");
         let url = format!("https://github.com/{login}");
@@ -98,7 +125,8 @@ impl Board {
                             .side_tip("profile-help", self, cx, || tooltip_label("Help", FG))
                             .on_click(cx.listener(|b, _, _, cx| b.action("help", cx))),
                     )
-                    .child(self.sign_out(unsaved, cx)),
+                    .child(self.switch_profile(github::Session::Local, unsaved, cx))
+                    .child(self.switch_profile(github::Session::Disconnected, unsaved, cx)),
             );
         let mut page = col()
             .gap(px(22.))

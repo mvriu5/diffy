@@ -1,8 +1,16 @@
+mod artifacts;
+mod branches;
+mod capabilities;
 mod checkpoints;
+mod commands;
 mod execution;
 mod git_actions;
+mod memory;
 mod prompt_history;
+mod reply;
+mod schedule;
 mod tools;
+mod workplan;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -47,9 +55,9 @@ use projects::{Project, Tree};
 
 #[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 enum Mode {
+    #[default]
     Ask,
     Plan,
-    #[default]
     Agent,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,8 +88,12 @@ impl PrTask {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Turn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_to: Option<usize>,
     #[serde(skip)]
     stored: storage::Stored,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run: Option<Box<commands::RunRecord>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     interrupted: bool,
     // Position in the following assistant response when this live message was sent.
@@ -104,14 +116,51 @@ struct Turn {
 #[serde(default)]
 pub(super) struct Thread {
     #[serde(skip_serializing_if = "Option::is_none")]
+    batch: Option<delegation::Batch>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    delegated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    researcher: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    fork_snapshot: bool,
+    #[serde(skip_serializing_if = "attachments::Library::is_empty")]
+    library: attachments::Library,
+    #[serde(skip)]
+    deferred_files: Vec<attachments::Attachment>,
+    memory: memory::ThreadMemory,
+    capabilities: ai::chat_cli::Capabilities,
+    #[serde(skip_serializing_if = "artifacts::Notebook::is_empty")]
+    artifacts: artifacts::Notebook,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule: Option<schedule::Job>,
+    #[serde(skip_serializing_if = "workplan::WorkPlan::is_empty")]
+    workplan: workplan::WorkPlan,
+    #[serde(skip)]
+    saved_partial: Option<std::time::Instant>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    running_at_save: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    keep_output: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unconfirmed_at_save: Option<usize>,
+    /// In-memory conversations never create retained chat or tab records.
+    #[serde(skip)]
+    temporary: bool,
+    #[serde(skip)]
+    side_start: Option<usize>,
+    /// The provider CLI stores its own transcript outside Diffy's chat database.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    native_sessions: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_session: Option<ai::chat_cli::sessions::Session>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<delegation::Parent>,
     id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     comparison: Option<compare::Pair>,
     title: String,
-    pinned: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pins: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_to: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     checkpoints: Vec<checkpoints::Snapshot>,
     #[serde(skip)]
@@ -176,7 +225,7 @@ pub(super) struct Thread {
     busy: bool,
     #[serde(skip)]
     reading_done: bool,
-    #[serde(skip)]
+    #[serde(default)]
     pending_input: bool,
     #[serde(skip)]
     partial: ai::chat_cli::Progress,
@@ -229,6 +278,8 @@ struct LiveInput {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct QueuedPrompt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_to: Option<usize>,
     effort: String,
     provider: String,
     model: String,
@@ -262,6 +313,11 @@ impl Thread {
         }
         Some(Turn {
             stored: Default::default(),
+            reply_to: None,
+            run: self
+                .followups
+                .as_ref()
+                .map(|_| self.record_run(&self.partial)),
             interrupted: true,
             user: false,
             text: p.text.clone(),
@@ -278,9 +334,17 @@ impl Thread {
         self.busy = false;
         self.finished = Some(std::time::Instant::now());
         self.outcome = (!stopped).then_some(success);
+        self.running_at_save = false;
+        self.unconfirmed_at_save = None;
+        self.saved_partial = None;
         self.paused_answer = None;
         if !success || stopped {
-            self.restore_queue()
+            self.restore_queue();
+            // Unconfirmed live messages precede the explicit queue. Put them
+            // back in the draft, never auto-replay a potentially delivered edit.
+            if let Some(live) = &self.followups {
+                self.restore_live(live.inbox.take_unconfirmed().len());
+            }
         }
         if !success && let Some(mut answer) = self.partial_answer() {
             answer.details = std::mem::take(&mut self.partial.details);
@@ -289,6 +353,9 @@ impl Thread {
         self.cancel = None;
         self.followups = None;
         self.partial = Default::default();
+        if !success || stopped {
+            self.refresh_search();
+        }
     }
     fn send_followup(&mut self, prompt: String, effort: String) {
         let Some(live) = &self.followups else { return };
@@ -305,9 +372,10 @@ impl Thread {
             || live.provider != self.provider
             || live.model != self.model
             || live.effort != effort
-            || !live.inbox.send(prompt.clone())
+            || !live.inbox.send(self.live_prompt(&prompt, self.reply_to))
         {
             self.queued.push_back(QueuedPrompt {
+                reply_to: self.reply_to.take(),
                 effort,
                 provider: self.provider.clone(),
                 model: self.model.clone(),
@@ -316,6 +384,7 @@ impl Thread {
         } else {
             self.studio.sent = Some(std::time::Instant::now());
             let mut turn = Turn::request(prompt, &[], &[]);
+            turn.reply_to = self.reply_to.take();
             turn.sent_at = Some((self.partial.text.len(), self.partial.steps.len()));
             self.turns.push(turn);
         }
@@ -323,18 +392,56 @@ impl Thread {
         self.notice.clear();
         self.menu = "";
     }
+    fn steer_before_queue(&mut self) {
+        let prompt = self.prompt.trim().to_owned();
+        let Some(live) = &self.followups else { return };
+        if self.stopping()
+            || prompt.is_empty()
+            || prompt.chars().count() > 16000
+            || live.provider != self.provider
+            || live.model != self.model
+            || !live.inbox.send(self.live_prompt(&prompt, self.reply_to))
+        {
+            self.notice = "Unable to steer this run. Your draft has been kept.".into();
+            return;
+        }
+        self.studio.sent = Some(std::time::Instant::now());
+        let mut turn = Turn::request(prompt, &[], &[]);
+        turn.reply_to = self.reply_to.take();
+        turn.sent_at = Some((self.partial.text.len(), self.partial.steps.len()));
+        self.turns.push(turn);
+        self.prompt.clear();
+        self.notice.clear();
+    }
+
+    fn restore_live(&mut self, count: usize) {
+        for _ in 0..count {
+            let Some(turn) = self.turns.pop_if(|t| t.user && t.sent_at.is_some()) else {
+                break;
+            };
+            if !self.prompt.is_empty() {
+                self.prompt.insert_str(0, "\n\n");
+            }
+            self.restore_prompt(&turn.text, turn.reply_to);
+        }
+        self.reply_to = self.reply_to.filter(|i| *i < self.turns.len());
+    }
 
     fn restore_queue(&mut self) {
         while let Some(next) = self.queued.pop_back() {
             if !self.prompt.is_empty() {
                 self.prompt.insert_str(0, "\n\n");
             }
-            self.prompt.insert_str(0, &next.prompt);
+            self.restore_prompt(&next.prompt, next.reply_to);
         }
     }
 
     pub(super) fn can_pick_context(&self) -> bool {
-        !self.busy && self.prompt.ends_with('@')
+        !self.busy
+            && self
+                .prompt
+                .strip_suffix('@')
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(char::is_whitespace))
     }
 
     fn has_full_access(&self, global: bool) -> bool {
@@ -343,6 +450,8 @@ impl Thread {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    #[serde(default)]
+    memory: memory::Library,
     #[serde(default)]
     efforts: std::collections::BTreeMap<String, String>,
     #[serde(default)]
@@ -519,8 +628,9 @@ impl State {
             }
         }
         for t in state.store.threads.iter_mut().chain([&mut state.draft]) {
-            if let Some(answer) = t.paused_answer.take() {
-                t.turns.push(answer)
+            if std::mem::take(&mut t.running_at_save) {
+                t.needs_attention = true;
+                t.notice = "Run interrupted. Check local changes before continuing.".into();
             }
             if !t.lost_files.is_empty()
                 && let Some(db) = &mut state.db
@@ -528,16 +638,24 @@ impl State {
                 db.forget_unsent(t.id);
             }
             t.restore_unsent();
+            if let Some(count) = t.unconfirmed_at_save.take() {
+                t.restore_live(count);
+                t.needs_attention = true;
+                t.notice = "Run interrupted. Review the restored draft and local changes before resending unconfirmed messages.".into();
+            }
+            if let Some(answer) = t.paused_answer.take() {
+                t.turns.push(answer)
+            }
         }
         state.file = file;
         state
     }
     pub(super) fn has_running_session(&self) -> bool {
-        // A Git action also owns its worktree until its result is applied.
+        // A Git action or checkpoint also owns its worktree until its result is applied.
         self.store
             .threads
             .iter()
-            .any(|t| t.busy || t.sending_review())
+            .any(|t| t.busy || t.tools.saving || t.sending_review())
     }
     #[cfg(windows)]
     pub(super) fn stop_dictation(&mut self) {
@@ -598,6 +716,7 @@ enum Action {
 }
 const SAVE_FAILED: &str = "Could not save chat history or repository mappings.";
 enum Event {
+    Checkpoint(Result<checkpoints::Snapshot>),
     ProjectStatus(bool),
     Tree(Tree),
     Baseline(worktree::Baseline),
@@ -618,11 +737,6 @@ fn title(prompt: &str) -> String {
 }
 impl Board {
     pub(super) fn read_chat(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.panel.is_empty()
-            && let Some(t) = self.chat.get_mut(id)
-        {
-            t.pending_input = false;
-        }
         if !self.chat.completed.contains(&id) {
             return;
         }
@@ -699,13 +813,13 @@ impl Board {
         self.tabs.visit(None);
         self.tab = 4;
         self.panel.clear();
-        if self.chat.draft.prompt.trim().is_empty() {
-            self.chat.draft = Thread::default();
-        }
         self.attach(url.to_owned(), cx)
     }
     fn start_thread(&mut self, mut thread: Thread) {
         thread.id = self.chat.next_id();
+        if thread.temporary {
+            self.tabs.mark_temporary(thread.id);
+        }
         self.tabs.chat(thread.id, thread.title.clone());
         self.chat.store.threads.insert(0, thread);
     }
@@ -800,6 +914,11 @@ impl Board {
         cx.notify();
     }
     fn validate_run(&self, t: &Thread, provider: &str) -> Result<()> {
+        if (t.researcher || t.schedule.is_some()) && t.mode == Mode::Agent {
+            return Err(
+                "This chat is read-only. Start a separate Agent chat to implement changes.",
+            );
+        }
         if t.tree.as_ref().is_some_and(Tree::direct) && t.mode == Mode::Agent {
             return Err("Start a separate Agent task to edit this PR in an isolated worktree.");
         }
@@ -822,6 +941,9 @@ impl Board {
             cx.notify();
             return;
         }
+        if self.chat_command(cx) || self.resume_research(cx) {
+            return;
+        }
         let t = self.conversation();
         if t.tools.saving || (t.busy && t.followups.is_none()) || t.pending_files > 0 {
             return;
@@ -838,6 +960,8 @@ impl Board {
             cx.notify();
             return;
         }
+        self.chat_mut().prepare_chat_mode();
+        let t = self.conversation();
         let (provider, model) = self.chat_model(t);
         let effort = self.chat_effort(provider, model).to_owned();
         if t.followups.is_some() {
@@ -870,12 +994,14 @@ impl Board {
         let id = t.id;
         t.provider = provider.clone();
         t.model = model.clone();
+        let reply_to = t.reply_to.take();
         t.prompt.clear();
         self.scroll_chat_end();
         self.start_run(
             id,
             api,
             QueuedPrompt {
+                reply_to,
                 effort,
                 provider,
                 model,

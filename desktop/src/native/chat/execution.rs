@@ -9,7 +9,7 @@ impl Board {
         let Some(t) = self.chat.get(id) else {
             return false;
         };
-        let Some(next) = t.queued.front() else {
+        let Some(next) = t.ready_followup() else {
             return false;
         };
         let validation = self.validate_run(t, &next.provider);
@@ -32,36 +32,58 @@ impl Board {
         request: QueuedPrompt,
         cx: &mut Context<Self>,
     ) {
+        if delegation::research_request(&request.prompt).is_some() {
+            self.begin_research(id, request, api, cx);
+            return;
+        }
+        self.run_turn(id, api, request, None, cx);
+    }
+
+    pub(super) fn run_turn(
+        &mut self,
+        id: u64,
+        api: Arc<api::Backend>,
+        request: QueuedPrompt,
+        synthesis: Option<(usize, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let summarizing = synthesis.is_some();
         let QueuedPrompt {
+            reply_to,
             effort,
             provider,
             model,
             prompt,
         } = request;
-        let lookup = self.chat.get(id).and_then(|thread| {
-            github::Lookup::detect(
-                &prompt,
-                thread.scope(),
-                &thread.links,
-                self.chat.project_names().chain(
-                    self.data
-                        .assigned
-                        .iter()
-                        .chain(&self.data.reviews)
-                        .map(|v| repo(v)),
-                ),
-            )
-        });
+        let lookup = self
+            .chat
+            .get(id)
+            .filter(|_| !summarizing && !api.is_local())
+            .and_then(|thread| {
+                github::Lookup::detect(
+                    &prompt,
+                    thread.scope(),
+                    &thread.links,
+                    self.chat.project_names().chain(
+                        self.data
+                            .assigned
+                            .iter()
+                            .chain(&self.data.reviews)
+                            .map(|v| repo(v)),
+                    ),
+                )
+            });
         self.chat.completed.remove(&id);
         let Some(t) = self.chat.get_mut(id) else {
             return;
         };
-        let delegation = if t.comparison.is_none() {
+        let delegation = if t.comparison.is_none() && !summarizing {
             delegation::Scope::new(t, &prompt)
         } else {
             None
         };
-        let coordinate = delegation.as_ref().is_some_and(|s| s.pulls.len() > 1);
+        let coordinate =
+            summarizing || t.researcher || delegation.as_ref().is_some_and(|s| s.pulls.len() > 1);
         let full = !coordinate && t.has_full_access(self.preferences.agent_full_access);
         let write = t.mode == Mode::Agent && !coordinate;
         t.started = Some(std::time::Instant::now());
@@ -74,15 +96,22 @@ impl Board {
         t.menu = "";
         t.needs_attention = false;
         t.busy = true;
+        t.running_at_save = true;
         t.reading_done = false;
         t.pending_input = false;
         t.live.confirm = None;
         t.before_run = None;
         t.diff.clear();
         t.partial.status("Bereite Anfrage vor");
-        t.turns.push(Turn::request(prompt, &t.files, &t.links));
-        let links = t.links.clone();
-        let files = t.files.clone();
+        let checkpoint_turn = (write && !t.temporary).then_some(t.turns.len());
+        if !summarizing {
+            let mut turn = Turn::request(prompt, &t.files, &t.links);
+            turn.reply_to = reply_to.filter(|i| *i < t.turns.len());
+            t.turns.push(turn);
+        }
+        let links = if summarizing { vec![] } else { t.links.clone() };
+        let files = if summarizing { vec![] } else { t.files.clone() };
+        let workplan = t.workplan.clone();
         let mode = if coordinate { Mode::Ask } else { t.mode };
         let project = t.project.clone();
         let folder = t.folder.clone();
@@ -96,22 +125,31 @@ impl Board {
             .and_then(|project| t.issue_branch(project));
         let base = t.base.trim().to_owned();
         let target_pr = t.target_pr.clone();
-        let feedback = t.feedback;
-        let agent_review = t.agent_review && !coordinate;
+        let feedback = t.feedback && !summarizing;
+        let agent_review = t.agent_review && !coordinate && !summarizing;
         let draft_review = agent_review
             && mode == Mode::Ask
             && t.review_draft.is_none()
             && links.contains(&target_pr);
-        let selected = t.selected_threads.clone();
-        if write && !selected.is_empty() {
+        let selected = if summarizing {
+            vec![]
+        } else {
+            t.selected_threads.clone()
+        };
+        if write {
             t.review_threads.clear();
         }
         let head_only = !t.resolve_conflicts;
         let mut tree = t.tree.clone();
         let generation = t.generation;
+        // Consume the resume token before saving. A failed, cancelled or interrupted
+        // run may already have appended provider events we have never displayed.
+        let previous_session = t.native_session.take();
+        let native_sessions = t.native_sessions && !t.temporary && !summarizing && !agent_review;
         let cancel = Arc::new(AtomicBool::new(false));
         t.cancel = Some(cancel.clone());
         let mut turns = self.chat.context_turns(id);
+        let memory = self.chat.memory_context(id, &turns);
         let thread = self.chat.get(id).unwrap();
         let offset = turns.len() - thread.turns.len();
         if let Some(draft) = &thread.review_draft
@@ -119,14 +157,30 @@ impl Board {
         {
             draft.append_context(&mut turn.text, &thread.review_summary);
         }
-        let guide = delegation.as_ref().map(|scope| scope.guide(coordinate)).or_else(|| {
-            self.chat.get(id)?.parent.as_ref().map(|_| {
-                format!("This is an isolated child chat. Only implement your assigned task in this worktree. Parent messages provide context about other assignments. Do not delegate further. Your PR target: {target_pr}\n")
-            })
-        });
+        let guide = if let Some((turn, reports)) = synthesis {
+            // Reuse the original question, not the dispatch notification or a synthetic user turn.
+            turns.truncate(offset.saturating_add(turn));
+            if let Some(last) = turns.last_mut()
+                && let Some((_, task)) = delegation::research_request(&last.text)
+            {
+                last.text = delegation::reader_options(task)
+                    .map_or(task, |(_, q)| q)
+                    .to_owned();
+            }
+            Some(reports)
+        } else if thread.researcher {
+            Some("You are a read-only researcher. Report findings, evidence and uncertainty for the coordinator. Do not edit or delegate further.\n".into())
+        } else if thread.delegated {
+            Some(format!(
+                "This is an isolated child chat. Only implement your assigned task in this worktree. Parent messages provide context about other assignments. Do not delegate further. Your PR target: {target_pr}\n"
+            ))
+        } else {
+            delegation.as_ref().map(|scope| scope.guide(coordinate))
+        };
         if self.chat.save().is_err() {
             let t = self.chat.get_mut(id).unwrap();
             t.busy = false;
+            t.running_at_save = false;
             t.restore_queue();
             t.cancel = None;
             t.needs_attention = true;
@@ -135,6 +189,13 @@ impl Board {
                     .into();
             cx.notify();
             return;
+        }
+        let mut capabilities = self.chat.get(id).unwrap().capabilities;
+        if summarizing || self.chat.get(id).unwrap().researcher {
+            capabilities = ai::chat_cli::Capabilities {
+                web: capabilities.web,
+                ..Default::default()
+            };
         }
         let grants = self.chat.get(id).unwrap().grants.clone();
         let followups = ai::chat_cli::Followups::default();
@@ -159,10 +220,11 @@ impl Board {
                     review = Some(agent_review::Source::load(&client, &target_pr)?);
                 }
                 let github = lookup.map(|query| query.load(&client));
-                let mut input = context::prepare(
+                let (mut input, mut resumed_input) = context::prepare(
                     &client,
                     &data,
                     context::Sources {
+                        memory: &memory,
                         local_folder: folder.is_some(),
                         review: review.as_ref(),
                         github: github.as_ref(),
@@ -177,8 +239,12 @@ impl Board {
                     mode,
                     &cancel,
                 )?;
+                let plan_context = workplan.context()?;
+                input.insert_str(0, &plan_context);
+                resumed_input.insert_str(0, &plan_context);
                 if let Some(guide) = guide {
                     input.insert_str(0, &guide);
+                    resumed_input.insert_str(0, &guide);
                 }
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Stopped.");
@@ -225,6 +291,11 @@ impl Board {
                 } else {
                     project.map(|p| p.path).or(folder)
                 };
+                if let (Some(turn), Some(w)) = (checkpoint_turn, tree.as_ref())
+                    && !w.direct() && !w.merging()
+                {
+                    let _ = tx.try_send(Event::Checkpoint(checkpoints::automatic(w, turn)));
+                }
                 if write
                     && let Some(w) = &tree
                     && let Ok(before) = worktree::baseline(w)
@@ -242,8 +313,23 @@ impl Board {
                     let _ = tx.try_send(Event::Text(with_cards(Default::default())));
                 }
                 let mut status_job = None;
+                let session = native_sessions.then(|| {
+                    ai::chat_cli::sessions::Scope {
+                        chat: id,
+                        generation,
+                        provider: provider.clone(),
+                        model: model.clone(),
+                        mode: format!("{mode:?}"),
+                        cwd: cwd.clone(),
+                        full,
+                        git_tools: tree.is_some() && write && !full,
+                        capabilities,
+                    }.request(previous_session, resumed_input)
+                });
                 let answer = ai::chat_cli::chat(
                     ai::chat_cli::Invocation {
+                        session,
+                        capabilities,
                         effort,
                         grants: Some(grants),
                         git_tools: tree.filter(|_| write && !full).map(|w| {
@@ -310,7 +396,7 @@ impl Board {
             };
             let mut result = run();
             if write
-                && !selected.is_empty()
+                && feedback
                 && let Ok(progress) = &mut result
             {
                 context::reported_fixes(progress, &mut snapshot);
@@ -351,6 +437,7 @@ impl Board {
                                 }
                                 t.tree = Some(tree);
                             }
+                            Event::Checkpoint(result) => t.record_checkpoint(result),
                             Event::Baseline(before) => {
                                 t.before_run = Some(before);
                                 persist = false;
@@ -358,8 +445,7 @@ impl Board {
                             Event::Text(s) => {
                                 text_only = s.permission.is_none()
                                     && t.partial.permission.is_none()
-                                    && !t.paused()
-                                    && t.paused_answer.is_none();
+                                    && !t.paused();
                                 if t.new_permission(&s) {
                                     cx.emit(attention::InputNeeded(id));
                                 }
@@ -368,9 +454,10 @@ impl Board {
                                     t.inspector.update_components(&s.text, true);
                                 }
                                 t.partial = s;
-                                persist = t.paused() || t.paused_answer.is_some();
+                                persist = t.saved_partial.is_none_or(|at| at.elapsed().as_secs() >= 5);
                                 if persist {
-                                    t.paused_answer = if t.paused() { t.partial_answer() } else { None };
+                                    t.paused_answer = t.partial_answer();
+                                    t.saved_partial = Some(std::time::Instant::now());
                                 }
                             }
                             Event::Done(mut result, snapshot, draft) => {
@@ -395,6 +482,16 @@ impl Board {
                                 }
                                 let t = b.chat.get_mut(id).unwrap();
                                 let stopped = t.stopping();
+                                if !stopped && !children.is_empty() && let Some(live) = &t.followups {
+                                    let request = QueuedPrompt {
+                                        reply_to: None,
+                                        provider: live.provider.clone(),
+                                        model: live.model.clone(),
+                                        effort: live.effort.clone(),
+                                        prompt: String::new(),
+                                    };
+                                    t.batch = Some(delegation::Batch::new(&children, t.turns.len(), request));
+                                }
                                 t.passed_tests=result.as_ref().is_ok_and(|p|p.tests[0]>0 && p.tests[1]==0);
                                 t.expanded_activity.retain(|(turn,_)|*turn<t.turns.len());
                                 if let Some(pair)=&mut t.comparison {
@@ -403,9 +500,17 @@ impl Board {
                                 }
                                 t.inspector
                                     .finish(result.as_ref().map_or(&t.partial.info, |p| &p.info));
+                                t.workplan.remember_plan(result.as_ref().map_or(&t.partial.plan, |p| &p.plan));
+                                let run = t.record_run(result.as_ref().unwrap_or(&t.partial));
                                 t.end_session(result.is_ok());
                                 match result {
                                     Ok(text) => {
+                                        if summarizing && !stopped {
+                                            t.batch = None;
+                                        }
+                                        if !stopped && t.native_sessions && children.is_empty() {
+                                            t.native_session = text.session.clone();
+                                        }
                                         if let Some(mut draft) = draft {
                                             draft.turn = t.turns.len();
                                             t.review_summary = std::mem::take(&mut draft.summary);
@@ -419,12 +524,16 @@ impl Board {
                                         if write && t.feedback {
                                             t.review_threads = snapshot;
                                         }
-                                        t.files.clear();
+                                        if !summarizing {
+                                            t.remember_last_attachments();
+                                        }
                                         if !text.failed.is_empty() {
                                             t.tools.errors.push(t.turns.len());
                                         }
                                         t.turns.push(Turn {
                                             stored: Default::default(),
+            reply_to: None,
+                                            run: Some(run),
                                             interrupted: false,
                                             sent_at: None,
                                             components: Arc::new(document).into(),
@@ -437,7 +546,15 @@ impl Board {
                                         });
                                         t.refresh_search();
                                         if !stopped {
-                                            b.launch_children(children, api.clone(), cx);
+                                            if !children.is_empty() {
+                                                t.outcome = None;
+                                                b.launch_children(children, api.clone(), cx);
+                                                b.save_chat();
+                                                cx.notify();
+                                                return;
+                                            }
+                                            // A later conversation in a former child is independent.
+                                            let delegated = b.chat.active_group(id).is_some();
                                             if b.start_next_run(id, api.clone(), cx) {
                                                 return;
                                             }
@@ -445,13 +562,13 @@ impl Board {
                                             if needs_input {
                                                 cx.emit(attention::InputNeeded(id));
                                             }
-                                            if !b.preferences.muted.contains("chat-done") {
+                                            if !delegated && !b.preferences.muted.contains("chat-done") {
                                                 b.chat.completed.insert(id);
                                                 if !needs_input {
                                                     b.notify_chat(id, toasts::Kind::Reply);
                                                 }
                                             }
-                                            if b.preferences.chat_sound && !needs_input {
+                                            if !delegated && b.preferences.chat_sound && !needs_input {
                                                 notifications::sound();
                                             }
                                         }
@@ -462,6 +579,7 @@ impl Board {
                                         if stopped { t.notice.clear() } else { t.notice = e.into() }
                                     }
                                 }
+                                b.after_child(id, cx);
                             }
                         }
                         if persist {

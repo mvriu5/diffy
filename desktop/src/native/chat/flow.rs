@@ -117,6 +117,10 @@ impl Thread {
             return;
         }
         let (a, b) = (&self.queued[i], &self.queued[i + 1]);
+        if a.reply_to != b.reply_to {
+            self.notice = "Only messages replying to the same source can be merged.".into();
+            return;
+        }
         if (a.provider.as_str(), &a.model, &a.effort) != (b.provider.as_str(), &b.model, &b.effort)
         {
             self.notice = "Choose messages with the same model and effort.".into();
@@ -291,18 +295,22 @@ impl Board {
             Source::Chat(id) => {
                 let Some(t) = self.chat.get(*id) else { return };
                 let mut lines = vec![];
-                let mut budget = 100_000;
+                let mut budget = 480_000;
                 for turn in t.turns.iter().rev() {
                     let line = format!(
                         "{}: {}",
                         if turn.user { "User" } else { "Assistant" },
                         turn.text
                     );
-                    if line.len() > budget {
+                    if line.len() + 2 > budget {
+                        if lines.is_empty() {
+                            // A single large answer must not displace the whole transcript.
+                            lines.push(attachments::excerpt(&line, 110_000));
+                        }
                         lines.push("[earlier messages omitted]".into());
                         break;
                     }
-                    budget -= line.len();
+                    budget -= line.len() + 2;
                     lines.push(line);
                 }
                 lines.reverse();
@@ -318,22 +326,31 @@ impl Board {
             }
         }
         let t = self.chat_mut();
-        if t.busy {
-            t.notice = "Wait until this run finishes to attach context.".into();
-        } else if let Ok(link) = data {
-            return self.attach(link, cx);
+        if let Ok(link) = data {
+            if !t.busy {
+                return self.attach(link, cx);
+            }
+            t.notice = "Wait until this run finishes to attach GitHub context.".into();
         } else if let Err((name, body)) = data {
-            if t.links.len() + t.pending_files + t.files.len() >= 8
-                || body.len() > 512000
-                || body.trim().is_empty()
-            {
+            let count = if t.busy {
+                t.deferred_files.len()
+            } else {
+                t.links.len() + t.files.len()
+            };
+            if count + t.pending_files >= 8 || body.len() > 512000 || body.trim().is_empty() {
                 t.notice = "Attach up to eight non-empty sources, each under 500 KB.".into();
             } else {
                 t.studio.attached = Some(Instant::now());
-                t.files.push(attachments::Attachment {
+                let file = attachments::Attachment {
                     name,
                     data: attachments::Data::Text(Arc::new(body)),
-                });
+                };
+                if t.busy {
+                    t.deferred_files.push(file);
+                    t.library.open = true;
+                } else {
+                    t.files.push(file);
+                }
                 t.notice.clear();
                 self.autofocus = Some(Field::Prompt);
             }
@@ -347,6 +364,7 @@ impl Board {
         self.panel.clear();
         let mut t = Thread {
             title: "Explain selection".into(),
+            temporary: self.conversation().temporary,
             mode: Mode::Ask,
             ..Default::default()
         };
@@ -360,9 +378,13 @@ impl Board {
         cx.notify();
     }
     pub(super) fn enqueue(&mut self, cx: &mut Context<Self>) {
+        if self.chat_command(cx) {
+            return;
+        }
         let t = self.conversation();
         let (p, m) = self.chat_model(t);
         let q = QueuedPrompt {
+            reply_to: t.reply_to,
             prompt: t.prompt.trim().into(),
             model: m.into(),
             provider: p.into(),
@@ -376,6 +398,7 @@ impl Board {
             t.notice = "Queue a message of 1–16,000 characters.".into()
         } else {
             t.queued.push_back(q);
+            t.reply_to = None;
             t.prompt.clear();
             t.notice.clear();
             self.scroll_chat_end()
@@ -411,17 +434,17 @@ impl Board {
                     match n {
                         0 => t.reorder(i, 0),
                         1 => {
-                            if !t.prompt.is_empty() {
+                            if !t.prompt.is_empty() || t.reply_to.is_some() {
                                 t.notice =
                                     "Clear the composer before editing a queued message.".into()
                             } else {
                                 let q = t.queued.remove(i).unwrap();
+                                t.reply_to = q.reply_to;
                                 t.prompt = q.prompt;
                                 t.provider = q.provider;
                                 t.model = q.model;
                                 t.notice =
-                                    "Editing · Queue again to schedule, or Send to steer now."
-                                        .into();
+                                    "Editing · Send follows any remaining queued messages.".into();
                                 b.autofocus = Some(Field::Prompt)
                             }
                         }
@@ -432,13 +455,18 @@ impl Board {
             ));
         }
         let accent = self.accent;
-        let card = col().items_end().gap(px(3.)).child(tools).child(
-            label(q.prompt.clone(), FG, 14.)
-                .whitespace_normal()
-                .bg(rgb(accent.dark))
-                .rounded(px(9.))
-                .p(px(9.)),
-        );
+        let card = col()
+            .items_end()
+            .gap(px(3.))
+            .child(tools)
+            .children(self.reply_preview(t, q.reply_to, Some(t.turns.len() + i), cx))
+            .child(
+                label(q.prompt.clone(), FG, 14.)
+                    .whitespace_normal()
+                    .bg(rgb(accent.dark))
+                    .rounded(px(9.))
+                    .p(px(9.)),
+            );
         let card = if let Some((from, to, at)) = t.moved
             && !cx.reduce_motion()
             && (from.min(to)..=from.max(to)).contains(&i)
@@ -497,6 +525,7 @@ fn queue_moves_and_merges() {
     let mut t = Thread::default();
     for p in ["a", "b", "c"] {
         t.queued.push_back(QueuedPrompt {
+            reply_to: None,
             prompt: p.into(),
             provider: "codex".into(),
             model: String::new(),
@@ -507,4 +536,11 @@ fn queue_moves_and_merges() {
     t.join_queue(0);
     assert_eq!(t.queued[0].prompt, "c\n\na");
     assert_eq!(t.queued.len(), 2);
+    t.queued[1].reply_to = Some(0);
+    t.join_queue(0);
+    assert_eq!(t.queued.len(), 2);
+    t.queued[0].reply_to = Some(0);
+    t.join_queue(0);
+    assert_eq!(t.queued.len(), 1);
+    assert_eq!(t.queued[0].reply_to, Some(0));
 }

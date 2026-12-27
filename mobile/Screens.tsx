@@ -3,6 +3,7 @@ import { View as Box, Pressable as Tap, Text, ScrollView, TextInput, Linking, Al
 import { CameraView, useCameraPermissions } from "expo-camera"
 import { useLink, preview, Conversation } from "./link"
 import { Item } from "./board"
+import { lastQuestion, sameQuestion } from "./questions"
 import { T, s, Dot, Symbol16, muted, fg, surface, line } from "./ui"
 type Link = ReturnType<typeof useLink>
 type Props = { link: Link }
@@ -206,6 +207,9 @@ export function Chats({ link, thread, select }: Props & { thread: string; select
     const [sending, busy] = useState(false)
     const [commit, setCommit] = useState("")
     const [reviewed, review] = useState("")
+    const [answering, answer] = useState<Conversation>()
+    const question = lastQuestion(chat)
+    const stale = !!answering && !sameQuestion(answering, chat)
     async function push() {
         busy(true)
         report("")
@@ -224,7 +228,16 @@ export function Chats({ link, thread, select }: Props & { thread: string; select
         busy(true)
         report("")
         try {
+            if (answering) {
+                const current = await link.call<Conversation>({ cmd: "chat", thread })
+                if (!sameQuestion(answering, current)) {
+                    link.setChat(current)
+                    report("Review the latest question before replying.")
+                    return
+                }
+            }
             link.setChat(await link.call<Conversation>({ cmd: "send", thread, message }))
+            answer(undefined)
             set("")
         } catch (e) {
             report((e as Error).message)
@@ -271,9 +284,22 @@ export function Chats({ link, thread, select }: Props & { thread: string; select
                                 {chat.model || "Assistant"}
                             </T>
                         )}
-                        <T>{turn.text}</T>
+                        <T>{question && i === chat.turns.length - 1 ? question.before : turn.text}</T>
                     </Box>
                 ))}
+                {question && (
+                    <Box style={[s.card, { padding: 12, gap: 8 }]}>
+                        <T b c={board.light}>Reply requested</T>
+                        <T>{question.text}</T>
+                        {board.write && <T c={muted} n={12}>Choose a draft, then review and send it as a chat reply.</T>}
+                        {question.options.map(({ label, reply }, i) =>
+                            board.write ? (
+                                <Button key={i} title={label} disabled={sending || !!message || link.status !== "Connected"}
+                                    onPress={() => { answer(chat); set(reply) }} />
+                            ) : <T key={i} c={muted}>{label}</T>
+                        )}
+                    </Box>
+                )}
                 {!!chat?.partial && <T>{chat.partial}</T>}
                 {chat?.busy && <T c={board.light}>Working…</T>}
                 {!!chat?.notice && <T c={muted}>{chat.notice}</T>}
@@ -293,11 +319,15 @@ export function Chats({ link, thread, select }: Props & { thread: string; select
                 {!!error && <T c="#f85149">{error}</T>}
                 {board.write ? (
                     <>
-                        <Editor placeholder="Message agent" value={message} set={set} />
+                        {stale && <T c="#d29922">The conversation changed. Clear this draft and review the latest response.</T>}
+                        <Editor placeholder={question ? "Reply to the question" : "Message agent"} value={message} set={(v) => {
+                            if (!v) answer(undefined)
+                            set(v)
+                        }} />
                         <Button
                             title="Send"
                             color={board.accent}
-                            disabled={!message.trim() || sending || !chat || chat.busy}
+                            disabled={!message.trim() || sending || !chat || chat.busy || stale || link.status !== "Connected"}
                             onPress={() => confirm("Send message to agent?", send)}
                         />
                     </>

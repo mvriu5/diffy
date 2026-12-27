@@ -6,7 +6,7 @@
   "scripts": {
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "node --test transport.test.mjs",
+    "test": "node --test transport.test.mjs questions.test.mjs",
     "screenshots": "expo export -p web && node screenshots.cjs"
   },
   "dependencies": {

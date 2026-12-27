@@ -1,5 +1,84 @@
 use super::*;
+
+impl Thread {
+    pub(super) fn reset_resolutions(&mut self) {
+        for candidate in self.review_threads.values_mut() {
+            if let context::FeedbackThread::Candidate { confirmed, .. } = candidate {
+                *confirmed = false;
+            }
+        }
+    }
+}
+
 impl Board {
+    pub(super) fn review_resolution_options(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
+        let mut options = col().gap(px(4.));
+        let mut shown = false;
+        for (i, (key, candidate)) in t.review_threads.iter().enumerate() {
+            let context::FeedbackThread::Candidate {
+                label: title,
+                confirmed,
+                ..
+            } = candidate
+            else {
+                continue;
+            };
+            if !shown {
+                options = options.child(
+                    label(
+                        "Agent-reported fixes · select to resolve on GitHub after push",
+                        MUTED,
+                        12.,
+                    )
+                    .whitespace_normal(),
+                );
+                shown = true;
+            }
+            let key = key.clone();
+            let id = t.id;
+            options = options.child(
+                row()
+                    .id(("resolve-feedback", i))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .gap(px(6.))
+                    .py(px(4.))
+                    .justify_start()
+                    .child(
+                        row()
+                            .flex_none()
+                            .size(px(16.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .justify_center()
+                            .border_color(rgb(if *confirmed { self.accent.light } else { DIM }))
+                            .when(*confirmed, |el| el.child(icon("check", self.accent.light))),
+                    )
+                    .child(
+                        label(
+                            title.clone(),
+                            if *confirmed { self.accent.light } else { FG },
+                            12.,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal(),
+                    )
+                    .on_click(cx.listener(move |b, _, _, cx| {
+                        if let Some(t) = b.chat.get_mut(id)
+                            && !t.busy
+                            && let Some(context::FeedbackThread::Candidate { confirmed, .. }) =
+                                t.review_threads.get_mut(&key)
+                        {
+                            *confirmed = !*confirmed;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        options
+    }
+
     pub(super) fn git_action(&mut self, action: Action, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else {
             return;
@@ -16,7 +95,7 @@ impl Board {
         let Some(mut tree) = t.tree.clone() else {
             return;
         };
-        if t.busy {
+        if t.busy || t.tools.saving {
             return;
         }
         let id = t.id;
@@ -36,7 +115,9 @@ impl Board {
         t.notice.clear();
         t.live.confirm = None;
         let owner = api.clone();
-        let snapshot = t.review_threads.clone();
+        let mut snapshot = t.review_threads.clone();
+        snapshot.retain(|_, candidate| candidate.confirmed());
+        t.reset_resolutions();
         let target = if t.target_pr.is_empty() {
             t.pr.clone()
         } else {
@@ -82,7 +163,8 @@ impl Board {
                         }
                         Err(error) => Err(error),
                         Ok(head) => {
-                            let remaining = context::resolve_feedback(&api, &snapshot, &head);
+                            let remaining =
+                                context::resolve_feedback(&api, &snapshot, &head, &target);
                             let update = before.and_then(|old| {
                                 let current = read_pull()?;
                                 (current["headRefOid"] == head).then(|| Box::new((old, current)))

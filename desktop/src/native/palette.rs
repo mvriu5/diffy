@@ -140,6 +140,9 @@ impl State {
 }
 impl Board {
     pub(super) fn visit_section(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.local_profile() && matches!(index, 0 | 2 | 3) {
+            return;
+        }
         self.tabs.visit(None);
         self.tab = index;
         self.panel.clear();
@@ -178,7 +181,7 @@ impl Board {
         for (name, action) in [
             ("New note", Action::NewNote),
             ("Create issue", Action::Issue),
-            ("New agent chat", Action::Section(4)),
+            ("New chat", Action::Section(4)),
             ("Switch repository", Action::Repositories),
             ("Review next PR", Action::Review),
             ("Open settings", Action::Settings),
@@ -241,6 +244,18 @@ impl Board {
         }
         for (id, title, _) in self.chat.searchable() {
             entries.push(Entry::new("Chat", title, Action::Chat(id)))
+        }
+        if self.local_profile() {
+            entries.retain(|entry| {
+                matches!(
+                    entry.action,
+                    Action::NewNote
+                        | Action::Note(_)
+                        | Action::Chat(_)
+                        | Action::Settings
+                        | Action::Section(4 | 5 | docker::PAGE | profile::PAGE)
+                )
+            });
         }
         self.palette.entries = entries;
         self.filter_palette();
@@ -513,6 +528,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_profile_keeps_chat_search_and_omits_github_commands() {
+        let mut b = Board {
+            api: Some(Arc::new(api::Backend::local())),
+            ..Default::default()
+        };
+        b.chat.sample(42, 3);
+        b.index_palette();
+        let has = |action| b.palette.entries.iter().any(|entry| entry.action == action);
+        assert!(has(Action::Chat(42)) && has(Action::Section(4)) && has(Action::Settings));
+        assert!(!has(Action::Issue) && !has(Action::Repositories) && !has(Action::Section(0)));
+    }
+
     #[test]
     fn chat_messages_are_indexed_only_for_full_text_search() {
         let mut b = Board::default();

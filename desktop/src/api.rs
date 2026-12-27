@@ -41,7 +41,8 @@ mod reads;
 pub struct Backend {
     reads: reads::Shared,
     token: RwLock<String>,
-    client: Client,
+    // A local profile has neither a GitHub transport nor a cache of another account.
+    client: Option<Client>,
     pub(crate) cache: Option<Cache>,
     limits: failures::Limits,
     /// The permissions of a classic or OAuth token. Fine-grained tokens don't report any.
@@ -50,6 +51,8 @@ pub struct Backend {
     /// The last complete dashboard search, for the cheap change check.
     pub(crate) synced: Mutex<Option<Arc<Baseline>>>,
 }
+const LOCAL_ONLY: &str =
+    "Sign in to GitHub to use this feature. Your local chats will stay on this device.";
 
 fn endpoint(path: &str) -> Result<Url, &'static str> {
     if !path.starts_with('/')
@@ -221,11 +224,14 @@ impl Backend {
     }
 
     pub fn uses_token(&self, token: &str) -> bool {
-        *self.token.read().unwrap() == token
+        !self.is_local() && *self.token.read().unwrap() == token
     }
 
     /// Continue with a new token of the same account, so open work keeps its connection.
     pub fn adopt(&self, renewed: &Self) {
+        if self.is_local() || renewed.is_local() {
+            return;
+        }
         let token = renewed.token();
         if let Some(cache) = &self.cache {
             cache.adopt(&token, crate::data::SNAPSHOT);
@@ -257,10 +263,18 @@ impl Backend {
     pub fn new(token: String) -> Result<Self, &'static str> {
         let client = Self::client()?;
         let cache = Cache::open(&token);
-        Ok(Self::assemble(token, client, cache))
+        Ok(Self::assemble(token, Some(client), cache))
     }
 
-    fn assemble(token: String, client: Client, cache: Option<Cache>) -> Self {
+    pub fn local() -> Self {
+        Self::assemble(String::new(), None, None)
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.client.is_none()
+    }
+
+    fn assemble(token: String, client: Option<Client>, cache: Option<Cache>) -> Self {
         Self {
             reads: Default::default(),
             cache,
@@ -283,6 +297,7 @@ impl Backend {
         // Authentication is attached only by request(), never to avatar downloads.
         let bytes = self
             .client
+            .as_ref()?
             .get(url)
             .timeout(Duration::from_secs(4))
             .send()
@@ -306,6 +321,7 @@ impl Backend {
                 body,
             });
         }
+        let client = self.client.as_ref().ok_or(LOCAL_ONLY)?;
         // A read begun before a write must not be joined after that write.
         let _invalidate = (call.method != "GET"
             && (call.path != "/graphql"
@@ -332,8 +348,7 @@ impl Backend {
         } else {
             None
         };
-        let mut req = self
-            .client
+        let mut req = client
             .request(method, url)
             .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json");
@@ -399,12 +414,34 @@ impl Backend {
 /// A backend without a cache for tests that never reach the network.
 #[cfg(test)]
 pub(crate) fn test_backend(token: &str) -> Backend {
-    Backend::assemble(token.into(), Client::new(), None)
+    Backend::assemble(token.into(), Some(Client::new()), None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_profile_never_uses_github_credentials_or_network() {
+        let local = Backend::local();
+        let signed_in = test_backend("example");
+        local.adopt(&signed_in);
+        signed_in.adopt(&local);
+        assert!(signed_in.uses_token("example"));
+        assert!(local.is_local() && local.cache.is_none() && local.token().is_empty());
+        assert!(!local.uses_token(""));
+        assert_eq!(local.json("/user", None), Err(LOCAL_ONLY));
+        assert_eq!(
+            local.json("/graphql", Some(serde_json::json!({}))),
+            Err(LOCAL_ONLY)
+        );
+        assert_eq!(local.mark_read(None), Err(LOCAL_ONLY));
+        assert!(
+            local
+                .avatar("https://avatars.githubusercontent.com/u/1")
+                .is_none()
+        );
+    }
 
     /// Run with `cargo test --release measure_connections -- --ignored --nocapture`.
     #[test]

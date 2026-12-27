@@ -539,8 +539,9 @@ impl Board {
     }
 
     pub(super) fn component_preview(&self, t: &Thread, cx: &mut Context<Self>) -> Div {
-        #[cfg(not(windows))]
-        let _ = (t, cx);
+        if t.inspector.url.as_deref() == Some(artifacts::PREVIEW) {
+            return self.artifact_preview(t, cx);
+        }
         #[cfg(windows)]
         if let Some(url) = &t.inspector.url {
             return self.browser_preview(t, url, cx);

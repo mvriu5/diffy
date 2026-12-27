@@ -37,4 +37,6 @@ Read access covers dashboard items, up to 100 files and 30 conversation comments
 
 Enable write access on desktop to create issues in listed repositories, comment, start an agent from an issue, reply to existing chats, commit and push eligible worktree changes, or start, stop and restart containers. Agents inherit the desktop permissions. Confirm actions on the phone. Check the desktop before retrying an interrupted write.
 
+If the last completed reply ends in one inline question, approval or choice card, the phone displays its options. With write access, tap an option to draft an editable message. Review the text, tap **Send** and confirm. The app checks the current question again before sending. These are ordinary chat replies. Desktop tool permissions, pausing and stopping a running agent still require the computer.
+
 Commit and Push appears after opening the diff for an eligible isolated branch with up to 24,000 bytes of changes. Resolve merges, existing PR updates and larger changes on desktop.

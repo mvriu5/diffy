@@ -601,6 +601,10 @@ impl Provider {
     }
 
     fn command(self) -> Result<Command, &'static str> {
+        self.command_with_sources("project")
+    }
+
+    fn command_with_sources(self, sources: &str) -> Result<Command, &'static str> {
         let mut cmd = Command::new(self.executable()?);
         let dir = dirs::cache_dir().ok_or(STORAGE)?.join("Diffy/agent");
         fs::create_dir_all(&dir).map_err(|_| STORAGE)?;
@@ -624,7 +628,7 @@ impl Provider {
             }
         }
         if self == Self::Claude {
-            cmd.args(["--setting-sources", "project"]);
+            cmd.args(["--setting-sources", sources]);
         }
         Ok(cmd)
     }
@@ -730,6 +734,33 @@ impl Provider {
     }
 }
 
+// Older CLI builds can fail to parse a configuration written by the desktop
+// app before they even check the login. Never forward config values to chat.
+fn codex_config_issue(message: &str) -> Option<&'static str> {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("agentroletoml") {
+        Some(
+            "This Codex CLI cannot read the agent settings. Update Codex, run codex features list to verify compatibility, then restart Diffy.",
+        )
+    } else if lower.contains("config.toml")
+        && [
+            "invalid type",
+            "invalid configuration",
+            "error loading configuration",
+            "failed to parse",
+            "toml parse error",
+        ]
+        .iter()
+        .any(|hint| lower.contains(hint))
+    {
+        Some(
+            "Codex could not read config.toml. Run codex features list to locate the configuration error and check your CLI version.",
+        )
+    } else {
+        None
+    }
+}
+
 // Pipe the draft through stdin so it never appears in the process command line.
 fn run(
     mut cmd: Command,
@@ -766,10 +797,13 @@ fn run(
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(_)) => {
-                if err.join().ok().and_then(Result::ok).is_some_and(|s| {
-                    s.contains("unexpected argument '--ignore-user-config'")
-                        || s.contains("requires a newer version of Codex")
-                }) {
+                let diagnostic = err.join().ok().and_then(Result::ok).unwrap_or_default();
+                if let Some(hint) = codex_config_issue(&diagnostic) {
+                    return Err(hint);
+                }
+                if diagnostic.contains("unexpected argument '--ignore-user-config'")
+                    || diagnostic.contains("requires a newer version of Codex")
+                {
                     return Err("Please update Codex and restart Diffy.");
                 }
                 return Err(error);

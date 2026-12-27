@@ -57,27 +57,39 @@ fn session_path() -> Result<std::path::PathBuf> {
         .join("session"))
 }
 
-pub fn signed_out() -> bool {
-    session_path().is_ok_and(|path| match std::fs::read(path) {
-        Ok(value) => value != b"connected",
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    })
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session {
+    Connected,
+    Disconnected,
+    Local,
 }
 
-pub fn set_signed_out(disconnected: bool) -> Result<()> {
-    let path = session_path()?;
-    std::fs::create_dir_all(path.parent().unwrap())
-        .and_then(|_| {
-            std::fs::write(
-                path,
-                if disconnected {
-                    "disconnected"
-                } else {
-                    "connected"
-                },
-            )
-        })
-        .map_err(|_| "Could not save the sign-in state.")
+impl Session {
+    pub fn load() -> Self {
+        session_path().map_or(Self::Disconnected, |path| Self::read(&path))
+    }
+
+    fn read(path: &std::path::Path) -> Self {
+        match std::fs::read(path) {
+            Ok(value) if value == b"local" => Self::Local,
+            Ok(value) if value == b"connected" => Self::Connected,
+            // Existing installations without an explicit choice use the system gh login.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::Connected,
+            _ => Self::Disconnected,
+        }
+    }
+
+    pub fn save(self) -> Result<()> {
+        let path = session_path()?;
+        let value = match self {
+            Self::Connected => "connected",
+            Self::Disconnected => "disconnected",
+            Self::Local => "local",
+        };
+        std::fs::create_dir_all(path.parent().unwrap())
+            .and_then(|_| std::fs::write(path, value))
+            .map_err(|_| "Could not save the sign-in state.")
+    }
 }
 
 // Projects need their own permission. The other scopes are gh's defaults.
@@ -186,7 +198,7 @@ static EARLY: std::sync::Mutex<Option<Lookup>> = std::sync::Mutex::new(None);
 
 /// Asks gh for the token while the window opens. The first `token` call takes the answer.
 pub fn prepare() {
-    if !signed_out() {
+    if Session::load() == Session::Connected {
         *EARLY.lock().unwrap() = Some(std::thread::spawn(read_token));
     }
 }
@@ -213,6 +225,22 @@ fn read_token() -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_and_signed_out_sessions_skip_github_on_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("session");
+        assert_eq!(Session::read(&file), Session::Connected);
+        for (marker, expected) in [
+            ("local", Session::Local),
+            ("disconnected", Session::Disconnected),
+            ("connected", Session::Connected),
+            ("partial", Session::Disconnected),
+        ] {
+            std::fs::write(&file, marker).unwrap();
+            assert_eq!(Session::read(&file), expected);
+        }
+    }
 
     #[test]
     fn project_choices_belong_to_one_account() {

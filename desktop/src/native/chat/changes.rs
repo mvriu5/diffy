@@ -343,12 +343,6 @@ impl Board {
             let (title, question) = match action {
                 Action::CommitPush | Action::Push => {
                     let destination = match &tree.merge {
-                        Some(m) if !t.review_threads.is_empty() => format!(
-                            "Push to {} on {} and resolve unchanged review threads ({})?",
-                            m.branch,
-                            m.repo,
-                            t.review_threads.len()
-                        ),
                         Some(m) => format!(
                             "Update the existing pull request by pushing to {} on {}?",
                             m.branch, m.repo
@@ -401,6 +395,9 @@ impl Board {
                     "Remove this clean worktree? The branch will be kept.".to_string(),
                 ),
             };
+            if matches!(action, Action::CommitPush | Action::Push) {
+                panel = panel.child(self.review_resolution_options(t, cx));
+            }
             return panel
                 .child(label(question, FG, 13.).whitespace_normal())
                 .child(
@@ -533,7 +530,9 @@ impl Board {
                     })
                     .when(enabled, |el| {
                         el.on_click(cx.listener(move |b, _, _, cx| {
-                            b.chat_mut().live.confirm = Some(action);
+                            let thread = b.chat_mut();
+                            thread.reset_resolutions();
+                            thread.live.confirm = Some(action);
                             cx.notify()
                         }))
                     }),

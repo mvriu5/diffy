@@ -280,6 +280,9 @@ impl Board {
                     | "chat-mode"
             )
         {
+            if self.conversation().menu == "context" {
+                self.chat_mut().prompt.push('@');
+            }
             self.chat_mut().menu = "";
             self.autofocus = Some(Field::Prompt);
             cx.notify();
@@ -327,6 +330,12 @@ impl Board {
                 }
                 bubble.child(files)
             })
+            .children(self.reply_preview(
+                thread,
+                thread.turns.get(idx).and_then(|t| t.reply_to),
+                Some(idx),
+                cx,
+            ))
             .child(prompt_bubble_text(&key, text))
             .when(queued, |bubble| bubble.child(muted("Queued")))
             .bg(rgb(self.accent.dark))
@@ -343,15 +352,6 @@ impl Board {
             .gap(px(5.))
             .min_w_0()
             .when(!queued, |el| el.child(self.turn_tools(thread, idx, cx)))
-            .child(
-                self.copy_button(
-                    key.clone(),
-                    text.clone(),
-                    gpui::SharedString::from(key.clone()),
-                    cx,
-                )
-                .side_tip(key, self, cx, || tooltip_label("Copy message", FG)),
-            )
             .child(
                 if !queued
                     && idx + 1 == thread.turns.len()
@@ -385,7 +385,7 @@ impl Board {
         let live = index == thread.turns.len();
         let paused = live && thread.paused();
         let (text, steps, details, active) = if let Some(turn) = thread.turns.get(index) {
-            (&turn.text, &turn.steps, &turn.details, false)
+            (&turn.text, &turn.steps, turn.output(), false)
         } else {
             let p = &thread.partial;
             (&p.text, &p.steps, &p.details, p.active)
@@ -446,8 +446,11 @@ impl Board {
                 face.into_any_element()
             }
         };
+        let group = format!("turn-{}-{index}", thread.id);
         let mut reply = col()
-            .group(format!("turn-{}-{index}", thread.id))
+            .when(messages.is_empty() || text.trim().is_empty(), |el| {
+                el.group(group.clone())
+            })
             .min_w_0()
             .gap(px(10.));
         if live && !thread.partial.plan.is_empty() {
@@ -485,6 +488,7 @@ impl Board {
                     );
                     reply = reply.child(
                         row()
+                            .when(!messages.is_empty(), |el| el.group(group.clone()))
                             .items_start()
                             .min_w_0()
                             .gap(px(8.))
@@ -651,6 +655,9 @@ impl Board {
         if !live && text.trim().is_empty() {
             reply = reply.child(self.turn_tools(thread, index, cx));
         }
+        if !live && let Some(run) = &thread.turns[index].run {
+            reply = reply.child(label(run.caption(), DIM, 11.).pl(px(30.)));
+        }
         if !live && thread.turns[index].interrupted {
             reply = reply.child(label("Interrupted", DIM, 11.).pl(px(30.)))
         }
@@ -797,41 +804,7 @@ impl Board {
             }
             return answer;
         }
-        let mut foot = row()
-            .flex_wrap()
-            .when_some(tail, |el, (t, i, _)| el.child(self.turn_tools(t, i, cx)))
-            .gap(px(5.))
-            .child(self.copy_button(
-                key.into(),
-                body.into(),
-                gpui::SharedString::from(format!("reply-{key}")),
-                cx,
-            ));
-        let mut seen = HashSet::new();
-        for part in body.split("https://github.com/").skip(1) {
-            let path = part
-                .split(|c: char| c.is_whitespace() || r#")]>, "'`"#.contains(c))
-                .next()
-                .unwrap_or("")
-                .trim_end_matches('.');
-            if let Some(target) = context::url(path)
-                && seen.insert(target.clone())
-            {
-                foot = foot.child(
-                    ghost()
-                        .child(context::display(&target))
-                        .id(gpui::SharedString::from(format!(
-                            "{key}-ref-{}",
-                            seen.len()
-                        )))
-                        .on_tab_click(cx, move |b, mode, cx| b.open_target(&target, mode, cx)),
-                );
-            }
-            if seen.len() >= 8 {
-                break;
-            }
-        }
-        answer.child(foot)
+        answer.when_some(tail, |el, (t, i, _)| el.child(self.turn_tools(t, i, cx)))
     }
     fn dropdown(
         &self,
@@ -1235,8 +1208,7 @@ impl Board {
                             t.project = None;
                             t.folder = None;
                             t.project_from_folder = false;
-                            t.mode = Mode::Ask;
-                            t.compare_model = None;
+                            t.use_plain_chat();
                             t.base.clear();
                             t.menu = "";
                             b.save_chat();
@@ -1248,6 +1220,10 @@ impl Board {
     fn mode_menu(&self, cx: &mut Context<Self>) -> Div {
         let mut list = col();
         for (idx, mode) in [Mode::Ask, Mode::Plan, Mode::Agent].into_iter().enumerate() {
+            let t = self.conversation();
+            if mode == Mode::Agent && (t.researcher || t.schedule.is_some() || t.temporary) {
+                continue;
+            }
             let selected = self.conversation().mode == mode;
             list = list.child(
                 select_option(("mode-option", idx), selected)
@@ -1412,6 +1388,15 @@ impl Board {
         {
             t.compare_model = None;
         }
+        if !t.provider.is_empty() && t.provider != provider {
+            t.full_access = false;
+            t.grants = Default::default();
+            t.native_session = None;
+            t.capabilities = Default::default();
+            t.notice = format!(
+                "Switched to {provider}. Your next message shares this chat’s context and selected sources. Chat-specific permissions reset."
+            );
+        }
         t.provider = provider.into();
         t.model = model.into();
         t.menu = "";
@@ -1419,7 +1404,8 @@ impl Board {
 
     pub(super) fn chat_model<'a>(&'a self, t: &'a Thread) -> (&'a str, &'a str) {
         // Live follow-ups and queued messages belong to the running thread.
-        if !t.busy
+        if t.provider.is_empty()
+            && !t.busy
             && let Some((provider, model)) = &self.chat.store.last_model
         {
             return (provider, model);
@@ -1559,7 +1545,9 @@ impl Board {
             bar = bar.child(self.dropdown("project", name.into(), "repo", cx));
         } else {
             bar = bar
-                .child(self.dropdown("project", "Repo".into(), "repo", cx))
+                .when(!self.local_profile(), |bar| {
+                    bar.child(self.dropdown("project", "Repo".into(), "repo", cx))
+                })
                 .child(
                     ghost()
                         .id("chat-folder")
@@ -1580,6 +1568,9 @@ impl Board {
             ("chat-issue", "Issue", "issue"),
             ("attached", "Sources", "folder"),
         ] {
+            if self.local_profile() && name != "attached" {
+                continue;
+            }
             let count = t
                 .links
                 .iter()
@@ -1599,7 +1590,7 @@ impl Board {
             let access = if t.full_access || self.preferences.agent_full_access {
                 "Full access"
             } else {
-                "Ask first"
+                "Restricted"
             };
             (format!("Agent · {access}"), "shield")
         } else {
@@ -1609,7 +1600,10 @@ impl Board {
     }
     fn composer(&self, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
-        let mut area = col().gap(px(6.)).child(self.chat_tools(t, cx));
+        let mut area = col().gap(px(6.)).children(self.chat_tools(t, cx));
+        area = area
+            .child(self.attachment_controls(t, cx))
+            .children(self.workplan_controls(t, cx));
         if t.busy
             && t.tree.is_some()
             && let Some((path, plus, minus)) = t.live.current_file(&t.partial.details)
@@ -1717,7 +1711,7 @@ impl Board {
         let (provider, model) = self.chat_model(t);
         let title = self.model_label(provider, model);
         let mut controls = row().flex_1().min_w_0().flex_wrap().gap(px(2.));
-        if !t.busy {
+        if !t.busy || t.followups.is_some() {
             controls = controls.child(
                 ghost()
                     .size(px(28.))
@@ -1740,7 +1734,7 @@ impl Board {
         let mut compose = col()
             .relative()
             .id("chat-composer")
-            .when(!t.busy, |el| {
+            .when(!t.busy || t.followups.is_some(), |el| {
                 el.on_drag_move(
                     cx.listener(|b, e: &gpui::DragMoveEvent<flow::Source>, _, cx| {
                         b.chat_mut().studio.file_drag = None;
@@ -1786,7 +1780,7 @@ impl Board {
                     }
                 }))
             })
-            .when(!t.busy, |el| {
+            .when(!t.busy || t.followups.is_some(), |el| {
                 el.drag_over(move |style, _: &gpui::ExternalPaths, _, _| {
                     style
                         .border_color(rgb(accent.light))
@@ -1854,6 +1848,57 @@ impl Board {
                     .child(self.input(Field::Prompt)),
             );
         let mut footer = row().gap(px(5.)).child(controls);
+        if let Some(live) = &t.followups {
+            let awaiting = live.inbox.unconfirmed_count();
+            if awaiting > 0 {
+                area = area.child(muted(format!("Awaiting delivery · {awaiting}")));
+            }
+            if !t.prompt.trim().is_empty() {
+                if !t.queued.is_empty()
+                    && t.provider == live.provider
+                    && t.model == live.model
+                    && !t.prompt.trim_start().starts_with('/')
+                {
+                    footer = footer.child(
+                        ghost()
+                            .id("steer-before-queue")
+                            .child("Before queue")
+                            .on_click(cx.listener(|b, _, _, cx| {
+                                if b.chat_command(cx) {
+                                    return;
+                                }
+                                b.chat_mut().steer_before_queue();
+                                b.save_chat();
+                                b.scroll_chat_end();
+                                cx.notify();
+                            })),
+                    );
+                }
+                footer = footer.child(
+                    ghost()
+                        .id("pause-live")
+                        .child(if t.paused() { "Resume" } else { "Pause" })
+                        .on_click(cx.listener(|b, _, _, cx| {
+                            b.chat_mut().toggle_pause();
+                            b.save_chat();
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        if t.busy && t.cancel.is_some() {
+            footer = footer.child(
+                ghost()
+                    .id("stop-live")
+                    .child(if t.stopping() { "Stopping…" } else { "Stop" })
+                    .on_click(cx.listener(|b, _, _, cx| {
+                        if let Some(cancel) = &b.conversation().cancel {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
         if !t.busy || t.followups.is_some() {
             #[cfg(windows)]
             {
@@ -1871,8 +1916,7 @@ impl Board {
             footer = footer.child(self.send_control(t, window, cx));
         }
         compose = compose.child(footer).children(self.composer_signal(t, cx));
-        if !t.busy
-            && cx.has_active_drag()
+        if cx.has_active_drag()
             && let Some(drag) = &t.studio.file_drag
         {
             compose = compose.child(drag.overlay(
@@ -1892,6 +1936,17 @@ impl Board {
                 Self::effort_label(&next.effort)
             )));
         }
+        if t.temporary {
+            area = area.child(muted(
+                "Temporary · kept in Diffy until exit or profile change",
+            ));
+        }
+        if let Some(job) = &t.schedule {
+            area = area.child(muted(job.summary(t)));
+        }
+        if t.pending_input {
+            area = area.child(muted("Waiting for your answer · queue on hold"));
+        }
         if !t.notice.is_empty() {
             area = area.child(muted(t.notice.clone()));
         }
@@ -1906,8 +1961,10 @@ impl Board {
             }
         }
         area = area
+            .children(self.command_choices(t, cx))
             .children(self.smart_context(t, cx))
             .children(self.selection_prompt(t, cx))
+            .children(self.reply_preview(t, t.reply_to, None, cx))
             .child(
                 col()
                     .when(!t.busy, |el| el.child(self.context_bar(t, cx)))
@@ -1939,9 +1996,15 @@ impl Board {
         cx: &mut Context<Self>,
     ) -> Div {
         use ai::chat_cli::permissions::Decision;
+        if request.answered() {
+            return muted("Sending decision…");
+        }
+        if let Some(question) = request.question() {
+            return self.native_question_card(request, question, cx);
+        }
         let mut actions = row().gap(px(6.)).flex_wrap();
         for (i, (title, decision)) in [
-            ("Allow once", Decision::Once),
+            (request.allow_label(), Decision::Once),
             ("Allow command for this chat", Decision::Chat),
             ("Deny", Decision::Deny),
             ("Full access for this chat", Decision::FullAccess),
@@ -1949,6 +2012,9 @@ impl Board {
         .into_iter()
         .enumerate()
         {
+            if !request.bash() && matches!(decision, Decision::FullAccess | Decision::Chat) {
+                continue;
+            }
             let prompt = request.clone();
             actions = actions.child(
                 (if i == 0 {
@@ -1983,31 +2049,38 @@ impl Board {
         }
         let mut options = request.input.clone();
         let options = options.as_object_mut().unwrap();
-        let command = options.remove("command").unwrap();
-        options.remove("description");
-        let code = command
-            .as_str()
-            .unwrap()
-            .chars()
-            .fold(String::new(), |mut s, ch| {
-                if (ch.is_control() && !matches!(ch, '\n' | '\t'))
-                    || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                {
-                    s.extend(ch.escape_unicode());
-                } else {
-                    s.push(ch);
-                }
-                s
-            });
+        let command = if request.bash() {
+            options.remove("description");
+            options
+                .remove("command")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            let text = serde_json::to_string_pretty(&options).unwrap_or_default();
+            options.clear();
+            text
+        };
+        let code = command.chars().fold(String::new(), |mut s, ch| {
+            if (ch.is_control() && !matches!(ch, '\n' | '\t'))
+                || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                s.extend(ch.escape_unicode());
+            } else {
+                s.push(ch);
+            }
+            s
+        });
         col().flex_none().gap(px(7.)).p(px(12.)).rounded(px(CARD_RADIUS))
             .border_1().border_color(rgb(GOLD)).bg(rgb(SURFACE))
-            .child(heading("Allow Claude to run this Bash command?").whitespace_normal())
+            .child(heading(request.title.clone()).whitespace_normal())
             .child(muted(request.cwd.display().to_string()))
             .child(div().id(gpui::SharedString::from(format!("permission-command-{}", request.id))).max_h(px(150.)).overflow_scroll()
                 .font_family("Geist Mono").text_size(px(13.)).line_height(px(19.))
                 .child(code))
             .when(!options.is_empty(), |el| el.child(muted(json!(options).to_string())))
-            .child(muted("Command approval covers these exact options here until Diffy closes. Full access allows all commands immediately, including access to files outside the worktree, credentials, network and Git publishing. It stays on until you turn it off with the shield.").whitespace_normal())
+            .when(request.bash(), |el| el.child(muted("Command approval covers these exact options here until Diffy closes. Full access allows all commands immediately, including access to files outside the worktree, credentials, network and Git publishing. It stays on until you turn it off with the shield.").whitespace_normal()))
             .child(actions)
     }
 
@@ -2086,7 +2159,7 @@ impl Board {
                     cx.notify()
                 }),
             )
-            .child(icon(if chat.pinned { "pin" } else { "discussion" }, MUTED))
+            .child(icon("discussion", MUTED))
             .child(info)
             .when(!has_work, |el| {
                 el.when(chat.busy, |el| el.child(dot(self.accent.light)))
@@ -2130,7 +2203,6 @@ impl Board {
             }
         }
         for (key, glyph, caption) in [
-            ("pin", "pin", if chat.pinned { "Unpin" } else { "Pin" }),
             ("rename", "pencil", "Rename"),
             ("delete", "trash", "Delete"),
         ] {
@@ -2152,10 +2224,6 @@ impl Board {
             return;
         };
         match action {
-            "pin" => {
-                t.pinned = !t.pinned;
-                self.save_chat();
-            }
             "delete" if !t.busy => {
                 self.panel = "delete-chat".into();
             }
@@ -2292,10 +2360,11 @@ impl Board {
                         cx.reduce_motion(),
                     ))
                     .child(
-                        label("What are we building?", FG, 24.)
+                        label("How can I help?", FG, 24.)
                             .line_height(px(32.))
                             .font_weight(FontWeight::SEMIBOLD),
-                    ),
+                    )
+                    .child(muted("Type / for commands")),
             );
             let mut examples = row().gap(px(8.)).flex_wrap().justify_center();
             for (i, (caption, prompt)) in [
@@ -2344,11 +2413,7 @@ impl Board {
             if !threads.is_empty() {
                 page = page.child(section_title("Recent chats", threads.len()).mt(px(18.)));
                 let mut list = card();
-                for chat in threads
-                    .iter()
-                    .filter(|t| t.pinned)
-                    .chain(threads.iter().filter(|t| !t.pinned))
-                {
+                for chat in threads {
                     list = list.child(self.recent_chat_row(chat, cx));
                 }
                 page = page.child(list);
@@ -2398,6 +2463,7 @@ struct Table {
     align: Vec<pulldown_cmark::Alignment>,
     rows: Vec<Vec<String>>,
     cell: String,
+    link: Option<String>,
 }
 pub(super) fn component_table(
     board: &Board,
@@ -2424,6 +2490,15 @@ impl Table {
         match event {
             Event::Start(Tag::TableHead | Tag::TableRow) => self.rows.push(vec![]),
             Event::Start(Tag::TableCell) => self.cell.clear(),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                self.link = Some(dest_url.into_string());
+                self.cell.push('[');
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some(url) = self.link.take() {
+                    self.cell.push_str(&format!("]({url})"));
+                }
+            }
             Event::End(TagEnd::TableCell) => {
                 if let Some(row) = self.rows.last_mut() {
                     row.push(std::mem::take(&mut self.cell))

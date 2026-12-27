@@ -12,7 +12,10 @@ impl Recall {
         // A blank chat may reuse prompts from the same local workspace.
         // Once a conversation has started, stay in that conversation.
         let others = threads.iter().filter(|t| {
-            current.id == 0 && t.folder == current.folder && t.project == current.project
+            current.id == 0
+                && !t.temporary
+                && t.folder == current.folder
+                && t.project == current.project
         });
         let mut seen = HashSet::new();
         let entries: Vec<_> = std::iter::once(current)

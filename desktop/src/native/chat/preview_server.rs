@@ -97,6 +97,8 @@ impl Start {
         );
         let result = ai::chat_cli::chat(
             ai::chat_cli::Invocation {
+                capabilities: Default::default(),
+                session: None,
                 effort: String::new(),
                 grants: None,
                 git_tools: None,

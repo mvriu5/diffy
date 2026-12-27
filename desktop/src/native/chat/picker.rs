@@ -114,6 +114,9 @@ impl Board {
 
     pub(crate) fn load_catalog(&mut self, scope: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
+        if api.is_local() {
+            return;
+        }
         let cache = self.chat.catalogs.entry(scope.clone()).or_default();
         if cache.loading
             || cache

@@ -103,7 +103,12 @@ impl Board {
             .iter()
             .find(|t| self.tabs.chat_id() != Some(t.id) && t.waiting())?;
         let id = t.id;
-        let action = if t.partial.permission.is_some() {
+        let action = if t
+            .partial
+            .permission
+            .as_ref()
+            .is_some_and(|request| request.question().is_none())
+        {
             "Permission needed"
         } else {
             "Reply needed"

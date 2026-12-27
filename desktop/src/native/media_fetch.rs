@@ -190,6 +190,12 @@ fn client(url: &Url) -> Result<Client, &'static str> {
 }
 impl Backend {
     pub fn image_bytes(&self, source: &Source) -> Result<(Vec<u8>, bool), &'static str> {
+        // Never consult shared GitHub media caches or retry with credentials in a local profile.
+        if self.is_local()
+            && (source.github || source.auth || source.url.host_str() == Some("api.github.com"))
+        {
+            return Err(super::LOCAL_ONLY);
+        }
         if source.disk()
             && let Some(bytes) = cached(source)
         {
@@ -216,6 +222,7 @@ impl Backend {
             let response = req.send().map_err(|_| FAILED)?;
             if matches!(response.status().as_u16(), 401 | 403 | 404)
                 && !auth
+                && !self.is_local()
                 && url == source.url
                 && asset(&url)
             {

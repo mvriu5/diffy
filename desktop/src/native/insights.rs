@@ -162,6 +162,15 @@ fn summary(api: &api::Backend, item: &V, refresh: bool) -> Result<Report> {
 }
 
 pub(super) fn filtered(raw: &str) -> String {
+    filter_lines(raw, false)
+}
+
+/// Only for research reports after URL credentials and query strings were removed.
+pub(super) fn filtered_citations(raw: &str) -> String {
+    filter_lines(raw, true)
+}
+
+fn filter_lines(raw: &str, citations: bool) -> String {
     let mut private = false;
     raw.lines()
         .map(|line| {
@@ -197,10 +206,11 @@ pub(super) fn filtered(raw: &str) -> String {
                 "credential",
                 "access_key",
                 "connection_string",
-                "://",
             ]
             .iter()
             .any(|key| lower.contains(key))
+                || (lower.contains("://")
+                    && (!citations || line.replace("https://", "").contains("://")))
             {
                 "[hidden]"
             } else {

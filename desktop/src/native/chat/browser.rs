@@ -18,16 +18,93 @@ mod native {
     use super::*;
     use raw_window_handle::{HasWindowHandle, WindowHandle};
     use std::{cell::RefCell, rc::Rc};
+    use webview2_com::{
+        CapturePreviewCompletedHandler,
+        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+    };
+    use windows::Win32::{
+        System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET},
+        UI::Shell::SHCreateMemStream,
+    };
     use wry::{
         NewWindowResponse, PermissionResponse, Rect, WebContext, WebView, WebViewBuilder,
+        WebViewExtWindows,
         dpi::{LogicalPosition, LogicalSize},
     };
+
+    // WebView2 writes just the page viewport to memory, with no desktop or
+    // clipboard access. The normal attachment path validates the PNG as well.
+    fn read_capture(stream: &IStream) -> Option<Vec<u8>> {
+        let mut size = 0;
+        let mut read = 0;
+        // SAFETY: The completed stream belongs to this callback. Limit the
+        // allocation before casting to u32 and check for short reads.
+        unsafe {
+            stream.Seek(0, STREAM_SEEK_END, Some(&mut size)).ok()?;
+            if !(1..=16 * 1024 * 1024).contains(&size) {
+                return None;
+            }
+            stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+            let mut bytes = vec![0u8; size as usize];
+            stream
+                .Read(bytes.as_mut_ptr().cast(), size as u32, Some(&mut read))
+                .ok()
+                .ok()?;
+            (read == size as u32).then_some(bytes)
+        }
+    }
+
+    fn capture(view: &WebView) -> Option<async_channel::Receiver<Vec<u8>>> {
+        let (tx, rx) = async_channel::bounded(1);
+        // SAFETY: Called on WebView2's UI thread. The handler retains its
+        // own stream reference until the asynchronous capture is complete.
+        let stream = unsafe { SHCreateMemStream(None) }?;
+        let output = stream.clone();
+        let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            if result.is_ok()
+                && let Some(bytes) = read_capture(&output)
+            {
+                let _ = tx.try_send(bytes);
+            }
+            Ok(())
+        }));
+        unsafe {
+            let core = view.controller().CoreWebView2().ok()?;
+            core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                &stream,
+                &handler,
+            )
+            .ok()?;
+        }
+        Some(rx)
+    }
+
+    fn layout(view: &WebView) -> async_channel::Receiver<[u32; 4]> {
+        let (tx, rx) = async_channel::bounded(1);
+        // Numerical diagnostics only. No DOM text, cookies or input values.
+        let _ = view.evaluate_script_with_callback(
+            r#"(() => {
+              if (!['localhost','127.0.0.1','[::1]'].includes(location.hostname)) return null;
+              const doc = document.documentElement;
+              const broken = Array.from(document.images).filter(i => i.complete && i.currentSrc && !i.naturalWidth);
+              return [innerWidth, innerHeight, Math.max(0, doc.scrollWidth - doc.clientWidth), broken.length];
+            })()"#,
+            move |raw| {
+                if let Ok(metrics) = serde_json::from_str(&raw) {
+                    let _ = tx.try_send(metrics);
+                }
+            },
+        );
+        rx
+    }
 
     #[derive(Default)]
     pub(crate) struct Browsers(RefCell<HashMap<u64, Rc<RefCell<Host>>>>);
 
     #[derive(Default)]
     struct Host {
+        artifact: bool,
         gate: Option<Rc<RefCell<preview_server::Status>>>,
         navigate: bool,
         requested: String,
@@ -89,6 +166,19 @@ mod native {
     }
 
     impl Host {
+        fn load(&self, view: &WebView) -> wry::Result<()> {
+            if self.artifact {
+                // NavigateToString uses an opaque about:blank document. Disable
+                // scripting at the engine level as well as restricting resources.
+                view.load_html(&format!(
+                    r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"><meta http-equiv="x-dns-prefetch-control" content="off">{}"#,
+                    self.requested
+                ))
+            } else {
+                view.load_url(&self.requested)
+            }
+        }
+
         fn place(
             host: &Rc<RefCell<Self>>,
             bounds: Bounds<gpui::Pixels>,
@@ -117,6 +207,7 @@ mod native {
                 return;
             }
             state.starting = true;
+            let artifact = state.artifact;
             let handle = Window::window_handle(window);
             let weak = Rc::downgrade(host);
             // WebView2 pumps Windows messages during construction. A defer still
@@ -137,7 +228,7 @@ mod native {
                     // owning UI thread. Wry reads it synchronously to create
                     // its child before pumping messages. No handle is retained here.
                     let parent = unsafe { WindowHandle::borrow_raw(raw) };
-                    Self::create(&parent, bounds, tx)
+                    Self::create(&parent, bounds, tx, artifact)
                         .map_err(|err| eprintln!("WebView2 preview failed: {err}"))
                         .ok()
                 });
@@ -154,7 +245,7 @@ mod native {
                                 let _ = view.zoom(f64::from(latest.size.width) / f64::from(w));
                             }
                         }
-                        state.failed = view.load_url(&state.requested).is_err();
+                        state.failed = state.load(&view).is_err();
                         if !state.failed {
                             let _ = view.set_visible(!state.hidden);
                             state.view = Some(view);
@@ -178,16 +269,29 @@ mod native {
             parent: &WindowHandle<'_>,
             bounds: Bounds<gpui::Pixels>,
             tx: async_channel::Sender<()>,
+            artifact: bool,
         ) -> wry::Result<WebView> {
             let mut context =
                 WebContext::new(dirs::data_local_dir().map(|p| p.join("Diffy/Preview")));
-            WebViewBuilder::new_with_web_context(&mut context)
+            let builder = WebViewBuilder::new_with_web_context(&mut context);
+            let builder = if artifact {
+                builder.with_javascript_disabled()
+            } else {
+                builder
+            };
+            builder
                 .with_visible(false)
                 .with_incognito(true)
                 .with_focused(false)
                 .with_general_autofill_enabled(false)
                 .with_bounds(rect(bounds))
-                .with_navigation_handler(|s| http_url(&s).is_some())
+                .with_navigation_handler(move |s| {
+                    if artifact {
+                        s == "about:blank"
+                    } else {
+                        http_url(&s).is_some()
+                    }
+                })
                 .with_permission_handler(|_| PermissionResponse::Deny)
                 .with_download_started_handler(|_, _| false)
                 .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -199,10 +303,71 @@ mod native {
     }
 
     impl Board {
+        fn capture_preview(&mut self, host: &Host, cx: &mut Context<Self>) {
+            let error = "Could not capture this preview. Wait for the page to load and try again.";
+            let Some(view) = host.view.as_ref() else {
+                self.chat_mut().notice = error.into();
+                cx.notify();
+                return;
+            };
+            let Some(image) = capture(view) else {
+                self.chat_mut().notice = error.into();
+                cx.notify();
+                return;
+            };
+            let metrics = view
+                .url()
+                .ok()
+                .filter(|s| preview_server::local(s))
+                .map(|_| layout(view));
+            let owner = self.chat.file.clone();
+            let t = self.conversation();
+            let (id, generation) = (t.id, t.generation);
+            cx.spawn(async move |this, cx| {
+                let bytes = image.recv().await.ok();
+                let checks = if let Some(rx) = metrics { rx.recv().await.ok() } else { None };
+                let _ = this.update(cx, |b, cx| {
+                    let t = b.conversation();
+                    if owner != b.chat.file || t.id != id || t.generation != generation {
+                        return;
+                    }
+                    if let Some(png) = bytes {
+                        b.attach_files(vec![attachments::Source::Preview(png)], cx);
+                        let t = b.chat_mut();
+                        if t.notice.is_empty() && let Some([w,h,overflow,broken]) = checks {
+                            t.notice = format!("Preview {w} × {h} · Horizontal overflow {overflow} px · Broken images {broken}");
+                        }
+                    } else {
+                        b.chat_mut().notice = error.into();
+                    }
+                    cx.notify();
+                });
+            }).detach();
+        }
+
+        pub(in crate::chat) fn artifact_html(
+            &self,
+            t: &Thread,
+            source: &str,
+            cx: &mut Context<Self>,
+        ) -> Div {
+            self.web_surface(t, source, true, cx)
+        }
+
         pub(in crate::chat) fn browser_preview(
             &self,
             t: &Thread,
             url: &str,
+            cx: &mut Context<Self>,
+        ) -> Div {
+            self.web_surface(t, url, false, cx)
+        }
+
+        fn web_surface(
+            &self,
+            t: &Thread,
+            url: &str,
+            artifact: bool,
             cx: &mut Context<Self>,
         ) -> Div {
             let mut body = col().flex_1().min_h_0().min_w_0();
@@ -210,13 +375,19 @@ mod native {
                 || self.media.viewer.is_some()
                 || self.notifications.open
                 || !t.menu.is_empty();
-            let host = self
-                .browsers
-                .0
-                .borrow_mut()
-                .entry(t.id)
-                .or_default()
-                .clone();
+            let host = {
+                let mut views = self.browsers.0.borrow_mut();
+                let host = views.entry(t.id).or_default();
+                // Never reuse the web browser for an untrusted snippet or
+                // carry its permissions/navigation history into the preview.
+                if host.borrow().artifact != artifact {
+                    *host = Rc::new(RefCell::new(Host {
+                        artifact,
+                        ..Host::default()
+                    }));
+                }
+                host.clone()
+            };
             let (address, failed) = {
                 use preview_server::Status;
                 let mut state = host.borrow_mut();
@@ -234,10 +405,13 @@ mod native {
                     state.navigation = t.inspector.navigation;
                     state.requested = url.to_owned();
                     state.failed = false;
-                    state.gate = self
-                        .tabs
-                        .preview_servers(t.id)
-                        .and_then(|servers| servers.watch(t, url, cx));
+                    state.gate = if artifact {
+                        None
+                    } else {
+                        self.tabs
+                            .preview_servers(t.id)
+                            .and_then(|servers| servers.watch(t, url, cx))
+                    };
                     state.navigate = true;
                 }
                 if let Some(gate) = &state.gate {
@@ -290,23 +464,51 @@ mod native {
                 }
                 if state.navigate {
                     state.navigate = false;
-                    if state.view.as_ref().is_none_or(|v| v.load_url(url).is_err()) {
+                    if state.view.as_ref().is_none_or(|v| state.load(v).is_err()) {
                         state.view = None;
                         state.bounds = None;
                     } else if let Some(view) = &state.view {
                         let _ = view.set_visible(true);
                     }
                 }
-                (
-                    state
-                        .view
-                        .as_ref()
-                        .and_then(|v| v.url().ok())
-                        .and_then(|s| http_url(&s))
-                        .unwrap_or_else(|| url.to_owned()),
-                    state.failed,
-                )
+                if artifact {
+                    (String::new(), state.failed)
+                } else {
+                    (
+                        state
+                            .view
+                            .as_ref()
+                            .and_then(|v| v.url().ok())
+                            .and_then(|s| http_url(&s))
+                            .unwrap_or_else(|| url.to_owned()),
+                        state.failed,
+                    )
+                }
             };
+            if artifact {
+                if failed {
+                    return body.child(
+                        label(
+                            "HTML preview unavailable. Choose Edit to view the source.",
+                            MUTED,
+                            13.,
+                        )
+                        .whitespace_normal()
+                        .p(px(12.)),
+                    );
+                }
+                return body
+                    .child(
+                        label(
+                            "Static preview · Scripts and external resources disabled",
+                            MUTED,
+                            11.,
+                        )
+                        .whitespace_normal()
+                        .p(px(8.)),
+                    )
+                    .child(surface(host, None));
+            }
             let mut bar = row()
                 .flex_none()
                 .min_w_0()
@@ -351,8 +553,21 @@ mod native {
                 );
             }
             let external = address.clone();
+            let target = host.clone();
             bar = bar
                 .child(label(address, MUTED, 12.).flex_1().min_w_0().truncate())
+                .child(
+                    ghost()
+                        .id("web-capture")
+                        .px(px(5.))
+                        .child("Capture")
+                        .side_tip("web-capture", self, cx, || {
+                            tooltip_label("Attach a screenshot of the visible page", FG)
+                        })
+                        .on_click(
+                            cx.listener(move |b, _, _, cx| b.capture_preview(&target.borrow(), cx)),
+                        ),
+                )
                 .child(
                     ghost()
                         .id("web-external")
@@ -378,30 +593,32 @@ mod native {
                     cx,
                 ));
             }
-            body.child(
-                gpui::canvas(
-                    move |bounds, window, cx| {
-                        // WebView2 does not inherit the sliding panel's GPUI clip.
-                        let bounds = bounds.intersect(&window.content_mask().bounds);
-                        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
-                            return;
-                        }
-                        let host = Rc::downgrade(&host);
-                        window.defer(cx, move |window, cx| {
-                            if let Some(host) = host.upgrade() {
-                                Host::place(&host, bounds, device_width, window, cx);
-                            }
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .flex_1()
-                // WebView2 is a native child and intercepts all pointer input
-                // within its bounds, even over GPUI's absolute resize handle.
-                .ml(px(inspector::RESIZE_WIDTH))
-                .min_h_0(),
-            )
+            body.child(surface(host, device_width))
         }
+    }
+
+    fn surface(host: Rc<RefCell<Host>>, device_width: Option<f32>) -> impl IntoElement + use<> {
+        gpui::canvas(
+            move |bounds, window, cx| {
+                // WebView2 does not inherit the sliding panel's GPUI clip.
+                let bounds = bounds.intersect(&window.content_mask().bounds);
+                if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                    return;
+                }
+                let host = Rc::downgrade(&host);
+                window.defer(cx, move |window, cx| {
+                    if let Some(host) = host.upgrade() {
+                        Host::place(&host, bounds, device_width, window, cx);
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .flex_1()
+        // WebView2 is a native child and intercepts all pointer input
+        // within its bounds, even over GPUI's absolute resize handle.
+        .ml(px(inspector::RESIZE_WIDTH))
+        .min_h_0()
     }
 }
 

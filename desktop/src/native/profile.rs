@@ -169,6 +169,9 @@ fn refresh(
 impl Board {
     pub(super) fn load_profile(&mut self, force: bool, cx: &mut Context<Self>) {
         self.profile.logout_error = None;
+        if self.local_profile() {
+            return;
+        }
         self.load_profile_repos(false, force, cx);
         self.warm_statistics(force, cx);
     }

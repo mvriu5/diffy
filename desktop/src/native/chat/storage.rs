@@ -93,6 +93,10 @@ fn hash(value: impl Hash) -> u64 {
 
 /// Everything except the messages, which have their own rows.
 fn body(thread: &mut Thread) -> serde_json::Result<String> {
+    if let Some(live) = &thread.followups {
+        let count = live.inbox.unconfirmed_count();
+        thread.unconfirmed_at_save = (count > 0).then_some(count);
+    }
     let turns = std::mem::take(&mut thread.turns);
     let body = serde_json::to_string(thread);
     thread.turns = turns;
@@ -100,14 +104,22 @@ fn body(thread: &mut Thread) -> serde_json::Result<String> {
 }
 
 fn unsent(thread: &Thread, chat: Option<serde_json::Value>) -> serde_json::Result<Option<String>> {
-    let files = if thread.busy {
-        // These already belong to the message that is being answered.
-        vec![]
-    } else {
-        thread.files.iter().map(|f| f.name.clone()).collect()
-    };
+    // Active attachments already belong to the request. New drops may still
+    // be waiting for the next message even while that request is running.
+    let files = thread
+        .files
+        .iter()
+        .filter(|_| !thread.busy)
+        .chain(thread.deferred_files.iter())
+        .filter(|f| !thread.library.contains(f))
+        .map(|f| f.name.clone())
+        .collect();
     let value = Unsent {
-        prompt: thread.prompt.clone(),
+        prompt: if branches::temporary_prompt(&thread.prompt) {
+            String::new()
+        } else {
+            thread.prompt.clone()
+        },
         queued: thread.queued.iter().cloned().collect(),
         files,
         compare_model: thread.compare_model.clone(),
@@ -136,8 +148,14 @@ impl Written {
             *self = Self::default();
             out.push(Change::Reset);
         }
-        let order: Vec<_> = store.threads.iter().map(|t| t.id).collect();
+        let order: Vec<_> = store
+            .threads
+            .iter()
+            .filter(|t| !t.temporary)
+            .map(|t| t.id)
+            .collect();
         for (key, value) in [
+            ("memory", serde_json::to_string(&store.memory)?),
             ("efforts", serde_json::to_string(&store.efforts)?),
             ("last_model", serde_json::to_string(&store.last_model)?),
             ("editor", serde_json::to_string(&store.editor)?),
@@ -157,7 +175,7 @@ impl Written {
             }
             keep
         });
-        for thread in &mut store.threads {
+        for thread in store.threads.iter_mut().filter(|t| !t.temporary) {
             let id = thread.id;
             let known = self.threads.get(&id).copied();
             let old = known.unwrap_or_default();
@@ -261,6 +279,7 @@ fn read(db: &Connection) -> std::result::Result<(Store, Thread), Failure> {
         let key: String = row.get(0)?;
         let value: String = row.get(1)?;
         match key.as_str() {
+            "memory" => store.memory = serde_json::from_str(&value)?,
             "efforts" => store.efforts = serde_json::from_str(&value)?,
             "last_model" => store.last_model = serde_json::from_str(&value)?,
             "editor" => store.editor = serde_json::from_str(&value)?,
@@ -506,9 +525,26 @@ impl State {
     fn unsent_signature(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         for thread in self.store.threads.iter().chain([&self.draft]) {
-            (thread.id, &thread.prompt, thread.files.len()).hash(&mut hasher);
+            if let Some(live) = &thread.followups {
+                live.inbox.unconfirmed_count().hash(&mut hasher);
+            }
+            (
+                thread.id,
+                &thread.prompt,
+                thread.reply_to,
+                thread.files.len(),
+                thread.deferred_files.len(),
+            )
+                .hash(&mut hasher);
             for next in &thread.queued {
-                (&next.prompt, &next.provider, &next.model, &next.effort).hash(&mut hasher);
+                (
+                    &next.prompt,
+                    next.reply_to,
+                    &next.provider,
+                    &next.model,
+                    &next.effort,
+                )
+                    .hash(&mut hasher);
             }
         }
         let draft = &self.draft;

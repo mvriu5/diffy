@@ -105,7 +105,7 @@ impl Board {
                 b.hover_task = None;
             }
             if !b.polling.inactive {
-                if b.pulse.returning() && b.api.is_some() && !b.feed.loading {
+                if b.pulse.returning() && b.api.is_some() && !b.local_profile() && !b.feed.loading {
                     b.load_runs(cx)
                 }
                 b.poll(cx);
@@ -150,7 +150,7 @@ impl Board {
 
                         b.pulse.activity(!b.polling.inactive, false);
                         b.poll(cx);
-                        if !b.polling.inactive {
+                        if !b.local_profile() && !b.polling.inactive {
                             b.warm_visible(cx);
                         }
                     })
@@ -255,6 +255,9 @@ impl Board {
 
     /// Loads the complete dashboard, for example after a change made in Diffy.
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.local_profile() {
+            return;
+        }
         self.polling.complete_pending = true;
         self.sync_dashboard(cx)
     }
@@ -549,7 +552,12 @@ impl Board {
         .detach();
     }
     fn poll(&mut self, cx: &mut Context<Self>) {
-        if !self.panel.is_empty() || self.api.is_none() || self.busy || self.tabs.review().sending {
+        if !self.panel.is_empty()
+            || self.api.is_none()
+            || self.local_profile()
+            || self.busy
+            || self.tabs.review().sending
+        {
             return;
         }
         let due = self.polling.due(failures::now());

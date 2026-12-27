@@ -14,6 +14,28 @@ pub(super) fn check_folder(path: &Path) -> Result<()> {
 }
 
 impl Thread {
+    pub(super) fn use_plain_chat(&mut self) {
+        self.mode = Mode::Ask;
+        self.full_access = false;
+        self.compare_model = None;
+        self.grants = Default::default();
+        self.native_session = None;
+    }
+
+    pub(super) fn prepare_chat_mode(&mut self) {
+        // Older drafts used Agent by default. Never grant writes in a fallback folder.
+        if !self.busy
+            && self.mode == Mode::Agent
+            && self.workspace_root().is_none()
+            && self.target_pr.is_empty()
+            && self.origin_issue.is_empty()
+            && !self.delegated
+            && self.comparison.is_none()
+        {
+            self.use_plain_chat();
+        }
+    }
+
     pub(super) fn workspace_root(&self) -> Option<&PathBuf> {
         self.tree
             .as_ref()
@@ -51,6 +73,9 @@ impl Thread {
     }
 
     pub(super) fn validate_workspace(&self, projects: &[Project]) -> Result<()> {
+        if self.temporary && self.mode == Mode::Agent {
+            return Err("Temporary chats support Ask and Plan. Start a saved chat to edit files.");
+        }
         if self.folder.is_some() {
             if self.project.is_some()
                 || self.tree.is_some()
@@ -74,11 +99,39 @@ impl Thread {
     }
 }
 #[test]
+fn folderless_chat_is_read_only_even_for_an_old_agent_draft() {
+    let mut t = Thread::default();
+    assert_eq!(t.mode, Mode::Ask);
+    assert!(t.validate_workspace(&[]).is_ok());
+    t.mode = Mode::Agent;
+    t.full_access = true;
+    t.prepare_chat_mode();
+    assert_eq!(t.mode, Mode::Ask);
+    assert!(!t.full_access);
+    assert!(t.validate_workspace(&[]).is_ok());
+    t.mode = Mode::Plan;
+    t.prepare_chat_mode();
+    assert_eq!(t.mode, Mode::Plan);
+    t.mode = Mode::Agent;
+    t.target_pr = "https://github.com/org/repo/pull/2".into();
+    t.prepare_chat_mode();
+    assert_eq!(t.mode, Mode::Agent);
+    assert!(t.validate_workspace(&[]).is_err());
+    t.target_pr.clear();
+    t.folder = Some("project".into());
+    t.prepare_chat_mode();
+    assert_eq!(t.mode, Mode::Agent);
+}
+
+#[test]
 fn agent_accepts_plain_folders_and_restores_their_names() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("Meine Entwürfe");
     std::fs::create_dir(&path).unwrap();
-    let mut t = Thread::default();
+    let mut t = Thread {
+        mode: Mode::Agent,
+        ..Default::default()
+    };
     assert!(t.validate_workspace(&[]).is_err());
     let candidates = chat_folder(&path).unwrap();
     assert!(candidates.is_empty());

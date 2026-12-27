@@ -312,6 +312,99 @@ fn failure_preserves_text_but_still_reports_error() {
     assert_eq!(t.turns.len(), 1);
 }
 #[test]
+fn restart_restores_unconfirmed_messages_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("chat.json");
+    let mut state = State::load(file.clone());
+    let mut t = unfinished_chat();
+    t.running_at_save = true;
+    t.provider = "codex".into();
+    t.model = "a".into();
+    t.send_followup("unconfirmed".into(), String::new());
+    t.send_followup("queued".into(), "high".into());
+    t.toggle_pause();
+    state.store.threads.push(t);
+    state.save().unwrap();
+    drop(state);
+    for _ in 0..2 {
+        let mut restored = State::load(file.clone());
+        let recovered = restored.get(17).unwrap();
+        assert_eq!(recovered.prompt, "unconfirmed\n\nqueued");
+        assert_eq!(recovered.turns.len(), 2);
+        assert!(recovered.turns[1].interrupted);
+        restored.save().unwrap();
+    }
+}
+
+#[test]
+fn failure_restores_live_followups_before_queue_and_draft() {
+    let mut t = unfinished_chat();
+    t.provider = "codex".into();
+    t.model = "a".into();
+    t.send_followup("first".into(), String::new());
+    t.send_followup("second".into(), String::new());
+    t.send_followup("queued".into(), "high".into());
+    t.prompt = "draft".into();
+    t.end_session(false);
+    assert_eq!(t.prompt, "first\n\nsecond\n\nqueued\n\ndraft");
+    assert_eq!(t.turns.len(), 2);
+    assert!(t.turns[1].interrupted);
+}
+
+#[test]
+fn replies_keep_the_reference_separate_during_a_live_run_and_recovery() {
+    for queue in [false, true] {
+        let mut t = unfinished_chat();
+        t.provider = "codex".into();
+        t.model = if queue { "b" } else { "a" }.into();
+        t.reply_to = Some(0);
+        t.send_followup("Please explain".into(), String::new());
+        assert_eq!(t.reply_to, None);
+        if queue {
+            assert_eq!(t.queued[0].reply_to, Some(0));
+            assert_eq!(t.queued[0].prompt, "Please explain");
+        } else {
+            assert_eq!(t.turns[1].reply_to, Some(0));
+            assert_eq!(t.turns[1].text, "Please explain");
+            let sent = t.live_prompt(&t.turns[1].text, t.turns[1].reply_to);
+            assert!(sent.contains("Go"));
+            assert!(sent.ends_with("Please explain"));
+        }
+        t.end_session(false);
+        assert_eq!(t.prompt, "Please explain");
+        assert_eq!(t.reply_to, Some(0));
+    }
+}
+
+#[test]
+fn reply_references_survive_reload_and_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replies.json");
+    let mut state = State::load(path.clone());
+    let mut answer = Turn::request("Answer".into(), &[], &[]);
+    answer.user = false;
+    let mut reply = Turn::request("Explain".into(), &[], &[]);
+    reply.reply_to = Some(1);
+    state.store.threads.push(Thread {
+        id: 17,
+        turns: vec![Turn::request("Question".into(), &[], &[]), answer, reply],
+        ..Default::default()
+    });
+    state.save().unwrap();
+    state.get_mut(17).unwrap().reply_to = Some(0);
+    state.save().unwrap();
+    drop(state);
+    let state = State::load(path);
+    let t = state.get(17).unwrap();
+    assert_eq!(t.reply_to, Some(0));
+    assert_eq!(t.turns[2].reply_to, Some(1));
+    let retry = state.replay(t, 3).unwrap();
+    assert_eq!(retry.reply_to, Some(1));
+    assert_eq!(retry.prompt, "Explain");
+    assert_eq!(retry.turns.len(), 2);
+}
+
+#[test]
 fn followups_keep_the_selected_model_and_send_order() {
     let mut t = Thread {
         provider: "codex".into(),
@@ -337,6 +430,11 @@ fn followups_keep_the_selected_model_and_send_order() {
     assert_eq!(t.turns.len(), 1);
     assert_eq!(t.queued[0].model, "b");
     assert_eq!(t.queued[1].model, "a");
+    t.prompt = "urgent".into();
+    t.steer_before_queue();
+    assert_eq!(t.turns.last().unwrap().text, "urgent");
+    assert_eq!(t.queued.len(), 2);
+    assert!(t.prompt.is_empty());
     t.prompt = "draft".into();
     t.restore_queue();
     assert_eq!(t.prompt, "second\n\nthird\n\ndraft");
@@ -365,7 +463,7 @@ fn effort_is_saved_per_model_and_ignores_obsolete_levels() {
 }
 
 #[test]
-fn last_chat_model_survives_restart_and_applies_to_review_and_idle_chats() {
+fn last_chat_model_survives_restart_but_never_overrides_existing_chats() {
     let mut b = Board {
         settings: json!({"active":"claude","models":{"claude":"luna"}}),
         ..Default::default()
@@ -384,7 +482,7 @@ fn last_chat_model_survives_restart_and_applies_to_review_and_idle_chats() {
         model: "old".into(),
         ..Default::default()
     };
-    assert_eq!(b.chat_model(&other), ("codex", "chosen"));
+    assert_eq!(b.chat_model(&other), ("claude", "old"));
     other.busy = true;
     assert_eq!(b.chat_model(&other), ("claude", "old"));
     b.select_chat_model("claude", "");
@@ -392,8 +490,8 @@ fn last_chat_model_survives_restart_and_applies_to_review_and_idle_chats() {
 }
 
 #[test]
-fn new_chats_default_to_agent_and_saved_modes_survive() {
-    assert_eq!(State::default().draft.mode, Mode::Agent);
+fn new_chats_default_to_ask_and_saved_modes_survive() {
+    assert_eq!(State::default().draft.mode, Mode::Ask);
     for mode in [Mode::Ask, Mode::Plan, Mode::Agent] {
         let saved = serde_json::to_vec(&Thread {
             mode,
@@ -406,6 +504,7 @@ fn new_chats_default_to_agent_and_saved_modes_survive() {
 #[test]
 fn full_access_is_scoped_to_agent_chats() {
     let mut t: Thread = serde_json::from_str("{}").unwrap();
+    t.mode = Mode::Agent;
     assert!(!t.has_full_access(false));
     assert!(t.has_full_access(true));
     t.full_access = true;
@@ -440,6 +539,9 @@ fn background_waits_for_all_sessions_and_remembers_failures() {
     let last = state.get_mut(2).unwrap();
     assert!(!last.cancel.take().unwrap().load(Ordering::Relaxed));
     last.busy = false;
+    last.tools.saving = true;
+    assert!(state.has_running_session());
+    state.get_mut(2).unwrap().tools.saving = false;
     assert!(!state.has_running_session());
     state.save().unwrap();
     let restored = State::load(file);
@@ -455,7 +557,6 @@ fn restart_restores_chat_access_and_history_but_not_runtime_state() {
     state.store.threads.push(Thread {
         id: 42,
         title: "Demo".into(),
-        pinned: true,
         full_access: true,
         mode: Mode::Agent,
         turns: vec![Turn::request(
@@ -476,7 +577,6 @@ fn restart_restores_chat_access_and_history_but_not_runtime_state() {
     state.save().unwrap();
     let next = State::load(file);
     let t = next.get(42).unwrap();
-    assert!(t.pinned);
     assert!(t.has_full_access(false));
     assert_eq!(t.turns[0].text, "question");
     assert_eq!(t.turns[0].attachment_names, ["report.md"]);
@@ -543,6 +643,8 @@ fn measure_history() {
         for turn in 0..40 {
             thread.turns.push(Turn {
                 stored: Default::default(),
+                reply_to: None,
+                run: None,
                 interrupted: false,
                 sent_at: None,
                 components: Default::default(),

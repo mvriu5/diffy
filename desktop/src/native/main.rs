@@ -133,6 +133,7 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "folder" => {
             r#"<path d="M1.5 4a1.5 1.5 0 0 1 1.5-1.5h3l2 2h5A1.5 1.5 0 0 1 14.5 6v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 12Z"/>"#
         }
+        "reply" => r#"<path d="M6 2.5 1.75 6.75 6 11M2 6.75h5.5c4.6 0 6.5 2.5 6.5 6.75"/>"#,
         "copy" => {
             r#"<rect x="5" y="5" width="9" height="9" rx="2"/><path d="M3 11H2V3q0-1 1-1h7v1"/>"#
         }
@@ -667,15 +668,17 @@ fn load_avatars(api: &api::Backend, urls: &[String]) -> HashMap<String, Arc<gpui
 }
 impl Board {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::watch_schedules(cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let config = portable::load();
         let accent = settings::Accent::named(&config.accent);
+        let session = github::Session::load();
         pip::set_window_icon(window, accent);
         let mut board = Self {
             accent,
             preferences: config.preferences.normalized(),
-            signed_out: github::signed_out(),
+            signed_out: session != github::Session::Connected,
             focus: Some(focus),
             ..Default::default()
         };
@@ -692,7 +695,18 @@ impl Board {
         board.watch_toasts(window, cx);
         board.schedule_updates(cx);
         board.init_fields(cx);
-        board.refresh(cx);
+        if session == github::Session::Local {
+            board.api = Some(Arc::new(api::Backend::local()));
+            Arc::make_mut(&mut board.data).viewer =
+                json!({"login":"local", "name":"Local profile"});
+            board.tab = 4;
+            board.restore_tabs(cx);
+            if board.tab == 4 || board.tabs.chat_id().is_some() {
+                board.autofocus = Some(Field::Prompt);
+            }
+        } else {
+            board.refresh(cx);
+        }
         // Give the first frame and GitHub authentication priority over auxiliary services.
         cx.on_next_frame(window, |board, _, cx| {
             board.init_usage(cx);
@@ -728,6 +742,9 @@ impl Board {
         board.start_polling(window, cx);
         board
     }
+    fn local_profile(&self) -> bool {
+        self.api.as_ref().is_some_and(|api| api.is_local())
+    }
     fn login(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -744,7 +761,7 @@ impl Board {
                 github::login(sender)?;
             }
             if reconnect {
-                github::set_signed_out(false)?;
+                github::Session::Connected.save()?;
             }
             Ok::<_, &'static str>(())
         });

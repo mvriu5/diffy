@@ -195,15 +195,34 @@ impl Board {
                     .child(label("Connecting to GitHub …", MUTED, CONTROL)),
             );
         } else {
-            content = content.child(
-                submit("Sign in with GitHub", self.accent, false)
-                    .id("auth")
-                    .h(px(40.))
-                    .px(px(22.))
-                    .rounded(px(CARD_RADIUS))
-                    .text_size(px(TITLE))
-                    .on_click(cx.listener(|b, _, _, cx| b.login(cx))),
-            );
+            content = content
+                .child(
+                    submit("Sign in with GitHub", self.accent, false)
+                        .id("auth")
+                        .h(px(40.))
+                        .px(px(22.))
+                        .rounded(px(CARD_RADIUS))
+                        .text_size(px(TITLE))
+                        .on_click(cx.listener(|b, _, _, cx| b.login(cx))),
+                )
+                .child(
+                    button("Use local chat without GitHub")
+                        .id("local-chat")
+                        .on_click(cx.listener(|b, _, window, cx| {
+                            if b.busy || b.api.is_some() {
+                                return;
+                            }
+                            match github::Session::Local.save() {
+                                Ok(()) => {
+                                    window.replace_root(cx, Board::new);
+                                }
+                                Err(e) => {
+                                    b.error = Some(e);
+                                    cx.notify();
+                                }
+                            }
+                        })),
+                );
             if let Some(message) = self.error {
                 content = content.child(
                     div()

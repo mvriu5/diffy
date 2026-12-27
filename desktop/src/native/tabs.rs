@@ -269,6 +269,7 @@ struct SavedPage {
 }
 #[derive(Default)]
 pub(super) struct Tabs {
+    temporary_chats: std::collections::HashSet<u64>,
     pub(super) menu_position: Option<gpui::Point<gpui::Pixels>>,
     menu_tab: Option<usize>,
     count: Option<Slide>,
@@ -428,15 +429,25 @@ impl Tabs {
         }
         self.sidebar = sidebar;
         self.dirty = true;
+        let keep = |page: &&Page| {
+            !page
+                .target
+                .chat_id()
+                .or_else(|| page.target.changes_id())
+                .is_some_and(|id| self.temporary_chats.contains(&id))
+        };
+        let pages: Vec<_> = self.pages.iter().filter(keep).collect();
         let session = Session {
             sidebar,
-            active: self.pages.iter().position(|p| Some(p.id) == self.active),
-            pages: self
-                .pages
+            active: pages.iter().position(|p| Some(p.id) == self.active),
+            pages: pages
                 .iter()
-                .map(|p| SavedPage {
+                .enumerate()
+                .map(|(index, p)| SavedPage {
                     draft: drafts::capture(p),
-                    pair_next: self.pairs.iter().any(|pair| pair[0] == p.id),
+                    pair_next: pages
+                        .get(index + 1)
+                        .is_some_and(|next| self.pairs.contains(&[p.id, next.id])),
                     url: p.target.url(),
                     review: p.review.is_some(),
                     title: p.item_title().to_owned(),
@@ -448,9 +459,8 @@ impl Tabs {
         let tmp = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(tmp.as_file(), &session)?;
         tmp.persist(path)?;
-        self.saved_drafts = self
-            .pages
-            .iter()
+        self.saved_drafts = pages
+            .into_iter()
             .zip(session.pages)
             .filter_map(|(p, s)| s.draft.map(|d| (p.id, d)))
             .collect();
@@ -536,6 +546,10 @@ impl Tabs {
         {
             self.close(page.id);
         }
+    }
+    pub(super) fn mark_temporary(&mut self, id: u64) {
+        self.temporary_chats.insert(id);
+        self.dirty = true;
     }
     pub fn chat(&mut self, id: u64, title: String) {
         self.push(Target::chat(id), None, false);

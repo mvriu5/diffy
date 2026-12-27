@@ -1,6 +1,13 @@
 use super::*;
 #[path = "permissions.rs"]
 pub mod permissions;
+#[path = "provider_tools.rs"]
+mod provider_tools;
+#[path = "runtime.rs"]
+mod runtime;
+pub use provider_tools::Capabilities;
+#[path = "sessions.rs"]
+pub mod sessions;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +19,9 @@ pub struct Followups(Arc<Mutex<Inbox>>);
 #[derive(Default)]
 struct Inbox {
     pending: VecDeque<String>,
+    // Includes messages already handed to the transport, until the provider
+    // acknowledges them. A pipe write alone does not confirm consumption.
+    dispatched: usize,
     closed: bool,
     paused: bool,
 }
@@ -40,11 +50,50 @@ impl Followups {
     // Closing and checking for a last message must be atomic with respect to Send.
     fn next(&self, finishing: bool) -> Option<String> {
         let mut inbox = self.0.lock().unwrap();
-        let text = inbox.pending.pop_front();
+        let text = inbox.pending.get(inbox.dispatched).cloned();
+        if text.is_some() {
+            inbox.dispatched += 1;
+        }
         if finishing && text.is_none() {
             inbox.closed = true;
         }
         text
+    }
+
+    fn acknowledge(&self, echoed: Option<&str>) {
+        let mut inbox = self.0.lock().unwrap();
+        if inbox.dispatched > 0
+            && echoed.is_none_or(|s| inbox.pending.front().is_some_and(|text| text == s))
+        {
+            inbox.pending.pop_front();
+            inbox.dispatched -= 1;
+        }
+    }
+
+    fn claude_replay(&self, v: &Value) {
+        if v["type"] != "user" || !v["parent_tool_use_id"].is_null() {
+            return;
+        }
+        let content = &v["message"]["content"];
+        if let Some(text) = content.as_str().or_else(|| {
+            let [block] = content.as_array()?.as_slice() else {
+                return None;
+            };
+            block["text"].as_str()
+        }) {
+            self.acknowledge(Some(text));
+        }
+    }
+
+    pub fn unconfirmed_count(&self) -> usize {
+        self.0.lock().unwrap().pending.len()
+    }
+
+    pub fn take_unconfirmed(&self) -> VecDeque<String> {
+        let mut inbox = self.0.lock().unwrap();
+        inbox.closed = true;
+        inbox.dispatched = 0;
+        std::mem::take(&mut inbox.pending)
     }
 }
 
@@ -82,31 +131,76 @@ impl CodexSteering {
         Some(request)
     }
 
-    fn acknowledge(&mut self, response: &Value) {
+    fn acknowledge(&mut self, response: &Value, inbox: &Followups) {
         let text = self.in_flight.take();
         if !response["error"].is_null() {
             self.retry = text;
+        } else if let Some(text) = text {
+            inbox.acknowledge(Some(&text));
         }
     }
 }
 
 pub fn tests_command(s: &str) -> bool {
     let low = s.to_ascii_lowercase();
-    [
-        "cargo test",
-        "npm test",
-        "npm run test",
-        "pnpm test",
-        "pytest",
-        "vitest",
-        "jest ",
-        "go test",
-        "dotnet test",
-        "unittest",
-        "yarn test",
-    ]
-    .iter()
-    .any(|v| low.contains(v))
+    let mut command = low.trim();
+    // Match the executable, not snippets printed by echo, searches or logs.
+    // Unwrap the shells used by Codex on Windows and Unix.
+    for _ in 0..3 {
+        let (first, rest) = if let Some(quote @ ('\'' | '"')) = command.chars().next() {
+            let Some(parts) = command[1..].split_once(quote) else {
+                return false;
+            };
+            parts
+        } else {
+            command
+                .split_once(char::is_whitespace)
+                .unwrap_or((command, ""))
+        };
+        let mut words = rest.split_whitespace();
+        let name = first.rsplit(['/', '\\']).next().unwrap_or("");
+        let name = name.trim_end_matches(".exe").trim_end_matches(".cmd");
+        match name {
+            "bash" | "sh" | "zsh" | "powershell" | "pwsh" | "cmd" => {
+                command = rest.trim_start();
+                loop {
+                    let Some((arg, tail)) = command.split_once(char::is_whitespace) else {
+                        return false;
+                    };
+                    command = tail.trim_start();
+                    if matches!(arg, "-c" | "-lc" | "-command" | "/c") {
+                        command = command.trim_matches(['\'', '"']);
+                        break;
+                    }
+                }
+            }
+            "cd" => {
+                let Some((_, rest)) = command.split_once("&&") else {
+                    return false;
+                };
+                command = rest.trim();
+            }
+            "npx" => command = rest.trim_start(),
+            "pytest" | "jest" | "vitest" | "mocha" => return true,
+            "python" | "python3" | "py" => {
+                return words.next() == Some("-m")
+                    && matches!(words.next(), Some("pytest" | "unittest"));
+            }
+            "node" => return words.next() == Some("--test"),
+            "cargo" | "go" | "dotnet" | "deno" => return words.next() == Some("test"),
+            "npm" | "pnpm" | "yarn" | "bun" => {
+                let mut script = words.next();
+                if matches!(script, Some("run" | "run-script" | "exec")) {
+                    script = words.next();
+                }
+                return script.is_some_and(|s| {
+                    matches!(s, "test" | "vitest" | "jest" | "mocha") || s.starts_with("test:")
+                });
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 pub const COMMAND: &str = "Führe Befehl aus";
 
@@ -249,6 +343,8 @@ fn git_step(progress: &mut Progress, name: &str, args: &Value) {
 }
 
 pub struct Invocation {
+    pub capabilities: Capabilities,
+    pub session: Option<sessions::Request>,
     pub effort: String,
     pub grants: Option<permissions::Grants>,
     pub git_tools: Option<GitTools>,
@@ -377,8 +473,12 @@ impl RunInfo {
 
 #[derive(Clone, Default)]
 pub struct Progress {
+    pub session: Option<sessions::Session>,
     pub tests: [u32; 2],
     pub terminal: Option<(usize, String)>,
+    // Concurrent shell commands may alternate output. Keep a bounded tail
+    // per running command and expose only a filtered view to the UI.
+    outputs: BTreeMap<usize, Arc<String>>,
     pub failed: std::collections::BTreeSet<usize>,
     tool_ids: BTreeMap<String, usize>,
     pub reaction: Option<(std::time::Instant, bool)>,
@@ -395,9 +495,30 @@ pub struct Progress {
     message_start: usize,
 }
 impl Progress {
+    fn output(&mut self, step: usize, chunk: &str, replace: bool) {
+        let out = Arc::make_mut(self.outputs.entry(step).or_default());
+        if replace || chunk.len() >= 4096 {
+            out.clear();
+        }
+        let start = chunk.ceil_char_boundary(chunk.len().saturating_sub(4096));
+        out.push_str(&chunk[start..]);
+        let cut = out.ceil_char_boundary(out.len().saturating_sub(4096));
+        out.drain(..cut);
+        self.terminal = Some((step, crate::insights::filtered(out)));
+    }
+
+    fn track_tool(&mut self, item: &Value) {
+        if let (Some(id), Some(i)) = (item["id"].as_str(), self.tool_step) {
+            self.tool_ids.insert(id.into(), i);
+        }
+    }
+
     fn result(&mut self, step: Option<usize>, cmd: &str, passed: bool) {
-        if !passed && let Some(i) = step {
-            self.failed.insert(i);
+        if let Some(i) = step {
+            self.outputs.remove(&i);
+            if !passed {
+                self.failed.insert(i);
+            }
         }
         let test = tests_command(cmd);
         if test {
@@ -444,7 +565,13 @@ impl Progress {
         if let Some(i) = self.tool_step
             && !raw.trim().is_empty()
         {
-            let filtered = crate::insights::filtered(raw);
+            let filtered = if self.steps[i].1 == "Suche im Web"
+                && (raw.starts_with("https://") || raw.starts_with("http://"))
+            {
+                provider_tools::web_detail(&json!({"url": raw}))
+            } else {
+                crate::insights::filtered(raw)
+            };
             let command = self.steps[i].1 == COMMAND;
             let mut short = filtered
                 .lines()
@@ -461,6 +588,13 @@ impl Progress {
         }
     }
     fn describe_input(&mut self, input: &Value) {
+        if self
+            .tool_step
+            .is_some_and(|i| self.steps[i].1 == "Suche im Web")
+        {
+            self.describe(&provider_tools::web_detail(input));
+            return;
+        }
         if let Some(value) = ["command", "file_path", "pattern", "path"]
             .iter()
             .find_map(|k| input[*k].as_str())
@@ -527,16 +661,7 @@ impl Progress {
                 let Some(chunk) = p["delta"].as_str() else {
                     return false;
                 };
-                if self.terminal.as_ref().is_none_or(|(step, _)| *step != i) {
-                    self.terminal = Some((i, String::new()))
-                }
-                if let Some((_, out)) = &mut self.terminal {
-                    out.push_str(chunk);
-                    if out.len() > 4096 {
-                        let cut = out.ceil_char_boundary(out.len() - 4096);
-                        out.drain(..cut);
-                    }
-                }
+                self.output(i, chunk, false);
             }
             (Some("thread/compacted"), _) => self.status("Komprimiere Kontext"),
             (Some("thread/tokenUsage/updated"), _) => {
@@ -585,9 +710,7 @@ impl Progress {
                 Some("reasoning") => self.status("Denke nach"),
                 Some("commandExecution") => {
                     self.tool(COMMAND, item["command"].as_str().unwrap_or_default());
-                    if let (Some(id), Some(i)) = (item["id"].as_str(), self.tool_step) {
-                        self.tool_ids.insert(id.into(), i);
-                    }
+                    self.track_tool(item);
                 }
                 Some("fileChange") => {
                     let paths = item["changes"]
@@ -598,12 +721,19 @@ impl Progress {
                         .take(6)
                         .collect::<Vec<_>>();
                     self.tool("Bearbeite Dateien", &paths.join("\n"));
+                    self.track_tool(item);
                 }
-                Some("mcpToolCall" | "dynamicToolCall") => self.tool(
-                    "Verwende Werkzeug",
-                    item["tool"].as_str().unwrap_or_default(),
-                ),
-                Some("webSearch") => self.status("Suche im Web"),
+                Some("mcpToolCall" | "dynamicToolCall") => {
+                    self.tool(
+                        "Verwende Werkzeug",
+                        item["tool"].as_str().unwrap_or_default(),
+                    );
+                    self.track_tool(item);
+                }
+                Some("webSearch") => {
+                    self.tool("Suche im Web", &provider_tools::web_detail(item));
+                    self.track_tool(item);
+                }
                 Some("plan") => self.status("Erstelle Plan"),
                 _ => return false,
             },
@@ -611,6 +741,17 @@ impl Progress {
                 self.add(p["delta"].as_str().unwrap_or_default())
             }
             (Some("item/completed"), _) => match item["type"].as_str() {
+                Some("webSearch") => {
+                    let detail = provider_tools::web_detail(item);
+                    if let Some(index) = item["id"].as_str().and_then(|id| self.tool_ids.remove(id))
+                    {
+                        if !detail.is_empty() {
+                            self.details.insert(index, detail);
+                        }
+                    } else {
+                        self.tool("Suche im Web", &detail);
+                    }
+                }
                 Some("reasoning") => {
                     // Only display the provider's public summary.
                     let Some(parts) = item["summary"].as_array() else {
@@ -643,14 +784,42 @@ impl Progress {
                     self.status("Denke nach");
                 }
                 Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall") => {
-                    let passed = item["exitCode"].as_i64() == Some(0);
-                    if !item["exitCode"].is_null() || item["status"] == "failed" {
-                        let cmd = item["command"].as_str().unwrap_or_default();
-                        let step = item["id"]
+                    let step = match item["id"].as_str() {
+                        Some(id) => {
+                            let Some(index) = self.tool_ids.remove(id) else {
+                                return false;
+                            };
+                            Some(index)
+                        }
+                        None => self.tool_step.take(),
+                    };
+                    let failed = matches!(
+                        item["status"].as_str(),
+                        Some("failed" | "declined" | "cancelled")
+                    ) || item["success"] == false
+                        || item["result"]["isError"] == true;
+                    if let Some(i) = step
+                        && self.steps[i].1 == COMMAND
+                        && let Some(text) =
+                            item["aggregatedOutput"].as_str().filter(|s| !s.is_empty())
+                    {
+                        self.output(i, text, true);
+                    }
+                    if !item["exitCode"].is_null() || failed {
+                        let cmd = item["command"]
                             .as_str()
-                            .and_then(|id| self.tool_ids.remove(id))
-                            .or(self.tool_step);
-                        self.result(step, cmd, passed);
+                            .or_else(|| {
+                                let i = step?;
+                                if self.steps[i].1 != COMMAND {
+                                    return None;
+                                }
+                                self.details.get(&i).map(String::as_str)
+                            })
+                            .unwrap_or_default()
+                            .to_owned();
+                        self.result(step, &cmd, !failed && item["exitCode"] == 0);
+                    } else if let Some(i) = step {
+                        self.outputs.remove(&i);
                     }
                     self.status("Denke nach")
                 }
@@ -665,6 +834,16 @@ impl Progress {
                             .and_then(|id| self.tool_ids.remove(id))
                     {
                         let cmd = if self.steps[i].1 == COMMAND {
+                            let content = &block["content"];
+                            if let Some(text) = content.as_str().or_else(|| {
+                                content
+                                    .as_array()?
+                                    .iter()
+                                    .rev()
+                                    .find_map(|b| b["text"].as_str())
+                            }) {
+                                self.output(i, text, true);
+                            }
                             self.details.get(&i).cloned().unwrap_or_default()
                         } else {
                             String::new()
@@ -687,15 +866,12 @@ impl Progress {
                                 Some("Grep" | "Glob") => "Durchsuche Dateien",
                                 Some("Write" | "Edit" | "MultiEdit") => "Bearbeite Dateien",
                                 Some("Bash") => COMMAND,
+                                Some("WebSearch" | "WebFetch") => "Suche im Web",
                                 _ => "Verwende Werkzeug",
                             },
                             name.unwrap_or_default(),
                         );
-                        if let (Some(id), Some(i)) =
-                            (event["content_block"]["id"].as_str(), self.tool_step)
-                        {
-                            self.tool_ids.insert(id.into(), i);
-                        }
+                        self.track_tool(&event["content_block"]);
                         self.describe_input(&event["content_block"]["input"]);
                     }
                     _ => return false,
@@ -722,8 +898,19 @@ impl Progress {
                 }
                 _ => return false,
             },
-            (_, Some("result")) if v["is_error"] == false && self.text.is_empty() => {
-                self.add(v["result"].as_str().unwrap_or_default())
+            (_, Some("result")) if v["is_error"] == false => {
+                let Some(full) = v["result"].as_str().filter(|s| !s.trim().is_empty()) else {
+                    return false;
+                };
+                if self.text.ends_with(full) {
+                    return false;
+                }
+                if let Some(suffix) = full.strip_prefix(self.last_message()) {
+                    self.add(suffix);
+                } else {
+                    self.begin();
+                    self.add(full);
+                }
             }
             _ => return false,
         }
@@ -734,12 +921,12 @@ impl Progress {
             return Err(FAILED);
         }
         self.active = false;
-        // Keep trailing commands and their original indices even after streaming ends.
-        while self
-            .steps
-            .last()
-            .is_some_and(|(pos, label)| *pos >= self.text.len() && label != COMMAND)
-        {
+        // A trailing tool can be the only evidence of a failure.
+        while self.steps.last().is_some_and(|(pos, label)| {
+            *pos >= self.text.len()
+                && label != COMMAND
+                && !self.failed.contains(&(self.steps.len() - 1))
+        }) {
             self.steps.pop();
         }
         Ok(self)
@@ -801,12 +988,22 @@ fn codex_start(req: &Invocation) -> Value {
         "read-only"
     };
     let mut start = json!({"method":"thread/start","id":2,"params":{
-        "ephemeral":true,"approvalPolicy":"never","sandbox":sandbox,
+        "ephemeral":req.session.is_none(),"approvalPolicy":req.capabilities.policy(req.write, req.full, req.grants.is_some()),"sandbox":sandbox,
         "modelProvider":"openai","model":(!req.model.is_empty()).then_some(&req.model),
         "cwd":req.cwd,"experimentalRawEvents":false,"persistExtendedHistory":false
     }});
     if npm_profile(req) {
         start["params"].as_object_mut().unwrap().remove("sandbox");
+    }
+    if let Some(id) = req.resume_id() {
+        start["method"] = json!("thread/resume");
+        let params = start["params"].as_object_mut().unwrap();
+        params.remove("ephemeral");
+        params.remove("experimentalRawEvents");
+        params.remove("persistExtendedHistory");
+        params.insert("threadId".into(), json!(id));
+        params.insert("excludeTurns".into(), json!(true));
+        return start;
     }
     if req.git_tools.is_some() {
         start["params"]["dynamicTools"] = json!([{
@@ -1063,9 +1260,12 @@ pub fn chat(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped.");
     }
-    let interactive =
-        provider == Provider::Claude && req.write && !req.full && req.grants.is_some();
-    let mut cmd = provider.command()?;
+    let caps = req.capabilities.scoped(req.write, req.grants.is_some());
+    let interactive = provider == Provider::Claude
+        && req.grants.is_some()
+        && ((req.write && !req.full) || caps.approvals || caps.mcp || caps.browser || caps.skills);
+    req.prefix_prompt(&caps.guide(req.cwd.as_deref(), provider));
+    let mut cmd = provider.command_with_sources("")?;
     if let Some(dir) = &req.cwd {
         cmd.current_dir(dir);
         #[cfg(windows)]
@@ -1075,17 +1275,7 @@ pub fn chat(
     }
     match provider {
         Provider::Codex => {
-            cmd.args([
-                "app-server",
-                "-c",
-                "features.apps=false",
-                "-c",
-                "web_search=\"disabled\"",
-                "-c",
-                "mcp_servers={}",
-                "-c",
-                "features.hooks=false",
-            ]);
+            caps.codex(&mut cmd);
             if req.write {
                 cmd.args(["-c", "features.shell_tool=true"]);
             }
@@ -1102,27 +1292,24 @@ pub fn chat(
             }
         }
         Provider::Claude => {
-            cmd.args(["--input-format", "stream-json"]);
-            let (tools, allowed) = claude_tools(req.write, req.full, req.cwd.is_some());
+            req.claude_session(&mut cmd);
+            cmd.args(["--input-format", "stream-json", "--replay-user-messages"]);
+            let (tools, allowed) = caps.claude(&mut cmd, req.write, req.full, req.cwd.is_some());
             cmd.args([
                 "-p",
-                "--safe-mode",
-                "--no-session-persistence",
                 "--verbose",
                 "--output-format",
                 "stream-json",
                 "--include-partial-messages",
-                "--disable-slash-commands",
-                "--strict-mcp-config",
                 "--permission-mode",
                 if interactive { "manual" } else { "dontAsk" },
                 "--tools",
-                tools,
+                &tools,
             ]);
             if interactive {
                 cmd.args(["--permission-prompt-tool", "stdio"]);
             }
-            if !tools.is_empty() {
+            if !allowed.is_empty() {
                 cmd.arg("--allowedTools").args(allowed);
             }
         }
@@ -1144,9 +1331,14 @@ pub fn chat(
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| FAILED)?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => "The provider CLI or working directory is missing. Check Settings → AI and the selected folder.",
+            std::io::ErrorKind::PermissionDenied => "Could not launch the provider CLI. Check executable and folder permissions.",
+            _ => "Could not start the provider CLI. Check its installation and restart Diffy.",
+        })?;
+    let diagnostics = runtime::diagnostics(child.stderr.take().unwrap());
     // The dedicated preview launcher must belong to its tab before receiving
     // any instructions. Normal chat runs can continue after their tab closes.
     #[cfg(windows)]
@@ -1160,16 +1352,13 @@ pub fn chat(
     #[cfg(windows)]
     let job = ProcessJob::default();
     #[cfg(windows)]
-    if req.preview_job.is_none() {
-        // A host that disallows nested jobs should still be able to run chats.
-        let _ = job.assign(&child, false);
-    }
+    let grouped = req.preview_job.is_none() && job.assign(&child, false).is_ok();
     #[cfg(unix)]
     let process_group = format!("-{}", child.id());
     let freeze = |paused: bool| {
         #[cfg(windows)]
         {
-            job.freeze(paused).is_ok()
+            grouped && job.freeze(paused).is_ok()
         }
         #[cfg(unix)]
         {
@@ -1192,9 +1381,9 @@ pub fn chat(
     let result = (|| {
         let stream = rpc.as_mut().unwrap();
         if provider == Provider::Codex {
-            writeln!(stream,"{}",json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"diffy","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":req.git_tools.is_some()}}})).map_err(|_|FAILED)?;
+            writeln!(stream,"{}",json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"diffy","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":req.git_tools.is_some() || caps.approvals}}})).map_err(|_|FAILED)?;
         } else {
-            let mut input = req.input.clone();
+            let mut input = req.session_input().to_owned();
             if req.git_tools.is_some() {
                 input.insert_str(0, &format!("{FETCH_GUIDE} {MERGE_GUIDE} {LOCAL_MERGE_GUIDE} To call a tool respond with ONLY one raw JSON object {{\"diffy_fetch\":{{\"branch\":\"main\"}}}}, {{\"diffy_merge_tree\":{{\"base\":\"main\",\"head\":\"feature\"}}}}, {{\"diffy_merge_start\":{{\"branch\":\"main\"}}}} or {{\"diffy_merge_finish\":{{\"resolved\":[\"file.txt\"]}}}} using actual branches and paths. Wait for Diffy's result and continue.\n"));
             }
@@ -1213,6 +1402,8 @@ pub fn chat(
         let mut claude_followed_up = false;
         let mut claude_git_calls = 0;
         let mut requests = permissions::Requests::default();
+        requests.caps = caps;
+        requests.writable = req.write;
         loop {
             let stopping = cancel.load(Ordering::Relaxed);
             let paused = followups.paused();
@@ -1249,20 +1440,17 @@ pub fn chat(
                 progress.status("Pause unavailable for this process");
                 partial(progress.clone());
             }
-            if interactive
-                && requests.poll(
-                    req.grants.as_ref().unwrap(),
-                    rpc.as_mut().unwrap(),
-                    &mut progress,
-                    &mut start,
-                )?
+            if (interactive || provider == Provider::Codex)
+                && let Some(grants) = &req.grants
+                && requests.poll(grants, rpc.as_mut().unwrap(), &mut progress, &mut start)?
             {
                 partial(progress.clone());
             }
-            if (progress.permission.is_none() && start.elapsed().as_secs() > 1200)
-                || progress.text.len() > 1_000_000
-            {
-                return Err("Time or output limit reached.");
+            if progress.text.len() > 1_000_000 {
+                partial(progress.clone());
+                return Err(
+                    "The reply exceeded 1 MB. Ask for a shorter continuation or have the agent write large outputs to a file.",
+                );
             }
             if provider == Provider::Codex {
                 if let Some(request) = steering.next(&progress.root_id, followups) {
@@ -1283,13 +1471,22 @@ pub fn chat(
                 Ok(line) => line,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) if rpc.is_none() => return progress.finish(),
-                Err(_) => return Err(FAILED),
+                Err(_) => {
+                    if dirty {
+                        partial(progress.clone());
+                    }
+                    return Err(FAILED);
+                }
             };
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
             if provider == Provider::Codex {
                 let stream = rpc.as_mut().unwrap();
+                if v["method"] == "serverRequest/resolved" {
+                    requests.resolve_codex(&v["params"]["requestId"]);
+                    continue;
+                }
                 if v.get("id").is_some() && v.get("method").is_some() {
                     let p = &v["params"];
                     if let Some(tools) = &mut req.git_tools
@@ -1309,15 +1506,32 @@ pub fn chat(
                             .map_err(|_| FAILED)?;
                         continue;
                     }
+                    if phase == 3
+                        && req.grants.is_some()
+                        && p["threadId"] == progress.root_id
+                        && requests.codex(&v, req.cwd.as_deref(), stream)?
+                    {
+                        continue;
+                    }
                     writeln!(stream,"{}",json!({"id":v["id"],"error":{"code":-32601,"message":"Unsupported request"}})).map_err(|_|FAILED)?;
                     continue;
                 }
                 if v["id"] == 4 {
-                    steering.acknowledge(&v);
+                    steering.acknowledge(&v, followups);
+                    dirty = true;
+                    continue;
+                }
+                if phase == 2 && v["id"] == 2 && !v["error"].is_null() && req.reject_resume() {
+                    progress.status("Session unavailable · restoring local chat history");
+                    partial(progress.clone());
+                    writeln!(stream, "{}", codex_start(&req)).map_err(|_| FAILED)?;
                     continue;
                 }
                 if v.get("error").is_some_and(|e| !e.is_null()) {
-                    return Err(FAILED);
+                    if dirty {
+                        partial(progress.clone());
+                    }
+                    return Err(runtime::diagnostic(&v["error"].to_string()).unwrap_or(FAILED));
                 }
                 if phase == 1 && v["id"] == 1 {
                     writeln!(stream, "{}", json!({"method":"initialized"})).map_err(|_| FAILED)?;
@@ -1333,9 +1547,15 @@ pub fn chat(
                         );
                     }
                     let thread = v["result"]["thread"]["id"].as_str().ok_or(FAILED)?;
+                    if !req.accepts_codex_resume(&v["result"]) {
+                        return Err(
+                            "Codex resumed a different thread or permission profile. No message was submitted. Retry with local chat history.",
+                        );
+                    }
+                    progress.session = req.remember(thread);
                     progress.root_id = thread.to_owned();
                     progress.info.model = v["result"]["model"].as_str().unwrap_or_default().into();
-                    let mut turn = codex_turn(thread, &req.input, &req.images);
+                    let mut turn = codex_turn(thread, req.session_input(), &req.images);
                     if !req.effort.is_empty() {
                         turn["params"]["effort"] = json!(req.effort);
                     }
@@ -1343,11 +1563,19 @@ pub fn chat(
                     phase = 3;
                 } else if v["id"] == 3 {
                     steering.turn = Some(v["result"]["turn"]["id"].as_str().ok_or(FAILED)?.into());
+                    followups.acknowledge(None);
+                    dirty = true;
                 } else if v["method"] == "turn/completed"
                     && v["params"]["threadId"] == progress.root_id
                 {
                     if v["params"]["turn"]["status"] != "completed" {
-                        return Err(FAILED);
+                        if dirty {
+                            partial(progress.clone());
+                        }
+                        return Err(
+                            runtime::diagnostic(&v["params"]["turn"]["error"].to_string())
+                                .unwrap_or(FAILED),
+                        );
                     }
                     steering.completed = true;
                 }
@@ -1360,6 +1588,7 @@ pub fn chat(
                 requests.receive(&v, req.cwd.as_deref(), rpc.as_mut().unwrap())?;
                 continue;
             } else if v["type"] == "result" && v["parent_tool_use_id"].is_null() {
+                progress.session = v["session_id"].as_str().and_then(|id| req.remember(id));
                 if progress.permission.is_some() {
                     return Err(FAILED);
                 }
@@ -1367,7 +1596,13 @@ pub fn chat(
                     .as_u64()
                     .zip(v["usage"]["output_tokens"].as_u64());
                 if v["is_error"] != false {
-                    return Err(FAILED);
+                    if dirty {
+                        partial(progress.clone());
+                    }
+                    return Err(["subtype", "errors", "result"]
+                        .iter()
+                        .find_map(|key| runtime::diagnostic(&v[*key].to_string()))
+                        .unwrap_or(FAILED));
                 }
                 if let Some(stream) = rpc.as_mut() {
                     if let Some(tools) = &mut req.git_tools
@@ -1431,14 +1666,52 @@ pub fn chat(
                 dirty = true;
                 continue;
             }
+            if provider == Provider::Claude && v["type"] == "user" {
+                followups.claude_replay(&v);
+                dirty = true;
+            }
             dirty |= progress.update(&v);
         }
     })();
     followups.0.lock().unwrap().closed = true;
+    let result = if let Ok(answer) = &result
+        && followups.unconfirmed_count() > 0
+    {
+        partial(answer.clone());
+        Err(
+            "Follow-up delivery was not confirmed. Check the reply and review the restored draft before resending.",
+        )
+    } else {
+        result
+    };
+    drop(rx);
+    if result.is_err() || cancel.load(Ordering::Relaxed) {
+        #[cfg(windows)]
+        if req.preview_job.is_none() {
+            runtime::stop_tree(&mut child, grouped.then_some(&job));
+        }
+        #[cfg(unix)]
+        runtime::stop_tree(&mut child);
+    }
     drop(rpc);
+    // Give native sessions a chance to flush their transcript on stdin EOF.
+    if result.as_ref().is_ok_and(|answer| answer.session.is_some()) {
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
-    result
+    result.map_err(|message| {
+        if message == FAILED {
+            diagnostics.recv_timeout(Duration::from_millis(100)).unwrap_or(
+                "The provider CLI ended without a complete reply. Check its version, sign-in and connection, then retry."
+            )
+        } else {
+            message
+        }
+    })
 }
 #[test]
 #[cfg(windows)]
@@ -1469,6 +1742,8 @@ fn pausing_job_holds_shell_until_resume() {
 #[test]
 fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
     let mut req = Invocation {
+        capabilities: Default::default(),
+        session: None,
         effort: String::new(),
         grants: None,
         #[cfg(windows)]
@@ -1548,6 +1823,83 @@ fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
 }
 
 #[test]
+fn followups_restore_only_unconfirmed_messages_after_errors() {
+    let inbox = Followups::default();
+    for s in ["sent", "unconfirmed", "unsent"] {
+        assert!(inbox.send(s.into()));
+    }
+    assert_eq!(inbox.next(false).as_deref(), Some("sent"));
+    inbox.claude_replay(
+        &json!({"type":"user","message":{"content":[{"type":"tool_result","content":"sent"}]}}),
+    );
+    assert_eq!(inbox.unconfirmed_count(), 3);
+    inbox.claude_replay(
+        &json!({"type":"user","message":{"content":[{"type":"text","text":"sent"}]}}),
+    );
+    assert_eq!(inbox.next(false).as_deref(), Some("unconfirmed"));
+    inbox.claude_replay(&json!({"type":"user","message":{"content":"unsent"}}));
+    assert_eq!(inbox.take_unconfirmed(), ["unconfirmed", "unsent"]);
+    assert!(!inbox.send("closed".into()));
+}
+
+#[test]
+fn test_detection_uses_the_executable() {
+    for cmd in [
+        "node --test",
+        "npm run test:unit",
+        "python -m pytest",
+        r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command "pnpm test""#,
+        "/bin/bash -lc 'cd repo && cargo test --locked'",
+        "npx vitest run",
+    ] {
+        assert!(tests_command(cmd), "{cmd}");
+    }
+    for cmd in [
+        "echo 'npm test'",
+        "rg pytest",
+        "cat vitest.config.ts",
+        "npm run testing",
+        "cargo check",
+    ] {
+        assert!(!tests_command(cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn concurrent_tool_results_never_overwrite_another_command() {
+    let mut p = Progress::default();
+    for (id, kind) in [
+        ("one", "commandExecution"),
+        ("edit", "fileChange"),
+        ("two", "commandExecution"),
+    ] {
+        p.update(&json!({"method":"item/started","params":{"item":{"id":id,"type":kind,"command":"npm test"}}}));
+    }
+    for (id, delta) in [("one", "line 1"), ("two", "other"), ("one", "\nline 2")] {
+        p.update(&json!({"method":"item/commandExecution/outputDelta","params":{"itemId":id,"delta":delta}}));
+    }
+    assert_eq!(p.terminal, Some((0, "line 1\nline 2".into())));
+    p.update(&json!({"method":"item/completed","params":{"item":{"type":"fileChange","id":"edit","status":"failed"}}}));
+    assert_eq!(p.failed.into_iter().collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn claude_result_completes_partial_stream_and_filters_terminal() {
+    let mut p = Progress::default();
+    p.add("Intro");
+    p.begin();
+    p.add("Fi");
+    let result = json!({"type":"result","is_error":false,"result":"Final"});
+    p.update(&result);
+    p.update(&result);
+    assert_eq!(p.text, "Intro\n\nFinal");
+    p.update(&json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"a","name":"Bash","input":{"command":"npm test"}}}}));
+    p.update(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"ok\ntoken=private"}]}}));
+    assert_eq!(p.terminal, Some((0, "ok\n[hidden]".into())));
+    assert_eq!(p.tests, [1, 0]);
+}
+
+#[test]
 fn live_messages_wait_for_the_turn_and_keep_their_order() {
     let inbox = Followups::default();
     let mut state = CodexSteering::default();
@@ -1561,11 +1913,12 @@ fn live_messages_wait_for_the_turn_and_keep_their_order() {
     assert_eq!(request["params"]["expectedTurnId"], "active");
     assert_eq!(request["params"]["input"][0]["text"], "first");
     assert!(state.next("root", &inbox).is_none());
-    state.acknowledge(&json!({"result":{"turnId":"active"}}));
+    state.acknowledge(&json!({"result":{"turnId":"active"}}), &inbox);
     let second = state.next("root", &inbox).unwrap();
     assert_eq!(second["params"]["input"][0]["text"], "second");
     state.completed = true;
-    state.acknowledge(&json!({"result":{"turnId":"active"}}));
+    state.acknowledge(&json!({"result":{"turnId":"active"}}), &inbox);
+    assert!(inbox.0.lock().unwrap().pending.is_empty());
     assert!(state.next("root", &inbox).is_none());
     assert!(!inbox.send("too late".into()));
 }
@@ -1582,7 +1935,7 @@ fn rejected_steer_continues_once_on_the_same_thread() {
         assert!(state.next("root", &inbox).is_some());
         state.completed = completed_first;
         assert!(state.next("root", &inbox).is_none());
-        state.acknowledge(&json!({"error":{"message":"No active turn"}}));
+        state.acknowledge(&json!({"error":{"message":"No active turn"}}), &inbox);
         if !completed_first {
             assert!(state.next("root", &inbox).is_none());
             state.completed = true;

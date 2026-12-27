@@ -1,4 +1,29 @@
 use super::*;
+
+fn profile_dir(root: std::path::PathBuf, local: bool) -> std::path::PathBuf {
+    // A real GitHub user named "local" must never share this profile's drafts.
+    if local {
+        root.join("local-profile")
+    } else {
+        root
+    }
+}
+
+#[test]
+fn local_disk_state_cannot_overlap_a_github_account() {
+    let root = std::path::PathBuf::from("Diffy");
+    for filename in [
+        "tabs-local.json",
+        "chat-local.sqlite3",
+        "notes-local.sqlite3",
+    ] {
+        assert_ne!(
+            profile_dir(root.clone(), true).join(filename),
+            profile_dir(root.clone(), false).join(filename),
+        );
+    }
+}
+
 impl Board {
     pub(crate) fn open_factory(&mut self, cx: &mut Context<Self>) {
         self.center_until = None;
@@ -7,7 +32,7 @@ impl Board {
             self.close_notifications(cx);
         }
         self.tabs.push(Target::factory(), None, false);
-        if !self.feed.loading {
+        if !self.local_profile() && !self.feed.loading {
             self.poll_runs(cx);
         }
         cx.notify();
@@ -26,8 +51,13 @@ impl Board {
             return;
         }
         if let Some(dir) = crate::config_root() {
+            let local = self.local_profile();
+            let dir = profile_dir(dir, local);
             self.tabs = Tabs::load(dir.join(format!("tabs-{login}.json")));
-            self.tab = self.tabs.sidebar;
+            self.tab = match self.tabs.sidebar {
+                0 | 2 if local => 4,
+                section => section,
+            };
             self.notes = notes::State::load(dir.join(format!("notes-{login}.sqlite3")));
             self.chat = chat::State::load(dir.join(format!("chat-{login}.json")));
             self.chat.restore_editor();

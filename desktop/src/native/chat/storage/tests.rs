@@ -34,6 +34,7 @@ fn thread(id: u64, texts: &[&str]) -> Thread {
 }
 fn queued(prompt: &str) -> QueuedPrompt {
     QueuedPrompt {
+        reply_to: None,
         prompt: prompt.into(),
         provider: "codex".into(),
         model: "a".into(),
@@ -60,6 +61,28 @@ fn pending(state: &mut State) -> Vec<String> {
 }
 
 #[test]
+fn temporary_chats_and_side_question_drafts_do_not_reach_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = file(&dir);
+    let mut state = State::load(file.clone());
+    let mut saved = thread(1, &["keep"]);
+    saved.prompt = "/side sensitive".into();
+    let mut temp = thread(2, &["secret"]);
+    temp.temporary = true;
+    temp.prompt = "secret".into();
+    state.store.threads = vec![saved, temp];
+    state.draft.prompt = "  /temporary secret".into();
+    state.save().unwrap();
+    drop(state);
+    assert_eq!(count(&file, "threads"), 1);
+    assert_eq!(count(&file, "turns"), 1);
+    let reloaded = State::load(file);
+    assert_eq!(reloaded.store.threads.len(), 1);
+    assert!(reloaded.get(1).unwrap().prompt.is_empty());
+    assert!(reloaded.draft.prompt.is_empty());
+}
+
+#[test]
 fn old_json_moves_once_and_stays_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let file = file(&dir);
@@ -76,7 +99,8 @@ fn old_json_moves_once_and_stays_untouched() {
     let ids: HashSet<_> = state.store.threads.iter().map(|t| t.id).collect();
     assert!(ids.len() == 4 && !ids.contains(&0));
     let first = state.get(20).unwrap();
-    assert!(first.pinned && first.mode == Mode::Ask);
+    assert_eq!(first.mode, Mode::Ask);
+    assert!(serde_json::to_value(first).unwrap().get("pinned").is_none());
     assert_eq!(first.target_pr, "https://github.com/org/app/pull/4");
     assert_eq!(first.turns[0].text, "Grüße 👋");
     assert_eq!(first.turns[1].steps, [(0, "Lese Datei".to_owned())]);

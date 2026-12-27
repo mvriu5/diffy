@@ -164,6 +164,9 @@ impl Board {
             (7, "settings", "Settings"),
             (profile::PAGE, "profile", "Profile"),
         ] {
+            if self.local_profile() && matches!(name, "home" | "actions") {
+                continue;
+            }
             if !short && name == "actions" {
                 rail = rail.child(
                     div()
@@ -180,6 +183,9 @@ impl Board {
                     if ready && self.connected(provider) {
                         rail = rail.child(self.usage_circle(provider, cx));
                     }
+                }
+                if self.local_profile() {
+                    continue;
                 }
             }
             let active = if name == "notifications" {

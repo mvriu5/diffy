@@ -147,7 +147,11 @@ impl Draft {
     }
 
     fn payload(&self, summary: &str, viewer: &V) -> Option<V> {
-        if self.sending || self.submitted || (self.own(viewer) && self.decision != 0) {
+        if self.incomplete
+            || self.sending
+            || self.submitted
+            || (self.own(viewer) && self.decision != 0)
+        {
             return None;
         }
         let event = EVENTS.get(self.decision)?;
@@ -173,6 +177,25 @@ impl Draft {
 }
 
 impl Board {
+    // A fresh read-only review picks up the current PR head without overwriting
+    // a previous draft, its selected comments, or its worktree.
+    fn retry_agent_review(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(old) = self.chat.get(id).filter(|t| !t.busy && !t.sending_review()) else {
+            return;
+        };
+        let Some(mut next) = self.chat.agent_review_thread(&old.target_pr) else {
+            return;
+        };
+        next.provider = old.provider.clone();
+        next.model = old.model.clone();
+        next.project = old.project.clone();
+        if let Some(first) = old.turns.iter().find(|turn| turn.user) {
+            next.prompt = first.text.clone();
+        }
+        self.open_linked_task(next, cx);
+        self.send_chat(cx);
+    }
+
     pub(super) fn agent_review_panel(&self, t: &Thread, d: &Draft, cx: &mut Context<Self>) -> Div {
         let id = t.id;
         let item = d.item.clone();
@@ -191,10 +214,16 @@ impl Board {
                     button("Open review")
                         .id("open-agent-review")
                         .on_tab_click(cx, move |b, mode, cx| b.open_review(item.clone(), mode, cx)),
-                ),
+                )
+                .when(!t.busy && !d.sending, |row| {
+                    row.child(ghost().id("retry-agent-review")
+                        .child("Review again")
+                        .side_tip("retry-agent-review", self, cx, || tooltip_label("Run the original request in a new read-only chat at the current PR head.", FG))
+                        .on_click(cx.listener(move |b, _, _, cx| b.retry_agent_review(id, cx))))
+                }),
         );
         if d.incomplete && !d.submitted {
-            panel = panel.child(error_notice("The agent returned an incomplete draft. Check the response and summary before submitting."));
+            panel = panel.child(error_notice("Incomplete draft. Choose Review again for a fresh draft, or open the review to submit manually."));
         }
         for (i, c) in d.comments.iter().enumerate() {
             let location = format!(
@@ -466,6 +495,7 @@ DIFFY_REVIEW {"summary":"Reviewed parser","event":"APPROVE","comments":[
         let answer = "Check parser\nDIFFY_REVIEW {";
         let (d, prose) = parse(answer);
         assert!(d.incomplete && d.comments.is_empty());
+        assert!(d.payload("Looks good", &json!({"login":"bob"})).is_none());
         assert_eq!(prose, answer);
     }
 }

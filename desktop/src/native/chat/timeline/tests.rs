@@ -108,6 +108,26 @@ fn prompt(text: &str) -> Turn {
 }
 
 #[test]
+fn fork_links_follow_both_the_selected_question_and_last_answer() {
+    use Row::*;
+    let mut board = Board::default();
+    board.chat.store.threads.push(Thread {
+        id: 1,
+        turns: vec![prompt("Question"), answer("Answer")],
+        ..Default::default()
+    });
+    for end in [1, 2] {
+        let mut fork = board.chat.fork_snapshot(1, end);
+        fork.id = end as u64 + 1;
+        board.chat.store.threads.push(fork);
+    }
+    assert_eq!(
+        board.timeline_rows(board.chat.get(1).unwrap()),
+        [Message(0), Child(2), Answer(1), Child(3)]
+    );
+}
+
+#[test]
 fn rows_keep_live_messages_inside_their_answer() {
     let mut board = Board::default();
     let mut live = prompt("steer");
@@ -251,6 +271,49 @@ fn draw(board: &gpui::Entity<Board>, window: &mut Window, cx: &mut App) {
     board.update(cx, |_, cx| cx.notify());
     window.refresh();
     window.draw(cx).clear(cx);
+}
+
+#[test]
+#[ignore = "requires a desktop graphics session"]
+fn local_commands_round_trip_without_contacting_a_provider() {
+    with_page(2, |board, window, cx| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("command-test.json");
+        board.update(cx, |b, cx| {
+            b.chat = State::load(path.clone());
+            b.chat.store.threads.push(conversation(2));
+            for command in [
+                "/ask",
+                "/web on",
+                "/session on",
+                "/history on",
+                "/memory chat Keep the tests",
+                "/tasks add Test one",
+                "/artifact last",
+                "/status",
+                "/context",
+            ] {
+                b.chat_mut().prompt = command.into();
+                b.send_chat(cx);
+                assert!(!b.conversation().busy, "{command}");
+                assert!(b.conversation().prompt.is_empty(), "{command}");
+            }
+            b.chat_mut().prompt = "Follow-up".into();
+            b.chat_mut().reply_to = Some(1);
+            b.save_chat_now();
+        });
+        draw(board, window, cx);
+        board.update(cx, |b, _| {
+            b.chat = State::default();
+            b.chat = State::load(path);
+            let t = b.conversation();
+            assert!(t.capabilities.web && t.native_sessions && t.keep_output);
+            assert_eq!(t.reply_to, Some(1));
+            assert_eq!(t.prompt, "Follow-up");
+            assert!(!t.artifacts.is_empty() && !t.workplan.is_empty());
+            assert_eq!(t.turns.len(), 2);
+        });
+    });
 }
 fn scroll(board: &gpui::Entity<Board>, cx: &App) -> gpui::ScrollHandle {
     board.read(cx).tabs.current().unwrap().scroll.clone()

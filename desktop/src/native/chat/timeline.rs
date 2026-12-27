@@ -18,6 +18,7 @@ pub(super) enum Row {
     Answer(usize),
     Review,
     Child(u64),
+    Batch,
     LivePreview,
     Comparison,
     Queued(usize),
@@ -193,13 +194,10 @@ impl Board {
                 if t.review_draft.as_ref().is_some_and(|d| d.turn == index) {
                     rows.push(Row::Review);
                 }
-                rows.extend(
-                    children
-                        .remove(&index)
-                        .into_iter()
-                        .flatten()
-                        .map(Row::Child),
-                );
+            }
+            // A branch can begin on a prompt, an embedded follow-up or an answer.
+            for at in first..=index {
+                rows.extend(children.remove(&at).into_iter().flatten().map(Row::Child));
             }
             first = index + 1;
         }
@@ -211,8 +209,12 @@ impl Board {
         } else {
             rows.extend((first..t.turns.len()).map(Row::Message));
         }
+        rows.extend(children.into_values().flatten().map(Row::Child));
         if t.comparison.is_some() {
             rows.push(Row::Comparison);
+        }
+        if t.batch.is_some() && !t.busy {
+            rows.push(Row::Batch);
         }
         rows.extend((0..t.queued.len()).map(Row::Queued));
         rows
@@ -247,18 +249,12 @@ impl Board {
                     .as_ref()
                     .map(|draft| self.agent_review_panel(t, draft, cx)),
             ),
-            Row::Child(id) => view.children(self.chat.get(id).map(|child| {
-                let status = if child.busy {
-                    "Running"
-                } else if child.needs_attention {
-                    "Needs attention"
-                } else if child.turns.last().is_some_and(|turn| !turn.user) {
-                    "Finished"
-                } else {
-                    "Stopped"
-                };
-                self.related_chat(child, status, cx)
-            })),
+            Row::Child(id) => view.children(
+                self.chat
+                    .get(id)
+                    .map(|child| self.related_chat(child, child.child_status(), cx)),
+            ),
+            Row::Batch => view.child(self.batch_controls(t, cx)),
             Row::Comparison => view.children(self.comparison_card(t, cx)),
             Row::Queued(index) => view.child(self.queue_row(t, index, cx)),
         }
@@ -307,7 +303,7 @@ fn guess(t: &Thread, row: Row) -> f32 {
             40. + steps + 22. * lines(&turn.text, 105)
         }),
         Row::Preview(_) | Row::LivePreview | Row::Review | Row::Comparison => 260.,
-        Row::Queued(_) => 70.,
+        Row::Queued(_) | Row::Batch => 70.,
         Row::Parent | Row::Child(_) => 40.,
     }
 }

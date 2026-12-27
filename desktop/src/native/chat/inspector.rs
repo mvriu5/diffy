@@ -97,6 +97,10 @@ impl Inspector {
         self.set_open(true, Instant::now());
         self.tab = Tab::Changes;
     }
+    pub(super) fn open_run(&mut self, agents: bool) {
+        self.set_open(true, Instant::now());
+        self.tab = if agents { Tab::Workers } else { Tab::Details };
+    }
     pub(crate) fn open_url(&mut self, url: String) {
         self.device_width = None;
         self.navigation = self.navigation.wrapping_add(1);
@@ -334,7 +338,18 @@ impl Board {
             }
             Tab::Details => {
                 let (_, status, color) = t.agent_status();
-                let (provider, model) = self.chat_model(t);
+                let (provider, model) = t
+                    .followups
+                    .as_ref()
+                    .map(|f| (f.provider.as_str(), f.model.as_str()))
+                    .or_else(|| {
+                        t.turns
+                            .iter()
+                            .rev()
+                            .find_map(|turn| turn.run.as_ref())
+                            .map(|r| (r.provider.as_str(), r.model.as_str()))
+                    })
+                    .unwrap_or_else(|| self.chat_model(t));
                 let mut list = col()
                     .id(("chat-details", t.id))
                     .flex_1()
@@ -392,15 +407,39 @@ impl Board {
                 if let Some((input, output)) = info.tokens {
                     list = list.child(field("Tokens", format!("{input} in · {output} out")));
                 }
-                if let Some(path) = &t.folder {
-                    list = list
-                        .child(section("Workspace"))
-                        .child(field("Local folder", path.display().to_string()));
+                if t.folder.is_some() || t.project.is_some() {
+                    list = list.child(section("Workspace"));
                 }
                 if let Some(project) = &t.project {
-                    list = list
-                        .child(section("Workspace"))
-                        .child(field("Repository", project.name.clone()));
+                    list = list.child(field("Repository", project.name.clone()));
+                }
+                if let Some(path) = t
+                    .folder
+                    .as_ref()
+                    .or_else(|| t.project.as_ref().map(|p| &p.path))
+                {
+                    let folder = path.clone();
+                    list = list.child(
+                        field("Local folder", path.display().to_string()).child(
+                            ghost()
+                                .id("open-chat-folder")
+                                .size(px(24.))
+                                .px_0()
+                                .justify_center()
+                                .child(icon("folder", MUTED))
+                                .side_tip("open-chat-folder", self, cx, || {
+                                    tooltip_label("Open folder", FG)
+                                })
+                                .on_click(cx.listener(move |b, _, _, cx| {
+                                    if folder.is_dir() {
+                                        cx.open_with_system(&folder);
+                                    } else {
+                                        b.error = Some("The selected folder is unavailable.");
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                    );
                 }
                 if let Some(tree) = &t.tree {
                     let path = tree.path.clone();

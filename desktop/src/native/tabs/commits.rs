@@ -25,6 +25,7 @@ fn local_date(raw: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct History {
+    pub(super) collapsed: bool,
     rows: Vec<V>,
     cursor: Option<String>,
     pending: Option<Arc<()>>,
@@ -122,10 +123,14 @@ impl Board {
                 .child(label("Commit history", FG, 13.).font_weight(FontWeight::SEMIBOLD))
                 .child(div().flex_1())
                 .child(label(last, MUTED, 12.))
-                .child(motion::chevron(page.commits.is_some(), MUTED))
+                .child(motion::chevron(
+                    page.commits.as_ref().is_some_and(|h| !h.collapsed),
+                    MUTED,
+                ))
                 .on_click(cx.listener(move |b, _, _, cx| {
                     if let Some(page) = b.tabs.by_id(id) {
-                        if page.commits.take().is_some() {
+                        if let Some(history) = &mut page.commits {
+                            history.collapsed = !history.collapsed;
                             cx.notify();
                         } else {
                             b.load_commits(id, cx);
@@ -133,7 +138,7 @@ impl Board {
                     }
                 })),
         );
-        let Some(history) = &page.commits else {
+        let Some(history) = page.commits.as_ref().filter(|h| !h.collapsed) else {
             return list;
         };
         for commit in &history.rows {
@@ -192,6 +197,31 @@ impl Board {
         }
         list
     }
+}
+
+#[test]
+fn returning_to_repository_keeps_loaded_commit_pages_collapsed() {
+    let mut tabs = Tabs::default();
+    let id = tabs
+        .push(
+            Target::parse("https://github.com/o/r").unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    let history = tabs
+        .current_mut()
+        .unwrap()
+        .commits
+        .get_or_insert_with(Default::default);
+    history.rows.push(json!({"oid":"a"}));
+    history.cursor = Some("next".into());
+    tabs.visit(None);
+    tabs.visit(Some(id));
+    let history = tabs.current().unwrap().commits.as_ref().unwrap();
+    assert!(history.collapsed);
+    assert_eq!(history.rows.len(), 1);
+    assert_eq!(history.cursor.as_deref(), Some("next"));
 }
 
 #[test]

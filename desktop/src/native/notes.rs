@@ -62,24 +62,24 @@ impl Document {
         }
     }
 
-    fn export_body(&self) -> String {
+    fn export_body(&self) -> images::EncodedBody {
         if self.links.is_empty() {
-            return self.images.expand(&self.body);
+            return self.images.snapshot(self.body.clone());
         }
         let mut out = String::new();
         for link in &self.links {
             out.push_str(&format!("[{}]({})\n", link.token, link.url));
         }
         out.push('\n');
-        out.push_str(&self.images.expand(&self.body));
-        out
+        out.push_str(&self.body);
+        self.images.snapshot(out)
     }
 
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             id: self.id,
             title: self.title.clone(),
-            body: self.images.expand(&self.body),
+            body: self.images.snapshot(self.body.clone()),
             links: live::urls(&self.links),
             writes: self.writes.clone(),
             revision: Arc::downgrade(&self.revision),
@@ -97,18 +97,22 @@ impl Document {
 struct Snapshot {
     id: i64,
     title: String,
-    body: String,
+    body: images::EncodedBody,
     links: String,
     writes: Arc<std::sync::Mutex<()>>,
     revision: std::sync::Weak<()>,
 }
 impl Snapshot {
-    fn write(&self, db: &Connection) -> bool {
+    fn write(self, db: &Connection) -> bool {
+        if self.revision.strong_count() == 0 {
+            return false;
+        }
+        let body = self.body.expand();
         let _guard = self.writes.lock().unwrap_or_else(|e| e.into_inner());
         self.revision.strong_count() > 0 && matches!(
             db.execute(
                 "UPDATE notes SET title=?1, body=?2, links=?3, modified=unixepoch('subsec') WHERE id=?4",
-                params![self.title, self.body, self.links, self.id],
+                params![self.title, body, self.links, self.id],
             ),
             Ok(1)
         )
@@ -801,7 +805,7 @@ fn badges_survive_reopening_export_and_unlink_without_inline_text() {
     let doc = state.get(id).unwrap();
     assert_eq!(doc.body, "Before and after");
     assert_eq!(doc.links.len(), 2);
-    let export = live::portable(&doc.export_body()).0;
+    let export = live::portable(&doc.export_body().expand()).0;
     assert_eq!(export.matches("sculptor!457").count(), 1);
     let copy = state.insert("Copy".into(), export).unwrap();
     assert_eq!(state.get(copy).unwrap().body, "Before and after");

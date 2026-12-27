@@ -8,6 +8,11 @@ pub fn parse(input: &str) -> Option<(String, String)> {
         .strip_prefix("https://github.com/")
         .unwrap_or(input.trim());
     let s = s.split('?').next()?.trim_end_matches('/');
+    // Keep owner/repo#123 shorthand, but ignore anchors on deeper GitHub links.
+    let s = match s.split_once('#') {
+        Some((path, _)) if path.matches('/').count() >= 2 => path.trim_end_matches('/'),
+        _ => s,
+    };
     let parts = s.split('/').collect::<Vec<_>>();
     if parts.len() < 2 {
         return None;
@@ -22,7 +27,7 @@ pub fn parse(input: &str) -> Option<(String, String)> {
         }
         [_, _] => String::new(),
         [_, _, kind @ ("issues" | "pull"), n, ..] => {
-            format!("{kind}/{}", n.split('#').next()?.parse::<u64>().ok()?)
+            format!("{kind}/{}", n.parse::<u64>().ok()?)
         }
         [_, _, "actions", "runs", n, ..] => format!("actions/runs/{}", n.parse::<u64>().ok()?),
         [_, _, "commit", sha]

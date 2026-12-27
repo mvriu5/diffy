@@ -17,7 +17,7 @@ struct Entry {
     kind: &'static str,
     title: String,
     key: String,
-    body: String,
+    body: Option<String>,
     action: Action,
 }
 fn page_size(height: gpui::Pixels) -> usize {
@@ -57,12 +57,12 @@ impl Entry {
             kind,
             key: title.to_lowercase(),
             title,
-            body: String::new(),
+            body: None,
             action,
         }
     }
     fn with_body(mut self, body: &str) -> Self {
-        self.body = body.to_lowercase();
+        self.body = Some(body.to_lowercase());
         self
     }
 }
@@ -75,15 +75,16 @@ pub(super) struct State {
     selected: usize,
 }
 impl State {
-    fn filter(&mut self) {
+    fn filter(&mut self, chat: &chat::State) {
         let query = self.query.trim().to_lowercase();
         let commands = query.starts_with('>');
         let q = query.trim_start_matches('>').trim();
         let repos = q.starts_with("repo:");
         let q = q.strip_prefix("repo:").unwrap_or(q).trim();
         let words: Vec<_> = q.split_whitespace().collect();
+        let mut chat_bodies = None;
         let mut results = [Vec::new(), Vec::new(), Vec::new()];
-        for (i, e) in self.entries.iter().enumerate() {
+        for (i, e) in self.entries.iter_mut().enumerate() {
             if repos && e.kind != "Repository" {
                 continue;
             }
@@ -94,13 +95,23 @@ impl State {
                 0
             } else if words.iter().all(|w| e.key.contains(w)) {
                 1
-            } else if words
-                .iter()
-                .all(|w| e.key.contains(w) || e.body.contains(w))
-            {
-                2
             } else {
-                continue;
+                // Build a chat's full-text index only when its title isn't enough.
+                if let Action::Chat(id) = e.action
+                    && e.body.is_none()
+                {
+                    let bodies = chat_bodies.get_or_insert_with(|| {
+                        chat.searchable()
+                            .map(|(id, _, body)| (id, body))
+                            .collect::<std::collections::HashMap<_, _>>()
+                    });
+                    e.body = bodies.remove(&id).map(|body| body());
+                }
+                let Some(body) = &e.body else { continue };
+                if !words.iter().all(|w| e.key.contains(w) || body.contains(w)) {
+                    continue;
+                }
+                2
             };
             results[rank].push(i);
         }
@@ -228,8 +239,8 @@ impl Board {
         for (id, title, body) in self.notes.searchable() {
             entries.push(Entry::new("Note", title, Action::Note(id)).with_body(body))
         }
-        for (id, title, body) in self.chat.searchable() {
-            entries.push(Entry::new("Chat", title, Action::Chat(id)).with_body(&body))
+        for (id, title, _) in self.chat.searchable() {
+            entries.push(Entry::new("Chat", title, Action::Chat(id)))
         }
         self.palette.entries = entries;
         self.filter_palette();
@@ -244,7 +255,7 @@ impl Board {
         }
     }
     pub(super) fn filter_palette(&mut self) {
-        self.palette.filter()
+        self.palette.filter(&self.chat)
     }
     fn run_palette(&mut self, cx: &mut Context<Self>) {
         if self.panel != "palette" {
@@ -494,7 +505,7 @@ pub(super) fn sample(count: usize) -> State {
 #[cfg(test)]
 impl State {
     pub(super) fn measure_filter(&mut self) -> usize {
-        self.filter();
+        self.filter(&Default::default());
         self.hits.len()
     }
 }
@@ -502,6 +513,29 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_messages_are_indexed_only_for_full_text_search() {
+        let mut b = Board::default();
+        b.chat.sample(42, 3);
+        b.index_palette();
+        for query in ["", "> settings", "repo: app"] {
+            b.palette.query = query.into();
+            b.filter_palette();
+            assert!(
+                b.palette
+                    .entries
+                    .iter()
+                    .find(|e| e.action == Action::Chat(42))
+                    .unwrap()
+                    .body
+                    .is_none()
+            );
+        }
+        b.palette.query = "MESSAGE **2**".into();
+        b.filter_palette();
+        assert!(b.palette.current().unwrap().action == Action::Chat(42));
+        assert!(b.palette.current().unwrap().body.is_some());
+    }
     #[test]
     fn search_ranks_titles_and_limits_commands() {
         let mut s = State {
@@ -513,16 +547,16 @@ mod tests {
             query: "NOTE".into(),
             ..Default::default()
         };
-        s.filter();
+        s.filter(&Default::default());
         assert_eq!(s.hits, [2, 0, 1]);
         s.shift(9);
         assert_eq!(s.selected, 2);
         s.query = "> note".into();
-        s.filter();
+        s.filter(&Default::default());
         assert_eq!(s.hits, [0]);
         assert_eq!(s.selected, 0);
         s.query = "absent".into();
-        s.filter();
+        s.filter(&Default::default());
         s.shift(-1);
         assert!(s.current().is_none());
     }
@@ -546,7 +580,7 @@ mod tests {
             query: "logging".into(),
             ..Default::default()
         };
-        s.filter();
+        s.filter(&Default::default());
         assert_eq!(s.hits, [1, 2, 0]);
         s.shift(2);
         assert_eq!(s.current().unwrap().kind, "Issue");

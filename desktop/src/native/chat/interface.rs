@@ -126,18 +126,26 @@ fn live_messages_split_text_and_activity_in_send_order() {
 }
 
 fn source_url(query: &str, kind: Option<bool>) -> Option<String> {
-    let url = context::url(query)?;
+    let (repo, mut tail) = context::parse(query)?;
     if let Some(pull) = kind {
-        let (_, tail) = context::parse(&url)?;
-        if pull && query.contains('#') && !query.contains("/issues/") && tail.starts_with("issues/")
+        if pull
+            && let Some(number) = tail.strip_prefix("issues/")
+            && query
+                .trim()
+                .trim_start_matches("https://github.com/")
+                .starts_with(&format!("{repo}#"))
         {
-            return Some(url.replace("/issues/", "/pull/"));
+            tail = format!("pull/{number}");
         }
         if !tail.starts_with(if pull { "pull/" } else { "issues/" }) {
             return None;
         }
     }
-    Some(url)
+    Some(if tail.is_empty() {
+        format!("https://github.com/{repo}")
+    } else {
+        format!("https://github.com/{repo}/{tail}")
+    })
 }
 
 /// One answer, split at tables and code blocks.
@@ -1079,14 +1087,15 @@ impl Board {
             .overflow_y_scroll();
         let mut hits = 0usize;
         for (url, desc, glyph) in sources {
+            if url.is_empty() || t.links.contains(&url) || !seen.insert(url.clone()) {
+                continue;
+            }
             let display = context::display(&url);
-            if url.is_empty()
-                || t.links.contains(&url)
-                || !seen.insert(url.clone())
-                || !(pasted.as_ref() == Some(&url)
-                    || format!("{display} {desc} {url}")
-                        .to_lowercase()
-                        .contains(&q))
+            if !q.is_empty()
+                && pasted.as_ref() != Some(&url)
+                && !format!("{display} {desc} {url}")
+                    .to_lowercase()
+                    .contains(&q)
             {
                 continue;
             }
@@ -2357,6 +2366,19 @@ impl Board {
 
 #[test]
 fn chat_sources_are_filtered_by_picker() {
+    assert_eq!(
+        source_url("org/issues#12", Some(true)).as_deref(),
+        Some("https://github.com/org/issues/pull/12")
+    );
+    assert_eq!(
+        source_url("https://github.com/a/r/actions/runs/10#summary", None).as_deref(),
+        Some("https://github.com/a/r/actions/runs/10")
+    );
+    assert_eq!(
+        source_url("a/r/commit/abcdef1#diff-123", None).as_deref(),
+        Some("https://github.com/a/r/commit/abcdef1")
+    );
+    assert!(source_url("a/r/issues/12#issuecomment-1", Some(true)).is_none());
     assert_eq!(
         source_url("a/r#12", Some(true)).as_deref(),
         Some("https://github.com/a/r/pull/12")

@@ -339,10 +339,13 @@ pub(super) fn arrange(files: Vec<V>) -> Vec<V> {
 }
 impl review::ReviewState {
     pub(super) fn set_files(&mut self, files: Vec<V>) {
+        self.set_arranged_files(arrange(files));
+    }
+    pub(super) fn set_arranged_files(&mut self, files: Vec<V>) {
         self.since = None;
         self.since_error = None;
         self.merge_base = None;
-        self.files = arrange(files);
+        self.files = files;
         self.reset_view();
     }
     pub(super) fn reveal_file(&mut self) {

@@ -910,17 +910,18 @@ impl State {
             let _ = portable::update(|file| file.editor = self.store.editor.clone());
         }
     }
-    pub(super) fn searchable(&self) -> impl Iterator<Item = (u64, &str, String)> {
+    pub(super) fn searchable(&self) -> impl Iterator<Item = (u64, &str, impl FnOnce() -> String)> {
         self.store.threads.iter().map(|t| {
-            (
-                t.id,
-                t.title.as_str(),
-                t.turns
-                    .iter()
-                    .map(|v| v.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
+            (t.id, t.title.as_str(), move || {
+                let mut body = String::new();
+                for turn in &t.turns {
+                    if !body.is_empty() {
+                        body.push('\n');
+                    }
+                    body.push_str(&turn.text.to_lowercase());
+                }
+                body
+            })
         })
     }
     pub(super) fn local_projects(&self) -> impl Iterator<Item = (&str, &Path)> {

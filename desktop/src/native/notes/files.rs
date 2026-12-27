@@ -125,7 +125,7 @@ impl Board {
                 return;
             };
             let result = cx
-                .background_spawn(async move { write_note(&path, &title, &body, pdf) })
+                .background_spawn(async move { write_note(&path, &title, &body.expand(), pdf) })
                 .await;
             let _ = this.update(cx, |b, cx| {
                 if !matches!((&b.api,&owner),(Some(a),Some(o)) if Arc::ptr_eq(a,o)) {

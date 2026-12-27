@@ -81,6 +81,7 @@ pub(super) struct Browser {
     loading: HashSet<String>,
     selected: Option<Entry>,
     preview: Option<Result<Content>>,
+    recent: std::collections::VecDeque<(String, Arc<review::Document>)>,
 }
 
 pub(super) fn sync_root(page: &mut Page, repo: &V) {
@@ -102,6 +103,23 @@ pub(super) fn sync_root(page: &mut Page, repo: &V) {
 }
 
 impl Browser {
+    // Each Browser belongs to one immutable root tree. Paths also determine syntax.
+    fn select_file(&mut self, entry: &Entry) -> bool {
+        self.selected = Some(entry.clone());
+        self.preview = None;
+        if entry.submodule {
+            self.preview = Some(Ok(Content::Notice("Git submodule")));
+            return true;
+        }
+        if let Some(index) = self.recent.iter().position(|(path, _)| path == &entry.path) {
+            let cached = self.recent.remove(index).unwrap();
+            self.preview = Some(Ok(Content::Code(cached.1.clone())));
+            self.recent.push_front(cached);
+            return true;
+        }
+        false
+    }
+
     fn finish(&mut self, entry: Entry, result: Result<Content>) {
         self.loading.remove(&entry.path);
         if entry.folder {
@@ -112,8 +130,16 @@ impl Browser {
                     _ => Err("Could not load folder."),
                 }),
             );
-        } else if self.selected.as_ref().is_some_and(|s| s.path == entry.path) {
-            self.preview = Some(result);
+        } else {
+            if let Ok(Content::Code(doc)) = &result
+                && doc.storage_bytes() <= 512 * 1024
+            {
+                self.recent.push_front((entry.path.clone(), doc.clone()));
+                self.recent.truncate(6);
+            }
+            if self.selected.as_ref().is_some_and(|s| s.path == entry.path) {
+                self.preview = Some(result);
+            }
         }
     }
 
@@ -188,13 +214,8 @@ impl Board {
             if files.folders.contains_key(&entry.path) {
                 return;
             }
-        } else {
-            files.selected = Some(entry.clone());
-            files.preview = None;
-            if entry.submodule {
-                files.preview = Some(Ok(Content::Notice("Git submodule")));
-                return;
-            }
+        } else if files.select_file(&entry) {
+            return;
         }
         if !files.loading.insert(entry.path.clone()) {
             return;
@@ -363,6 +384,28 @@ mod tests {
         ] {
             assert!(matches!(decode(&items[1], &object), Ok(Content::Notice(_))));
         }
+    }
+
+    #[test]
+    fn preview_cache_reuses_documents_and_evicts_least_recently_used() {
+        let mut browser = Browser::default();
+        let file = |i: usize| Entry {
+            path: format!("{i}.rs"),
+            oid: i.to_string(),
+            folder: false,
+            submodule: false,
+        };
+        let doc = Arc::new(review::Document::new("0.rs", "fn main() {}"));
+        for i in 0..6 {
+            browser.finish(file(i), Ok(Content::Code(doc.clone())));
+        }
+        assert!(browser.select_file(&file(0)));
+        browser.finish(file(6), Ok(Content::Code(doc.clone())));
+        assert!(browser.select_file(&file(0)));
+        assert!(matches!(&browser.preview, Some(Ok(Content::Code(hit))) if Arc::ptr_eq(hit, &doc)));
+        assert!(!browser.select_file(&file(1)));
+        browser.finish(file(1), Err("retry"));
+        assert!(!browser.select_file(&file(1)));
     }
 
     #[test]

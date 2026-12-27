@@ -157,6 +157,7 @@ impl Board {
                 Some(files) => Ok(Arc::unwrap_or_clone(files)),
                 None => pull_files(&client, &pull),
             }
+            .map(workspace::arrange)
         });
         let client = api.clone();
         let comments = cx.background_spawn(async move { review::comments(&client, &item) });
@@ -179,7 +180,7 @@ impl Board {
                         if let Some(current) = state.files.get(state.file) {
                             state.draft_path = text(current, "filename").into();
                         }
-                        state.set_files(v);
+                        state.set_arranged_files(v);
                         drafts::reconcile(state, &head);
                         if let Some(path) = state.jump.take() {
                             state.focus_file(&path);
@@ -229,7 +230,8 @@ impl Board {
                 if current["id"] == cached["id"]
                     && current["updatedAt"].is_string()
                     && current["updatedAt"] == cached["updatedAt"]
-                    && current["headRefOid"] == cached["headRefOid"] =>
+                    && current["headRefOid"] == cached["headRefOid"]
+                    && current["baseRefOid"] == cached["baseRefOid"] =>
             {
                 // Preserve full page fields while preferring live dashboard values.
                 let mut merged = (*cached).clone();
@@ -241,7 +243,12 @@ impl Board {
             (current, cached) => current.or(cached),
         };
         let Some(id) = self.tabs.open(target, value.clone(), false, mode) else {
-            if mode == TabMode::Foreground {
+            if mode == TabMode::Foreground
+                && self
+                    .tabs
+                    .current()
+                    .is_some_and(|page| page.needs_open_reload(value.as_deref()))
+            {
                 self.reload_page(cx);
             }
             cx.notify();

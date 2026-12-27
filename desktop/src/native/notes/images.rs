@@ -3,7 +3,7 @@ use gpui::{Bounds, Pixels, RenderImage, point, px, size};
 use sha2::{Digest, Sha256};
 use std::{
     cell::{OnceCell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Cursor,
     ops::Range,
     rc::Rc,
@@ -19,8 +19,37 @@ const LIMIT: usize = 24 * 1024 * 1024;
 pub(crate) struct Images(Rc<RefCell<HashMap<String, Asset>>>);
 
 struct Asset {
-    url: String,
+    url: Arc<String>,
     decoded: OnceCell<Option<Picture>>,
+}
+
+// Only the compact text and shared URLs cross the thread boundary.
+pub(super) struct EncodedBody {
+    text: String,
+    replacements: Vec<(Range<usize>, Arc<String>)>,
+}
+
+impl EncodedBody {
+    pub(super) fn expand(self) -> String {
+        if self.replacements.is_empty() {
+            return self.text;
+        }
+        let size = self
+            .replacements
+            .iter()
+            .fold(self.text.len(), |n, (range, url)| {
+                n - range.len() + url.len()
+            });
+        let mut out = String::with_capacity(size);
+        let mut pos = 0;
+        for (range, url) in self.replacements {
+            out.push_str(&self.text[pos..range.start]);
+            out.push_str(&url);
+            pos = range.end;
+        }
+        out.push_str(&self.text[pos..]);
+        out
+    }
 }
 
 #[derive(Clone)]
@@ -97,7 +126,10 @@ impl Images {
         self.0
             .borrow_mut()
             .entry(key.clone())
-            .or_insert(Asset { url, decoded });
+            .or_insert_with(|| Asset {
+                url: Arc::new(url),
+                decoded,
+            });
         key
     }
 
@@ -168,23 +200,33 @@ impl Images {
         if !text.contains("![Image](data:image/") {
             return text.into();
         }
-        text.split('\n')
-            .map(|line| {
-                if let Some((url, _)) = parse(line)
-                    && url.starts_with("data:image/")
-                    && url.contains(";base64,")
-                    && url.len() <= LIMIT * 4 / 3 + 64
-                {
-                    return line.replacen(url, &self.insert(url.into(), OnceCell::new()), 1);
-                }
-                line.into()
-            })
-            .collect::<Vec<String>>()
-            .join("\n")
+        let mut out = String::new();
+        for line in text.split_inclusive('\n') {
+            if let Some((url, _)) = parse(line.trim_end_matches('\n'))
+                && url.starts_with("data:image/")
+                && url.len() <= LIMIT * 4 / 3 + 64
+                && url.contains(";base64,")
+            {
+                out.push_str(PREFIX);
+                out.push_str(&self.insert(url.into(), OnceCell::new()));
+                out.push_str(&line[PREFIX.len() + url.len()..]);
+            } else {
+                out.push_str(line);
+            }
+        }
+        out
     }
 
     fn retain_used(&self, text: &str) {
-        self.0.borrow_mut().retain(|key, _| text.contains(key));
+        let mut assets = self.0.borrow_mut();
+        let Some(key_len) = assets.keys().next().map(String::len) else {
+            return;
+        };
+        let used: HashSet<_> = text
+            .match_indices("note:")
+            .filter_map(|(start, _)| text.get(start..start + key_len))
+            .collect();
+        assets.retain(|key, _| used.contains(key.as_str()));
     }
 
     // Never join a picture with adjacent prose when deleting a line break.
@@ -219,23 +261,26 @@ impl Images {
     }
 
     pub fn expand(&self, text: &str) -> String {
+        self.snapshot(text.to_owned()).expand()
+    }
+
+    pub(super) fn snapshot(&self, text: String) -> EncodedBody {
         let assets = self.0.borrow();
+        let mut replacements = Vec::new();
         if assets.is_empty() {
-            return text.into();
+            return EncodedBody { text, replacements };
         }
-        let mut out = String::new();
+        let mut offset = 0;
         for line in text.split_inclusive('\n') {
             if let Some((key, _)) = parse(line.trim_end_matches('\n'))
                 && let Some(asset) = assets.get(key)
             {
-                out.push_str(PREFIX);
-                out.push_str(&asset.url);
-                out.push_str(&line[PREFIX.len() + key.len()..]);
-            } else {
-                out.push_str(line);
+                let start = offset + PREFIX.len();
+                replacements.push((start..start + key.len(), asset.url.clone()));
             }
+            offset += line.len();
         }
-        out
+        EncodedBody { text, replacements }
     }
 
     pub fn placement(
@@ -301,7 +346,7 @@ fn paste_resize_and_reload() {
     img.resize(&mut body, 320.);
     doc.body = body.clone();
     doc.save(state.db.as_ref().unwrap());
-    let export = doc.export_body();
+    let export = doc.export_body().expand();
     assert!(export.contains("data:image/png;base64,"));
     assert!(!export.contains("note:"));
     drop(state);
@@ -310,6 +355,29 @@ fn paste_resize_and_reload() {
     assert_eq!(doc.body, body);
     let view = live::project_editor(&body, None, Some(&doc.images), None);
     assert_eq!(view.offsets.images[0].bounds.size, size(px(320.), px(160.)));
+}
+
+#[test]
+fn snapshot_keeps_shared_images_after_editor_deletion() {
+    let images = Images::default();
+    let first = r#"![Image](data:image/png;base64,YQ== "0120")"#;
+    let second = r#"![Image](data:image/png;base64,Yg== "0300")"#;
+    let source = format!("Überblick\n{first}\n{second}\n{first}\n");
+    let body = images.compact(&source);
+    let snapshot = images.snapshot(body.clone());
+    assert_eq!(images.0.borrow().len(), 2);
+    let last = body.rfind(PREFIX).unwrap();
+    let (remaining, _) = images.edit(&body, 0..last, "");
+    assert_eq!(images.0.borrow().len(), 1);
+    assert_eq!(images.expand(&remaining), format!("{first}\n"));
+    images.edit(&remaining, 0..remaining.len(), "");
+    assert!(images.0.borrow().is_empty());
+    assert_eq!(
+        std::thread::spawn(move || snapshot.expand())
+            .join()
+            .unwrap(),
+        source
+    );
 }
 
 #[test]

@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn reopening_a_loading_page_reuses_the_request_unless_revision_changed() {
+    let mut tabs = Tabs::default();
+    let target = Target::parse("https://github.com/org/project/pull/42").unwrap();
+    let row = json!({"headRefOid":"a", "baseRefOid":"b", "updatedAt":"now"});
+    tabs.push(target, Some(Arc::new(row.clone())), false);
+    let page = tabs.current_mut().unwrap();
+    assert!(page.needs_open_reload(None));
+    page.loading = true;
+    assert!(!page.needs_open_reload(None));
+    assert!(!page.needs_open_reload(Some(&row)));
+    for field in ["headRefOid", "baseRefOid", "updatedAt"] {
+        let mut changed = row.clone();
+        changed[field] = "new".into();
+        assert!(page.needs_open_reload(Some(&changed)));
+    }
+}
+
+#[test]
 fn background_links_preserve_navigation_and_reuse_tabs() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tabs.json");

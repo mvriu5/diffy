@@ -118,6 +118,15 @@ pub(crate) fn code_block(info: &str, code: &str) -> Vec<StyledText> {
 /// A whole file, colored once when it is loaded.
 pub(crate) struct Document(Colored);
 impl Document {
+    pub(crate) fn storage_bytes(&self) -> usize {
+        std::mem::size_of_val(self.0.as_slice())
+            + self
+                .0
+                .iter()
+                .map(|(line, spans)| line.capacity() + std::mem::size_of_val(spans.as_ref()))
+                .sum::<usize>()
+    }
+
     pub fn new(path: &str, source: &str) -> Self {
         let lang = syntax::language(path);
         let mut state = syntax::State::default();

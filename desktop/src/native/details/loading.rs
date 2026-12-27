@@ -144,13 +144,7 @@ impl Board {
         detail.generation += 1;
         let generation = detail.generation;
         if !detail.same_revision(item) {
-            detail.extra = None;
-            detail.files = None;
-            detail.base_sha = text(item, "baseRefOid").into();
-            detail.sha = text(item, "headRefOid").to_string();
-            detail.open.clear();
-            detail.previews.get_mut().clear();
-            detail.loading_files = false
+            detail.reset_revision(item);
         }
         let owner = api.clone();
         let data = item.clone();
@@ -251,16 +245,10 @@ impl Board {
                 active = Some(item.clone());
             }
             if !d.same_revision(item) {
-                d.extra = None;
+                d.reset_revision(item);
                 d.generation += 1;
                 d.requested = None;
                 d.loading = false;
-                d.base_sha = text(item, "baseRefOid").into();
-                d.sha = text(item, "headRefOid").into();
-                d.files = None;
-                d.open.clear();
-                d.previews.get_mut().clear();
-                d.loading_files = false;
                 if d.tab == 2 && self.open_row.as_ref().is_some_and(|k| k.ends_with(id)) {
                     reload.push(id.clone())
                 }
@@ -312,15 +300,11 @@ impl Board {
             .items()
             .chain(&self.data.assigned)
             .chain(&self.data.reviews)
-            .find(|v| text(v, "id") == key)
+            .find(|v| text(v, "id") == key && detail.same_revision(v))
             .cloned()
         else {
             return;
         };
-        let sha = text(&item, "headRefOid").to_string();
-        let base = text(&item, "baseRefOid").to_owned();
-        detail.base_sha = base.clone();
-        detail.sha = sha.clone();
         detail.loading_files = true;
         let pending_key = key.to_owned();
         detail.files_started = Some(Self::loading_started_if(cx, move |b, start| {
@@ -330,6 +314,7 @@ impl Board {
                 && b.detail_displayed(&pending_key)
         }));
         detail.files = None;
+        let started = detail.files_started;
         let id = key.to_string();
         let owner = api.clone();
         let task = cx.background_spawn(async move { pull_files(&api, &item) });
@@ -338,8 +323,7 @@ impl Board {
             let _ = this.update(cx, |b, cx| {
                 if b.api.as_ref().is_some_and(|a| Arc::ptr_eq(a, &owner))
                     && let Some(d) = b.details.get_mut(&id)
-                    && d.sha == sha
-                    && d.base_sha == base
+                    && d.files_started == started
                 {
                     d.files = Some(result.map(Arc::new));
                     d.loading_files = false;
@@ -351,9 +335,39 @@ impl Board {
     }
 }
 
+#[test]
+fn changing_only_the_base_invalidates_cached_pull_files() {
+    let mut board = Board::default();
+    let old = json!({"id":"pr", "headRefOid":"same", "baseRefOid":"old"});
+    let new = json!({"id":"pr", "headRefOid":"same", "baseRefOid":"new"});
+    let detail = board.details.entry("pr".into()).or_default();
+    detail.reset_revision(&old);
+    detail.files_started = Some(std::time::Instant::now());
+    let files = Arc::new(vec![json!({"filename":"old.rs"})]);
+    detail.files = Some(Ok(files.clone()));
+    detail.open.insert(0);
+    assert!(Arc::ptr_eq(&board.recent_files(&old).unwrap(), &files));
+    assert!(board.recent_files(&new).is_none());
+    let detail = board.details.get_mut("pr").unwrap();
+    detail.reset_revision(&new);
+    assert!(detail.files.is_none() && detail.open.is_empty() && detail.files_started.is_none());
+    assert!(detail.same_revision(&new));
+}
+
 impl Detail {
     fn same_revision(&self, item: &V) -> bool {
         self.sha == text(item, "headRefOid") && self.base_sha == text(item, "baseRefOid")
+    }
+
+    fn reset_revision(&mut self, item: &V) {
+        self.sha = text(item, "headRefOid").into();
+        self.base_sha = text(item, "baseRefOid").into();
+        self.extra = None;
+        self.files = None;
+        self.files_started = None;
+        self.open.clear();
+        self.previews.get_mut().clear();
+        self.loading_files = false;
     }
 
     pub(crate) fn extra(&self) -> &V {

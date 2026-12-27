@@ -310,6 +310,20 @@ pub(super) struct Page {
     pub fade: std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>,
 }
 impl Page {
+    // Reopening a loading tab should not discard its response. Explicit refreshes
+    // still go through reload_tab, as do dashboard rows with a new revision.
+    fn needs_open_reload(&self, incoming: Option<&V>) -> bool {
+        if !self.loading {
+            return true;
+        }
+        let (Some(current), Some(incoming)) = (self.value.as_deref(), incoming) else {
+            return false;
+        };
+        ["updatedAt", "headRefOid", "baseRefOid"]
+            .iter()
+            .any(|key| incoming[*key].is_string() && incoming[*key] != current[*key])
+    }
+
     pub fn show_loading(&self) -> bool {
         self.started
             .is_some_and(|t| t.elapsed() >= sync::LOADING_DELAY)
@@ -618,7 +632,9 @@ impl Tabs {
             && let Some(page) = id.and_then(|id| self.by_id(id))
         {
             page.expanded = [false; 2];
-            page.commits = None;
+            if let Some(history) = &mut page.commits {
+                history.collapsed = true;
+            }
         }
         self.dirty = true;
         self.active = id;

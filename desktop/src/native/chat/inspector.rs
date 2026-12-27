@@ -170,9 +170,9 @@ impl Board {
             .side_tip("toggle-inspector", self, cx, move || {
                 tooltip_label(
                     if open {
-                        "Hide chat sidebar"
+                        "Hide chat details"
                     } else {
-                        "Show chat sidebar"
+                        "Show chat details"
                     },
                     FG,
                 )

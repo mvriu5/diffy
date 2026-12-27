@@ -228,6 +228,9 @@ impl Target {
     fn chat_id(&self) -> Option<u64> {
         self.path.strip_prefix("chat:")?.parse().ok()
     }
+    fn supports_chat_sidebar(&self) -> bool {
+        self.number.is_some() || self.changes_id().is_some()
+    }
     fn url(&self) -> String {
         if self.local() {
             return self.path.clone();
@@ -261,14 +264,31 @@ struct Session {
 struct SavedPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     draft: Option<drafts::Draft>,
+    // Older sessions did not distinguish shared and intentionally separate chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared_chat: Option<bool>,
+    #[serde(default)]
+    from_chat: bool,
     #[serde(default)]
     pair_next: bool,
     url: String,
     review: bool,
     title: String,
 }
+
+// A chat can leave the shared tab without being closed. Keep its scroll position
+// and any running local preview attached to the conversation, not its slot.
+#[derive(Default)]
+struct ChatView {
+    scroll: gpui::ScrollHandle,
+    fade: std::rc::Rc<std::cell::Cell<workspace::ScrollFade>>,
+    #[cfg(windows)]
+    preview_servers: std::cell::OnceCell<chat::preview_server::Servers>,
+}
+
 #[derive(Default)]
 pub(super) struct Tabs {
+    chat_views: HashMap<u64, ChatView>,
     temporary_chats: std::collections::HashSet<u64>,
     pub(super) menu_position: Option<gpui::Point<gpui::Pixels>>,
     menu_tab: Option<usize>,
@@ -295,8 +315,8 @@ pub(super) struct Page {
     commits: Option<Box<commits::History>>,
     files: Option<Box<files::Browser>>,
     expanded: [bool; 2],
-    #[cfg(windows)]
-    preview_servers: chat::preview_server::Servers,
+    shared_chat: bool,
+    from_chat: bool,
     pub id: usize,
     saved_title: String,
     target: Target,
@@ -365,6 +385,13 @@ impl Page {
             title.to_owned()
         }
     }
+    fn tab_label(&self) -> String {
+        if self.shared_chat {
+            "Chat".into()
+        } else {
+            self.title()
+        }
+    }
 }
 impl Tabs {
     fn load(path: std::path::PathBuf) -> Self {
@@ -374,6 +401,8 @@ impl Tabs {
         {
             let mut active = None;
             let mut left = None;
+            let legacy = session.pages.iter().all(|p| p.shared_chat.is_none());
+            let mut shared = None;
             for (index, saved) in session.pages.into_iter().enumerate() {
                 let previous = left.take();
                 let Some(target) = Target::parse(&saved.url) else {
@@ -385,6 +414,13 @@ impl Tabs {
                 if let Some(id) = tabs.push(target, None, saved.review) {
                     let page = tabs.by_id(id).unwrap();
                     page.saved_title = saved.title;
+                    page.from_chat = saved.from_chat && page.target.supports_chat_sidebar();
+                    if page.target.chat_id().is_some()
+                        && saved.shared_chat == Some(true)
+                        && shared.is_none()
+                    {
+                        shared = Some(id);
+                    }
                     if page.target.pull
                         && let (Some(state), Some(draft)) = (&mut page.review, saved.draft)
                     {
@@ -400,6 +436,19 @@ impl Tabs {
                 if session.active == Some(index) {
                     active = tabs.active;
                 }
+            }
+            // Retain previously open conversations and all intentional split pairs.
+            // Adopt one unpaired legacy chat as the new shared slot.
+            if legacy {
+                shared = tabs
+                    .pages
+                    .iter()
+                    .filter(|p| p.target.chat_id().is_some() && tabs.partner(p.id).is_none())
+                    .max_by_key(|p| Some(p.id) == active)
+                    .map(|p| p.id);
+            }
+            if let Some(page) = shared.and_then(|id| tabs.by_id(id)) {
+                page.shared_chat = true;
             }
             tabs.back.clear();
             if active.is_some() {
@@ -445,6 +494,8 @@ impl Tabs {
                 .enumerate()
                 .map(|(index, p)| SavedPage {
                     draft: drafts::capture(p),
+                    shared_chat: p.target.chat_id().map(|_| p.shared_chat),
+                    from_chat: p.from_chat,
                     pair_next: pages
                         .get(index + 1)
                         .is_some_and(|next| self.pairs.contains(&[p.id, next.id])),
@@ -470,7 +521,7 @@ impl Tabs {
     pub(crate) fn drag_context(&self, id: usize) -> Option<chat::flow::Source> {
         use chat::flow::Source;
         let target = &self.pages.iter().find(|p| p.id == id)?.target;
-        if let Some(id) = target.chat_id() {
+        if let Some(id) = target.chat_id().filter(|id| *id != 0) {
             Some(Source::Chat(id))
         } else if let Some(id) = target.note_id() {
             Some(Source::Note(id))
@@ -505,12 +556,30 @@ impl Tabs {
     pub fn chat_id(&self) -> Option<u64> {
         self.current()?.target.chat_id()
     }
+    pub(crate) fn shared_chat_id(&self) -> Option<u64> {
+        self.pages.iter().find(|p| p.shared_chat)?.target.chat_id()
+    }
+    pub(crate) fn has_chat_tab(&self, id: u64) -> bool {
+        self.pages.iter().any(|p| p.target.chat_id() == Some(id))
+    }
+    pub(crate) fn in_chat_split(&self) -> bool {
+        self.split().is_some_and(|pair| {
+            self.pages
+                .iter()
+                .any(|p| pair.contains(&p.id) && p.target.chat_id().is_some())
+        })
+    }
+    pub(crate) fn opened_from_chat(&self) -> bool {
+        self.current().is_some_and(|p| p.from_chat)
+    }
     #[cfg(windows)]
     pub(super) fn preview_servers(&self, id: u64) -> Option<&chat::preview_server::Servers> {
-        self.pages
-            .iter()
-            .find(|p| p.target.chat_id() == Some(id))
-            .map(|p| &p.preview_servers)
+        Some(
+            self.chat_views
+                .get(&id)?
+                .preview_servers
+                .get_or_init(Default::default),
+        )
     }
     pub fn changes_id(&self) -> Option<u64> {
         self.current()?.target.changes_id()
@@ -552,12 +621,52 @@ impl Tabs {
         self.dirty = true;
     }
     pub fn chat(&mut self, id: u64, title: String) {
-        self.push(Target::chat(id), None, false);
-        self.current_mut().unwrap().saved_title = title;
+        if self.has_chat_tab(id) {
+            self.push(Target::chat(id), None, false);
+            self.rename_chat(id, title);
+            return;
+        }
+        if let Some(page) = self.pages.iter_mut().find(|p| p.shared_chat) {
+            // The slot ID belongs to the strip, split pair and navigation stacks.
+            // Only swap the conversation and its own scroll handles.
+            let view = self.chat_views.entry(id).or_default();
+            page.target = Target::chat(id);
+            page.scroll = view.scroll.clone();
+            page.fade = view.fade.clone();
+            page.saved_title = title;
+            let slot = page.id;
+            self.visit(Some(slot));
+        } else {
+            self.push(Target::chat(id), None, false);
+            let page = self.current_mut().unwrap();
+            page.shared_chat = true;
+            page.saved_title = title;
+        }
         self.dirty = true;
     }
+    pub(crate) fn dedicated_chat(&mut self, id: u64, title: String) {
+        self.separate_chat(id, title, TabMode::Foreground);
+    }
     pub fn background_chat(&mut self, id: u64, title: String) {
-        self.background_local(Target::chat(id), title, false);
+        self.separate_chat(id, title, TabMode::Background);
+    }
+    fn separate_chat(&mut self, id: u64, title: String, mode: TabMode) {
+        if id == 0 {
+            if mode == TabMode::Foreground {
+                self.chat(id, title);
+            }
+            return;
+        }
+        // Promoting the current conversation must not create two editors for it.
+        self.open(Target::chat(id), None, false, mode);
+        let page = self
+            .pages
+            .iter_mut()
+            .find(|p| p.target.chat_id() == Some(id))
+            .unwrap();
+        page.shared_chat = false;
+        page.saved_title = title;
+        self.dirty = true;
     }
     pub fn background_note(&mut self, id: i64, title: String) {
         self.background_local(Target::note(id), title, false);
@@ -590,6 +699,7 @@ impl Tabs {
         if let Some(p) = self.pages.iter().find(|p| p.target.chat_id() == Some(id)) {
             self.close(p.id);
         }
+        self.chat_views.remove(&id);
     }
     pub fn height(&self) -> f32 {
         // On Windows the title bar already reserves this space.
@@ -694,39 +804,46 @@ impl Tabs {
         review: bool,
         mode: TabMode,
     ) -> Option<usize> {
-        if let Some(page) = self.pages.iter().find(|p| {
+        let from_chat = self.chat_id().is_some() && target.supports_chat_sidebar();
+        if let Some(page) = self.pages.iter_mut().find(|p| {
             p.review.is_some() == review
                 && p.target.path.eq_ignore_ascii_case(&target.path)
                 && p.target.number == target.number
         }) {
+            if page.from_chat != from_chat && self.active != Some(page.id) {
+                page.from_chat = from_chat;
+                self.dirty = true;
+            }
             if mode == TabMode::Foreground {
-                self.visit(Some(page.id));
+                let id = page.id;
+                self.visit(Some(id));
             }
             return None;
         }
-        self.add_page(target, value, review, String::new());
+        self.add_page(target, value, review, from_chat);
         self.dirty = true;
         if mode == TabMode::Foreground {
             self.visit(Some(self.next));
         }
         Some(self.next)
     }
-    fn add_page(
-        &mut self,
-        target: Target,
-        value: Option<Arc<V>>,
-        review: bool,
-        saved_title: String,
-    ) {
+    fn add_page(&mut self, target: Target, value: Option<Arc<V>>, review: bool, from_chat: bool) {
         self.next += 1;
+        let (scroll, fade) = target
+            .chat_id()
+            .map(|id| {
+                let view = self.chat_views.entry(id).or_default();
+                (view.scroll.clone(), view.fade.clone())
+            })
+            .unwrap_or_default();
         self.pages.push(Page {
             files: None,
             commits: None,
             expanded: [false; 2],
-            #[cfg(windows)]
-            preview_servers: Default::default(),
+            shared_chat: false,
+            from_chat,
             id: self.next,
-            saved_title,
+            saved_title: String::new(),
             target,
             review: review.then(Default::default),
             value,
@@ -735,8 +852,8 @@ impl Tabs {
             started: None,
             error: None,
             section: None,
-            scroll: Default::default(),
-            fade: Default::default(),
+            scroll,
+            fade,
         });
     }
     fn close_all(&mut self) {
@@ -763,6 +880,8 @@ impl Tabs {
         self.drag = None;
         self.slides
             .retain(|id, _| self.pages.iter().any(|page| page.id == *id));
+        self.chat_views
+            .retain(|id, _| self.pages.iter().any(|p| p.target.chat_id() == Some(*id)));
         self.pairs.clear();
         self.back.clear();
         self.forward.clear();
@@ -784,7 +903,10 @@ impl Tabs {
         let sibling = self.partner(id);
         self.unpair(id);
         if let Some((index, page)) = self.pages.iter().enumerate().find(|(_, p)| p.id == id) {
-            self.exiting = Some((index, page.title(), std::time::Instant::now()));
+            if let Some(chat) = page.target.chat_id() {
+                self.chat_views.remove(&chat);
+            }
+            self.exiting = Some((index, page.tab_label(), std::time::Instant::now()));
         }
         self.slides.remove(&id);
         self.drag = None;

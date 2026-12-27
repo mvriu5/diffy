@@ -87,6 +87,8 @@ impl Board {
         let full = !coordinate && t.has_full_access(self.preferences.agent_full_access);
         let write = t.mode == Mode::Agent && !coordinate;
         t.started = Some(std::time::Instant::now());
+        t.touch();
+        t.set_archived(false);
         t.finished = None;
         t.outcome = None;
         t.partial = Default::default();
@@ -503,6 +505,7 @@ impl Board {
                                 t.workplan.remember_plan(result.as_ref().map_or(&t.partial.plan, |p| &p.plan));
                                 let run = t.record_run(result.as_ref().unwrap_or(&t.partial));
                                 t.end_session(result.is_ok());
+                                t.touch();
                                 match result {
                                     Ok(text) => {
                                         if summarizing && !stopped {
@@ -546,6 +549,7 @@ impl Board {
                                         });
                                         t.refresh_search();
                                         if !stopped {
+                                            t.unread = true;
                                             if !children.is_empty() {
                                                 t.outcome = None;
                                                 b.launch_children(children, api.clone(), cx);

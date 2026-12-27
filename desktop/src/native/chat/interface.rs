@@ -265,6 +265,11 @@ fn answers_split_into_text_tables_and_code() {
 
 impl Board {
     pub(crate) fn dismiss_chat_popup(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.chat.draft.menu == "recent" {
+            self.chat.draft.menu = "";
+            cx.notify();
+            return true;
+        }
         if self.panel.is_empty()
             && (self.tabs.chat_id().is_some() || (self.tabs.current().is_none() && self.tab == 4))
             && matches!(
@@ -276,7 +281,6 @@ impl Board {
                     | "project"
                     | "model"
                     | "tree-editors"
-                    | "recent"
                     | "chat-mode"
             )
         {
@@ -1449,7 +1453,7 @@ impl Board {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.tabs.chat_id().is_some() && self.conversation().id == 0 {
+        if self.tabs.chat_id().is_some_and(|id| id != 0) && self.conversation().id == 0 {
             return div();
         }
         let show_jump = self.conversation().studio.scroll.get().is_none()
@@ -2096,128 +2100,8 @@ impl Board {
             scroll.scroll_to_bottom()
         }
     }
-    fn recent_chat_row(&self, chat: &Thread, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let id = chat.id;
-        let agent =
-            chat.mode == Mode::Agent || chat.tree.as_ref().is_some_and(|tree| !tree.direct());
-        let has_work = agent || chat.tree.is_some();
-        let mut info = col().flex_1().min_w_0().gap(px(5.)).child(
-            row()
-                .gap(px(8.))
-                .min_w_0()
-                .child(label(chat.title.clone(), FG, 14.).min_w_0().truncate())
-                .when(agent, |el| {
-                    el.child(badge(self.accent.light, "Agent".into()).flex_none())
-                })
-                .when(has_work && !self.compact, |el| {
-                    el.child(chat.status_label())
-                }),
-        );
-        if has_work {
-            if self.compact {
-                info = info.child(chat.status_label());
-            }
-            if let Some(repo) = chat.worktree_label() {
-                info = info.child(
-                    label(repo.clone(), MUTED, 12.)
-                        .font_family("Geist Mono")
-                        .truncate()
-                        .id(("recent-project", id))
-                        .side_tip(format!("recent-project-{id}"), self, cx, || {
-                            tooltip_panel().child(label(repo, FG, 13.)).when_some(
-                                chat.tree.as_ref(),
-                                |el, tree| {
-                                    el.child(
-                                        label(tree.path.display().to_string(), MUTED, 12.)
-                                            .whitespace_normal(),
-                                    )
-                                },
-                            )
-                        }),
-                );
-            }
-            if let Some(step) = chat.agent_activity() {
-                info = info.child(
-                    label(activity_label(step).to_owned(), self.accent.light, 12.).truncate(),
-                );
-            }
-        }
-        row()
-            .id(("recent", id))
-            .on_drag(flow::Source::Chat(id), flow::drag)
-            .p(px(12.))
-            .gap(px(10.))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
-                    b.chat.menu_position = e.position;
-                    b.chat.target_id = id;
-                    b.chat.draft.menu = "recent";
-                    cx.stop_propagation();
-                    cx.notify()
-                }),
-            )
-            .child(icon("discussion", MUTED))
-            .child(info)
-            .when(!has_work, |el| {
-                el.when(chat.busy, |el| el.child(dot(self.accent.light)))
-                    .when_some(chat.worktree_label(), |el, name| {
-                        el.child(label(name, DIM, 12.).max_w(px(180.)).truncate())
-                    })
-            })
-            .when_some(chat.tree.as_ref(), |el, tree| {
-                el.child(self.changes_button(id, tree, "View changes", cx))
-            })
-            .child(icon("right", DIM))
-            .on_tab_click(cx, move |b, mode, cx| b.open_chat(id, mode, cx))
-    }
-
-    fn recent_menu(&self, chat: &Thread, cx: &mut Context<Self>) -> Div {
-        let id = chat.id;
-        let mut menu = context_list("recent-menu").on_mouse_down_out(cx.listener(|b, _, _, cx| {
-            if b.chat.draft.menu == "recent" {
-                b.chat.draft.menu = "";
-                cx.notify();
-            }
-        }));
-        for (key, caption, url) in [
-            ("issue", "Open issue", &chat.origin_issue),
-            ("pr", "Open PR", &chat.pr),
-        ] {
-            if !url.is_empty() {
-                let url = url.clone();
-                menu = menu.child(
-                    context_option(key, key, caption)
-                        .on_middle(cx, {
-                            let url = url.clone();
-                            move |b, cx| b.open_target(&url, TabMode::Background, cx)
-                        })
-                        .on_click(cx.listener(move |b, _, _, cx| {
-                            b.chat.draft.menu = "";
-                            b.open_target(&url, TabMode::Foreground, cx);
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-        for (key, glyph, caption) in [
-            ("rename", "pencil", "Rename"),
-            ("delete", "trash", "Delete"),
-        ] {
-            let disabled = key == "delete" && chat.busy;
-            menu = menu.child(
-                context_option(key, glyph, caption)
-                    .when(disabled, |el| el.opacity(0.45).cursor_default())
-                    .when(!disabled, |el| {
-                        el.on_click(cx.listener(move |b, _, _, cx| b.chat_action(id, key, cx)))
-                    }),
-            );
-        }
-        context_popup(self.chat.menu_position, menu)
-    }
-    fn chat_action(&mut self, id: u64, action: &str, cx: &mut Context<Self>) {
+    pub(super) fn chat_action(&mut self, id: u64, action: &str, cx: &mut Context<Self>) {
+        self.chat.draft.menu = "";
         self.chat_mut().menu = "";
         self.chat.target_id = id;
         let Some(t) = self.chat.get_mut(id) else {
@@ -2342,7 +2226,7 @@ impl Board {
         if let Some(message) = self.chat.unreadable {
             page = page.child(error_notice(message));
         }
-        if self.tabs.chat_id().is_some() && t.id == 0 {
+        if self.tabs.chat_id().is_some_and(|id| id != 0) && t.id == 0 {
             return page.child(muted(
                 "This conversation is unavailable. Open Chat to start another.",
             ));
@@ -2409,20 +2293,6 @@ impl Board {
                 ));
             }
             page = page.child(examples);
-            let threads = &self.chat.store.threads;
-            if !threads.is_empty() {
-                page = page.child(section_title("Recent chats", threads.len()).mt(px(18.)));
-                let mut list = card();
-                for chat in threads {
-                    list = list.child(self.recent_chat_row(chat, cx));
-                }
-                page = page.child(list);
-            }
-            if t.menu == "recent"
-                && let Some(chat) = self.chat.get(self.chat.target_id)
-            {
-                page = page.child(self.recent_menu(chat, cx));
-            }
             return page;
         }
         page.child(self.timeline(t, cx))

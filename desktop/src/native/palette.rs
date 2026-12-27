@@ -143,6 +143,10 @@ impl Board {
         if self.local_profile() && matches!(index, 0 | 2 | 3) {
             return;
         }
+        if index == 4 {
+            self.resume_chat(cx);
+            return;
+        }
         self.tabs.visit(None);
         self.tab = index;
         self.panel.clear();
@@ -156,9 +160,6 @@ impl Board {
         }
         if index == docker::PAGE {
             self.refresh_docker(cx);
-        }
-        if index == 4 {
-            self.autofocus = Some(Field::Prompt)
         }
         cx.notify()
     }
@@ -289,6 +290,7 @@ impl Board {
             Action::Chat(id) => self.open_chat(id, TabMode::Foreground, cx),
             Action::Issue => self.action("plus", cx),
             Action::NewNote => self.create_note(cx),
+            Action::Section(4) => self.new_chat(cx),
             Action::Section(i) => self.visit_section(i, cx),
             Action::Settings => self.action("settings", cx),
             Action::Refresh => self.manual_refresh(cx),

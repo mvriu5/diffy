@@ -155,6 +155,7 @@ impl Written {
             .map(|t| t.id)
             .collect();
         for (key, value) in [
+            ("rail", serde_json::to_string(&store.rail)?),
             ("memory", serde_json::to_string(&store.memory)?),
             ("efforts", serde_json::to_string(&store.efforts)?),
             ("last_model", serde_json::to_string(&store.last_model)?),
@@ -279,6 +280,7 @@ fn read(db: &Connection) -> std::result::Result<(Store, Thread), Failure> {
         let key: String = row.get(0)?;
         let value: String = row.get(1)?;
         match key.as_str() {
+            "rail" => store.rail = serde_json::from_str(&value)?,
             "memory" => store.memory = serde_json::from_str(&value)?,
             "efforts" => store.efforts = serde_json::from_str(&value)?,
             "last_model" => store.last_model = serde_json::from_str(&value)?,
@@ -524,6 +526,7 @@ impl State {
 
     fn unsent_signature(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
+        self.store.rail.width.hash(&mut hasher);
         for thread in self.store.threads.iter().chain([&self.draft]) {
             if let Some(live) = &thread.followups {
                 live.inbox.unconfirmed_count().hash(&mut hasher);

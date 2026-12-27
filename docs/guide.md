@@ -378,9 +378,9 @@ and cached image downloads. Authenticated downloads stay in memory.
    repository. Each chat keeps its provider and model. Changing the provider in
    a conversation shares its context with the new provider on the next send.
    Chat-specific permissions reset. Check global full access separately.
-5. Send with **Ctrl+Enter**. The first message opens a tab. Closing it keeps
-   the conversation in **Recent chats**. Right-click a conversation to rename
-   or delete it. Conversations can run concurrently.
+5. Send with **Ctrl+Enter**. Chats share one **Chat** tab. Select another
+   conversation in the chat sidebar to switch without losing a draft or
+   stopping a background task. Closing the tab keeps the conversation.
    Claude and Codex stream text and activity updates. Codex requires a CLI
    with the app-server protocol. Hover over activity labels for available
    command or file details during the session. Commands are counted once per
@@ -499,12 +499,27 @@ After a restart or a failed summary, use **Summarize** to combine available
 results. **Cancel group** stops outstanding runs and leaves the chats available.
 Review and publish each worktree separately.
 
-**Recent chats** shows each conversation once. Agent chats include their status,
-project and worktree branch when available. Hover over the project line to see
-the full path. While an agent works, the row shows a spinner and its current
-step when available. Choose **View changes** to inspect live worktree changes.
-Right-click a conversation to open its linked issue or pull request.
-A blue dot on the Chat icon indicates that an agent is running.
+**Chat** in the main sidebar returns to the last conversation. Use **New chat**
+to open the composer, including any unsent draft. The second sidebar groups
+conversations by repository or folder, with **No project** for general chats.
+The most recently active conversations appear first. Search matches titles
+and messages, including those in collapsed groups and **Archived**. Press
+Enter to open the first result or Escape to clear the filter.
+
+Drag the right edge of the chat list to resize it. Collapse it with the
+arrow and reopen it from the chat header. In narrow windows the list slides
+over the page. Diffy remembers the width and folded groups per profile.
+Opening an issue or pull request from a chat keeps the list available.
+
+Right-click a conversation to rename it, archive or restore it, delete it,
+view changes or open linked issues and pull requests. **Open in new tab**
+keeps that conversation in its own tab. Use the existing split view controls
+to put two chats side by side. The shared tab keeps each chat's scroll position
+while switching. Chats that were already open during an upgrade keep their tabs.
+
+Running tasks show their current step, and a dot identifies unread replies.
+Hover over a chat for its full title, status and available worktree details.
+The main Chat icon shows a dot for a running agent or unread replies.
 
 When an agent needs Bash permission or sends a decision card, Diffy
 requests foreground focus and opens the waiting chat, even if the window
@@ -625,10 +640,10 @@ This separate request uses the chat's model and access settings and may incur
 usage charges. The preview loads automatically when the port opens. If startup
 fails, use **Retry**. Ask and Plan chats never start a server.
 
-On Windows, the chat tab owns its automatically started preview processes.
-Switching tabs or closing the preview keeps them running. Closing or deleting
-the chat stops them, as does exiting Diffy. Already running servers stay
-under their original owner's control.
+On Windows, automatically started preview processes belong to their chat.
+Switching conversations, switching tabs or closing the preview keeps them
+running. Closing the tab displaying the chat, deleting the chat or exiting
+Diffy stops them. Already running servers stay under their original owner's control.
 
 ```diffy
 {"id":"verification","title":"Verification","target":"inline"}

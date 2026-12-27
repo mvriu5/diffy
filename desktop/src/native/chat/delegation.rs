@@ -309,7 +309,7 @@ impl Board {
             if child.temporary {
                 self.tabs.mark_temporary(id);
             }
-            self.tabs.background_chat(id, child.title.clone());
+            // Children run independently and are reachable from their parent or the chat list.
             self.chat.store.threads.insert(0, child);
             self.start_run(id, api.clone(), request, cx);
         }

@@ -320,7 +320,7 @@ impl Board {
         };
         if let Some(id) = target {
             if id == 0 {
-                self.visit_section(4, cx)
+                self.new_chat(cx)
             } else {
                 self.open_chat(id, TabMode::Foreground, cx)
             }

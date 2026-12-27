@@ -249,6 +249,8 @@ impl Board {
         let t = self.chat.get_mut(id).unwrap();
         let mut turn = Turn::request(request.prompt.clone(), &t.files, &t.links);
         turn.reply_to = request.reply_to;
+        t.touch();
+        t.set_archived(false);
         t.turns.push(turn);
         let peer = mixed.then(|| (peer, text(&self.settings["models"], peer)));
         let t = self.chat.get(id).unwrap();

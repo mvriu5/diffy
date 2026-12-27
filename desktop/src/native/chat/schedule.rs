@@ -361,6 +361,7 @@ impl Board {
             runs: 0,
         });
         let id = t.id;
+        t.touch();
         self.chat.store.threads.insert(0, t);
         if self.chat.save().is_err() {
             self.chat.store.threads.remove(0);

@@ -70,7 +70,10 @@ impl Board {
             .map(|tree| (tree, t.pushed.clone()));
         // Persist deletion first. A failed save must leave the entire chat intact.
         match self.chat.delete_thread(id) {
-            Ok(true) => self.tabs.close_chat(id),
+            Ok(true) => {
+                self.replace_shared_chat(id);
+                self.tabs.close_chat(id);
+            }
             Ok(false) => return,
             Err(_) => {
                 self.error = Some("Could not delete chat history.");

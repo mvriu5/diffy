@@ -204,7 +204,7 @@ impl Board {
             } else {
                 page.target.symbol()
             };
-            let title = page.title();
+            let title = page.tab_label();
             let compact = width < 112.;
             let source = tabs.group_source(id);
             let show_close = width >= 86. || (active && width >= 50.);

@@ -6,7 +6,10 @@ mod commands;
 mod execution;
 mod git_actions;
 mod memory;
+mod navigation;
+mod organize;
 mod prompt_history;
+mod rail;
 mod reply;
 mod schedule;
 mod tools;
@@ -115,6 +118,14 @@ struct Turn {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Thread {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity_at: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
+    #[serde(skip)]
+    rail_search: organize::Search,
     #[serde(skip_serializing_if = "Option::is_none")]
     batch: Option<delegation::Batch>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -451,6 +462,8 @@ impl Thread {
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
+    rail: navigation::Preferences,
+    #[serde(default)]
     memory: memory::Library,
     #[serde(default)]
     efforts: std::collections::BTreeMap<String, String>,
@@ -465,6 +478,7 @@ struct Store {
 }
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) rail: navigation::Rail,
     #[cfg(windows)]
     dictation: Option<dictation::Recording>,
     file: PathBuf,
@@ -737,6 +751,9 @@ fn title(prompt: &str) -> String {
 }
 impl Board {
     pub(super) fn read_chat(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.chat.get_mut(id).is_some_and(Thread::mark_read) {
+            self.save_chat();
+        }
         if !self.chat.completed.contains(&id) {
             return;
         }
@@ -810,13 +827,12 @@ impl Board {
         cx.notify();
     }
     pub(super) fn ask_about(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.tabs.visit(None);
-        self.tab = 4;
-        self.panel.clear();
+        self.new_chat(cx);
         self.attach(url.to_owned(), cx)
     }
     fn start_thread(&mut self, mut thread: Thread) {
         thread.id = self.chat.next_id();
+        thread.touch();
         if thread.temporary {
             self.tabs.mark_temporary(thread.id);
         }
@@ -888,10 +904,15 @@ impl Board {
     }
 
     pub(super) fn open_chat(&mut self, id: u64, mode: TabMode, cx: &mut Context<Self>) {
+        if id == 0 && mode == TabMode::Foreground {
+            self.new_chat(cx);
+            return;
+        }
         if let Some(t) = self.chat.get(id) {
             match mode {
                 TabMode::Foreground => {
                     self.tabs.chat(id, t.title.clone());
+                    self.chat.rail.drawer = false;
                     self.autofocus = Some(Field::Prompt);
                 }
                 TabMode::Background => self.tabs.background_chat(id, t.title.clone()),

@@ -61,6 +61,9 @@ impl Board {
             self.notes = notes::State::load(dir.join(format!("notes-{login}.sqlite3")));
             self.chat = chat::State::load(dir.join(format!("chat-{login}.json")));
             self.chat.restore_editor();
+            if self.tab == 4 && self.tabs.current().is_none() {
+                self.restore_chat_tab(cx);
+            }
             self.find_editors(cx);
         }
     }
@@ -250,6 +253,10 @@ impl Board {
         mode: TabMode,
         cx: &mut Context<Self>,
     ) {
+        if let Some(id) = target.chat_id() {
+            self.open_chat(id, mode, cx);
+            return;
+        }
         if mode == TabMode::Foreground {
             self.center_until = None;
             self.hover_task = None;

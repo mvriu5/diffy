@@ -197,6 +197,12 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
         "branch" => {
             r#"<circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="5" r="1.75"/><path d="M4.5 5.25v5.5M11.5 6.75c0 3-7 2-7 4"/>"#
         }
+        "archive" => {
+            r#"<rect x="1.5" y="2" width="13" height="3" rx="0.75"/><path d="M2.5 5V13q0 1 1 1h9q1 0 1-1V5M6 8h4"/>"#
+        }
+        "chat-list" => {
+            r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 3v10"/>"#
+        }
         "inspector" => {
             r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 3v10"/>"#
         }
@@ -242,6 +248,7 @@ enum Field {
     ReviewerSearch,
     Prompt,
     ChatSearch,
+    ChatFilter,
     FindTurn,
     CardValue,
     ChatTitle,
@@ -257,7 +264,7 @@ enum Field {
     SettingsSearch,
     DiffSearch,
 }
-const FIELDS: [(Field, &str, bool); 26] = [
+const FIELDS: [(Field, &str, bool); 27] = [
     (Field::SettingsSearch, "Search settings", false),
     (Field::Palette, "Search work or type > for commands", false),
     (
@@ -269,6 +276,7 @@ const FIELDS: [(Field, &str, bool); 26] = [
     (Field::FindTurn, "Search messages, code and tools", false),
     (Field::CardValue, "Enter value", false),
     (Field::ChatSearch, "Search...", false),
+    (Field::ChatFilter, "Search chats", false),
     (Field::GitMessage, "Pull request title", false),
     (Field::CommitMessage, "Write a commit message…", true),
     (
@@ -1216,7 +1224,7 @@ impl Board {
         }
         let typing = self.field_focused(window, cx);
         let k = &e.keystroke;
-        if self.chat_find_key(k, typing, cx) {
+        if self.chat_rail_key(k, typing, cx) || self.chat_find_key(k, typing, cx) {
             return;
         }
         if self.settings_search_key(k, typing == Some(Field::SettingsSearch), cx) {
@@ -1296,6 +1304,7 @@ impl Board {
                     | Field::Prompt
                     | Field::ChatTitle
                     | Field::ChatSearch
+                    | Field::ChatFilter
                     | Field::FindTurn
                     | Field::CardValue
                     | Field::CommitMessage
@@ -1601,7 +1610,9 @@ impl Render for Board {
 }
 
 impl Board {
-    fn workspace_row(&mut self, content: Div, cx: &mut Context<Self>) -> Div {
+    fn workspace_row(&mut self, content: Div, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut rail = self.chat_rail_panel(window, cx);
+        let docked = self.docked_chat_width(window) > 0.;
         row()
             .relative()
             .flex_1()
@@ -1610,7 +1621,9 @@ impl Board {
             .bg(rgb(SURFACE))
             .p(px(CONTENT_INSET))
             .pl(px(SIDEBAR_WIDTH))
+            .when(docked, |el| el.children(rail.take()))
             .child(content)
+            .children(rail)
             .child(self.parts(cx).sidebar)
     }
 
@@ -1730,7 +1743,21 @@ impl Board {
                             .child(banners.w_full().max_w(px(912.)).mx_auto())
                     }))
             })
-            .when(chat_open, |el| el.child(self.chat_header(cx)));
+            .when(chat_open, |el| {
+                let header = self.chat_header(cx);
+                if self.docked_chat_width(window) == 0. && !secondary {
+                    el.child(
+                        row()
+                            .flex_none()
+                            .pl(px(8.))
+                            .min_h(px(40.))
+                            .child(self.chat_rail_button(cx))
+                            .child(header.flex_1().min_w_0()),
+                    )
+                } else {
+                    el.child(header)
+                }
+            });
         let inspector = if chat_open {
             self.chat_inspector(content_width, window, cx)
         } else if self.docker_visible() {
@@ -1793,7 +1820,8 @@ impl Board {
         }
     }
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let content_width = content_width(window);
+        self.sync_chat_rail(window);
+        let content_width = content_width(window) - self.docked_chat_width(window);
         self.compact = if self.tabs.split().is_some() {
             content_width < 1608.
         } else {
@@ -1882,7 +1910,11 @@ impl Board {
                             .child(motion::loading(skeleton(false))),
                     )
                 });
-            return root.child(self.workspace_row(content.child(ambient::page_corners()), cx));
+            return root.child(self.workspace_row(
+                content.child(ambient::page_corners()),
+                window,
+                cx,
+            ));
         }
         if self.api.is_none() {
             return root
@@ -1959,7 +1991,7 @@ impl Board {
         #[cfg(not(windows))]
         let root = root.child(parts.strip);
         root.child(
-            self.workspace_row(content, cx)
+            self.workspace_row(content, window, cx)
                 .when(self.notifications.open && self.panel.is_empty(), |row| {
                     row.child(self.notification_popover(window, cx))
                 }),

@@ -5,15 +5,152 @@ fn temporary_chats_are_excluded_from_tab_restore_and_active_indices() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tabs.json");
     let mut tabs = Tabs::load(path.clone());
-    tabs.chat(1, "Saved".into());
+    tabs.dedicated_chat(1, "Saved".into());
     tabs.mark_temporary(2);
     tabs.chat(2, "Private".into());
+    assert_eq!(tabs.shared_chat_id(), Some(2));
+    tabs.save(4).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("Private"));
+    assert_eq!(Tabs::load(path.clone()).pages.len(), 1);
     tabs.chat(3, "Latest".into());
+    assert!(!tabs.has_chat_tab(2));
+    assert_eq!(tabs.shared_chat_id(), Some(3));
     tabs.save(4).unwrap();
     assert!(!std::fs::read_to_string(&path).unwrap().contains("Private"));
     let restored = Tabs::load(path);
     assert_eq!(restored.pages.len(), 2);
     assert_eq!(restored.chat_id(), Some(3));
+}
+
+#[test]
+fn shared_chat_keeps_one_slot_and_independent_scroll_positions() {
+    let mut tabs = Tabs::default();
+    tabs.chat(0, "New chat".into());
+    let slot = tabs.active.unwrap();
+    assert!(tabs.drag_context(slot).is_none());
+    tabs.chat(7, "First".into());
+    let scroll = tabs.current().unwrap().scroll.clone();
+    scroll.set_offset(gpui::point(px(0.), px(-90.)));
+    for id in 8..50 {
+        tabs.chat(id, format!("Chat {id}"));
+        assert_eq!(tabs.active, Some(slot));
+        assert_eq!(tabs.current().unwrap().tab_label(), "Chat");
+        assert_eq!(tabs.current().unwrap().scroll.offset().y, px(0.));
+    }
+    assert_eq!(tabs.pages.len(), 1);
+    assert!(!tabs.has_chat_tab(7));
+    tabs.chat(7, "First".into());
+    assert_eq!(tabs.current().unwrap().scroll.offset().y, px(-90.));
+    tabs.close_chat(8);
+    assert!(!tabs.chat_views.contains_key(&8));
+    assert_eq!(tabs.shared_chat_id(), Some(7));
+    tabs.close_all();
+    assert!(tabs.chat_views.is_empty());
+}
+
+#[test]
+fn promoting_a_chat_preserves_it_and_restores_dedicated_and_shared_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("session.json");
+    let mut tabs = Tabs::load(file.clone());
+    tabs.chat(3, "Keep".into());
+    tabs.dedicated_chat(3, "Keep".into());
+    assert_eq!(tabs.current().unwrap().tab_label(), "Keep");
+    assert_eq!(tabs.shared_chat_id(), None);
+    tabs.save(4).unwrap();
+    let mut tabs = Tabs::load(file.clone());
+    assert_eq!(tabs.shared_chat_id(), None);
+    tabs.chat(4, "Current".into());
+    tabs.chat(3, "Keep".into());
+    assert_eq!(tabs.shared_chat_id(), Some(4));
+    assert_eq!(tabs.chat_id(), Some(3));
+    assert_eq!(tabs.pages.len(), 2);
+    tabs.chat(0, "New chat".into());
+    tabs.save(4).unwrap();
+    let mut tabs = Tabs::load(file);
+    assert_eq!(tabs.chat_id(), Some(0));
+    assert_eq!(tabs.shared_chat_id(), Some(0));
+    tabs.chat(5, "Next".into());
+    assert!(tabs.has_chat_tab(3));
+    assert_eq!(tabs.pages.len(), 2);
+}
+
+#[test]
+fn switching_chats_preserves_split_on_both_sides_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("session.json");
+    let mut tabs = Tabs::load(file.clone());
+    tabs.chat(7, "Research".into());
+    tabs.dedicated_chat(12, "Implement".into());
+    tabs.join(2, 1);
+    let pair = tabs.split().unwrap();
+    assert!(tabs.in_chat_split());
+    tabs.chat(8, "Other".into());
+    assert_eq!(tabs.adjacent_thread(), Some((2, 12)));
+    assert_eq!(tabs.split(), Some(pair));
+    tabs.save(4).unwrap();
+    let mut tabs = Tabs::load(file);
+    assert_eq!(tabs.shared_chat_id(), Some(8));
+    tabs.chat(12, "Implement".into());
+    assert_eq!(tabs.adjacent_thread().unwrap().1, 8);
+    tabs.chat(9, "New".into());
+    assert_eq!(tabs.adjacent_thread().unwrap().1, 12);
+    assert!(tabs.in_chat_split());
+}
+
+#[test]
+fn older_sessions_adopt_one_chat_and_leave_pairs_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tabs.json");
+    std::fs::write(
+        &path,
+        json!({
+            "sidebar":4, "active":1, "pages":[
+                {"url":"chat:11","title":"Other","review":false},
+                {"url":"chat:12","title":"Last","review":false},
+                {"url":"chat:13","title":"Paired","review":false,"pair_next":true},
+                {"url":"note:14","title":"Notes","review":false}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut tabs = Tabs::load(path);
+    assert_eq!(tabs.shared_chat_id(), Some(12));
+    tabs.chat(15, "New".into());
+    assert_eq!(tabs.pages.len(), 4);
+    assert!(tabs.has_chat_tab(11));
+    tabs.chat(13, "Paired".into());
+    assert!(tabs.in_chat_split());
+    tabs.visit(Some(4));
+    assert!(tabs.in_chat_split());
+    assert_eq!(tabs.note_id(), Some(14));
+}
+
+#[test]
+fn chat_origin_only_follows_items_explicitly_opened_from_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tabs.json");
+    let mut tabs = Tabs::load(path.clone());
+    let pr = Target::parse("https://github.com/o/p/pull/8").unwrap();
+    let review = tabs.push(pr.clone(), None, true).unwrap();
+    tabs.chat(5, "Check".into());
+    let item = tabs.push(pr.clone(), None, false).unwrap();
+    assert!(tabs.opened_from_chat());
+    tabs.visit(Some(review));
+    assert!(!tabs.opened_from_chat());
+    tabs.visit(Some(item));
+    tabs.save(4).unwrap();
+    let mut tabs = Tabs::load(path);
+    assert!(tabs.opened_from_chat());
+    tabs.visit(None);
+    tabs.push(pr, None, false);
+    assert!(!tabs.opened_from_chat());
+    tabs.chat(5, "Check".into());
+    tabs.changes(5, "o/p".into());
+    assert!(tabs.opened_from_chat());
+    tabs.open_note(55, "Plan".into());
+    assert!(!tabs.opened_from_chat());
 }
 
 #[test]

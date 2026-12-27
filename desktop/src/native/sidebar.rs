@@ -188,7 +188,9 @@ impl Board {
                     continue;
                 }
             }
-            let active = if name == "notifications" {
+            let active = if name == "chat" {
+                self.showing_chat()
+            } else if name == "notifications" {
                 self.notifications.open
             } else {
                 self.tabs.current().is_none() && self.tab == index
@@ -251,15 +253,19 @@ impl Board {
                     name == "actions" && self.runs.iter().any(workflows::needs_approval),
                     |el| el.child(workflows::warning().absolute().top(px(-4.)).right(px(-3.))),
                 )
-                .when(name == "chat" && self.chat.has_running_agent(), |el| {
-                    el.child(
-                        dot(0x54a7ff)
-                            .absolute()
-                            .top(px(1.))
-                            .right(px(1.))
-                            .size(px(6.)),
-                    )
-                })
+                .when(
+                    name == "chat"
+                        && (self.chat.has_running_agent() || self.chat.has_unread_chats()),
+                    |el| {
+                        el.child(
+                            dot(0x54a7ff)
+                                .absolute()
+                                .top(px(1.))
+                                .right(px(1.))
+                                .size(px(6.)),
+                        )
+                    },
+                )
                 .when(name == "notifications" && count > 0, |el| {
                     el.child(motion::badge(
                         label(

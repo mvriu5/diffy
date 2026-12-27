@@ -61,6 +61,29 @@ fn pending(state: &mut State) -> Vec<String> {
 }
 
 #[test]
+fn rail_resizing_updates_preferences_without_rewriting_transcripts() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = file(&dir);
+    let mut state = State::load(file.clone());
+    state.store.threads.push(thread(7, &["History"]));
+    state.save().unwrap();
+    let before = state.unsent_signature();
+    state.store.rail.width = if state.store.rail.width == 280 {
+        255
+    } else {
+        280
+    };
+    let width = state.store.rail.width;
+    assert_ne!(before, state.unsent_signature());
+    state.save().unwrap();
+    drop(state);
+    let mut state = State::load(file);
+    assert_eq!(state.store.rail.width, width);
+    state.store.rail.width += 1;
+    assert_eq!(pending(&mut state), ["rail"]);
+}
+
+#[test]
 fn temporary_chats_and_side_question_drafts_do_not_reach_disk() {
     let dir = tempfile::tempdir().unwrap();
     let file = file(&dir);

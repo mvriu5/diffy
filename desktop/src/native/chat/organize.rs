@@ -41,7 +41,7 @@ impl Thread {
             .filter(|key| key != "general")
     }
 
-    fn group_path(&self) -> Option<&Path> {
+    pub(super) fn group_path(&self) -> Option<&Path> {
         // A worktree belongs with its checkout, not in its own group.
         self.tree
             .as_ref()
@@ -122,9 +122,36 @@ impl State {
         let mut keys = Vec::new();
         let mut archived = Vec::new();
         let mut general = Vec::new();
-        for chat in chats {
+        // Keep families together even if workers have their own PR worktrees.
+        // Missing or archived parents must never hide an active conversation.
+        let by_id: HashMap<_, _> = chats.iter().map(|&t| (t.id, t)).collect();
+        let mut children = HashMap::<u64, Vec<&Thread>>::new();
+        let mut roots = Vec::new();
+        for &chat in &chats {
+            if let Some(parent) = chat.parent.as_ref().and_then(|p| by_id.get(&p.id))
+                && parent.archived == chat.archived
+            {
+                children.entry(parent.id).or_default().push(chat);
+            } else {
+                roots.push(chat);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        // A second pass also recovers malformed cycles in persisted data.
+        for chat in roots.into_iter().chain(chats) {
+            if seen.contains(&chat.id) {
+                continue;
+            }
+            let mut family = Vec::new();
+            let mut stack = vec![chat];
+            while let Some(t) = stack.pop() {
+                if seen.insert(t.id) {
+                    family.push(t);
+                    stack.extend(children.remove(&t.id).unwrap_or_default().into_iter().rev());
+                }
+            }
             if chat.archived {
-                archived.push(chat);
+                archived.extend(family);
                 continue;
             }
             // Empty source folders remain valid move destinations, not sidebar rows.
@@ -147,9 +174,9 @@ impl State {
                 if !buckets.contains_key(&key) {
                     keys.push(key.clone());
                 }
-                buckets.entry(key).or_default().push(chat);
+                buckets.entry(key).or_default().extend(family);
             } else {
-                general.push(chat);
+                general.extend(family);
             }
         }
         // Repository registration alone must never create a chat project.
@@ -224,6 +251,29 @@ mod tests {
             folder: folder.map(PathBuf::from),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn families_stay_together_across_worktrees_and_survive_archiving() {
+        let mut state = State::default();
+        let mut child = chat(2, Some(4), Some("worker"));
+        child.parent = Some(delegation::Parent { id: 1, turn: 0 });
+        let mut nested = chat(3, Some(5), None);
+        nested.parent = Some(delegation::Parent { id: 2, turn: 0 });
+        state.store.threads = vec![nested, child, chat(1, Some(1), Some("root"))];
+        let groups = state.chat_groups();
+        assert_eq!(groups[0].title, "root");
+        assert_eq!(
+            groups[0].threads.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        state.get_mut(1).unwrap().archived = true;
+        let groups = state.chat_groups();
+        assert_eq!(
+            groups[0].threads.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert!(groups.last().unwrap().archive);
     }
 
     #[test]

@@ -317,13 +317,13 @@ and cached image downloads. Authenticated downloads stay in memory.
 ## Chat and local agents
 
 1. Enable a signed-in provider under **Settings → AI**.
-2. For a regular chat, start typing in **Ask**. No folder or repository is
+2. For a regular chat, type your question in **Chat**. No folder or repository is
    required. For a local folder, choose **Folder** in Chat. The composer shows the folder
    name. Open its menu to see the full path, change folders or clear the selection.
    In **Details**, click the folder icon next to **Local folder** to open it in
    your file manager.
    In a folder without a recognized GitHub origin, **Agent edits files directly**
-   in the selected directory. No Git setup is required. Ask and Plan stay read-only.
+   in the selected directory. No Git setup is required. Questions and planning requests stay read-only.
    GitHub worktrees and publishing require a connected repository.
 
    For a GitHub repository, in **Settings → Repositories**, locate a trusted checkout, scan a parent
@@ -351,9 +351,9 @@ and cached image downloads. Authenticated downloads stay in memory.
    include it again. Files dropped during a run wait for manual attachment.
    On Windows, click the microphone to dictate into the current draft. Diffy
    uses local Whisper for German dictation and shows live input levels.
-   The current phrase can change as Whisper hears more words.
-   Click Stop and wait for transcription to finish before sending. Switching chats
-   or opening a dialog stops dictation. Review the draft before sending.
+   Click the stop square in place of the microphone to finish. Diffy appends
+   the full transcript to your draft once processing completes. Switching chats
+   or opening a dialog cancels dictation. Review the draft before sending.
    Diffy does not save microphone audio.
    While an agent works, type or dictate a follow-up and use **Send** or
    **Ctrl + Enter**. Select a different model to queue the message for the
@@ -364,18 +364,20 @@ and cached image downloads. Authenticated downloads stay in memory.
    ended, Diffy continues in the same thread. Claude receives follow-ups
    through its live input stream. In Claude Agent mode with interactive
    permissions, Diffy forwards each follow-up when the current turn
-   finishes so the input stream stays open for approvals. Use **Pause** at
-   the top right of the message box to suspend the local agent. Click
-   **Resume** to continue.
+   finishes so the input stream stays open for approvals. Click the rightmost
+   square in the message box to stop the agent. Shift-click it to pause a
+   live session and Shift-click again to resume.
    Pausing does not stop remote requests already in flight.
    You can attach up to eight sources. When a
    source matches exactly one checkout, that folder is selected automatically.
    Check the folder in **Repo** before sending. This dropdown lists local
    checkouts connected in Settings. Select **Clear repository** to work with
    attached context alone. The model dropdown groups models by provider.
-4. New chats start in **Ask**. A general question needs no project. Choose
-   **Plan** for read-only planning or **Agent** to edit a selected folder or
-   repository. Each chat keeps its provider and model. Changing the provider in
+4. Diffy chooses how to handle each regular message automatically. Local
+   rules recognize German and English requests for explanations, plans and
+   changes. For edits, select a trusted folder or repository. A message that
+   needs different access from the running task waits for a new turn.
+   Each chat keeps its provider and model. Changing the provider in
    a conversation shares its context with the new provider on the next send.
    Chat-specific permissions reset. Check global full access separately.
 5. Send with **Ctrl+Enter**. Chats share one **Chat** tab. Select another
@@ -408,7 +410,6 @@ Type `/` to browse commands. Choose one, fill in the arguments and send with
 
 | Command | What happens |
 |---|---|
-| `/ask`, `/plan`, `/agent` | Switch mode. Add a question to start immediately. |
 | `/review` | Ask for a read-only review of local changes. |
 | `/status`, `/agents` | Show run details or the provider's workers. |
 | `/fork`, `/edit`, `/retry` | Branch with a snapshot of the visible transcript, edit the last prompt or run it again in a branch. |
@@ -479,7 +480,7 @@ Use `/research mixed Why did this build fail?` to give the second task to the
 other connected provider. Both Codex and Claude receive the question, shared
 conversation context, sources and attachments. The first provider also receives
 the second provider’s report. Use plain `/research` to keep all three requests
-with the selected provider. In Ask or Plan, you can also explicitly ask for
+with the selected provider. For research, you can also explicitly ask for
 “subagents” to let the model propose two to eight read-only tasks.
 
 **Parallel changes.** In a regular Agent chat, attach PRs or paste their GitHub
@@ -501,6 +502,16 @@ Review and publish each worktree separately.
 
 **Chat** in the main sidebar returns to the last conversation. Use **+**
 next to the collapse arrow to open the composer, including any unsent draft.
+Use **+** beside a project chevron to start an independent chat in that project.
+Type `/new` or “Erstelle einen neuen Chat” to reuse the current project.
+Use `/new general` or “Erstelle einen neuen Chat ohne Projekt” for a standalone
+conversation. In `/new Login: Check session expiry`, Login names the chat and
+the text after the colon becomes an unsent draft. In the repository picker,
+filter by name, press Tab to highlight the first match and Enter to select it.
+Shift+Tab and the arrow keys move through the choices. Escape closes the list.
+Child chats appear under their parent with their own task titles.
+Archiving a parent keeps its active children visible.
+
 The chat sidebar stays available across tabs. Only projects with unarchived
 conversations appear in the sidebar. Projects appear
 in order of recent activity until you drag a project heading onto another
@@ -537,8 +548,8 @@ working in another Diffy tab, use the alert to switch to the chat.
 Closing the last window while a chat or a Git action in Chat is running keeps
 Diffy in the background. Launch Diffy again on Windows or click its Dock
 icon on macOS to return to the live session. If the window stays closed,
-Diffy exits once all sessions finish and the history is saved. Shift-click **Pause** or **Resume**
-to interrupt an agent. Force quitting or shutting down the computer interrupts
+Diffy exits once all sessions finish and the history is saved. Click the rightmost
+stop button to interrupt an agent. Force quitting or shutting down the computer interrupts
 background work.
 
 **Related work** on an issue shows chats that reference it, including the branch
@@ -585,7 +596,7 @@ chat with the issue attached. Diffy preselects the repository when exactly
 one local checkout matches. Review the prompt, choose a model and send with
 **Ctrl + Enter**. Your existing chat draft stays separate.
 
-**Ask** and **Plan** request read-only operation. For connected repositories, **Agent** creates a linked
+For changes in connected repositories, Diffy creates a linked
 Git worktree under the local application data directory in
 `Diffy/worktrees`. Issue builds use names like
 `feature/452-test-login-and-recovery-pages` or `fix/453-login-timeout`.
@@ -646,7 +657,7 @@ the server is listening. If it is offline, Diffy waits for any current run
 and asks the connected agent to start the server in the verified worktree.
 This separate request uses the chat's model and access settings and may incur
 usage charges. The preview loads automatically when the port opens. If startup
-fails, use **Retry**. Ask and Plan chats never start a server.
+fails, use **Retry**. Read-only runs never start a server.
 
 On Windows, automatically started preview processes belong to their chat.
 Switching conversations, switching tabs or closing the preview keeps them
@@ -662,7 +673,7 @@ Diffy stops them. Already running servers stay under their original owner's cont
 ### Schedule a read-only chat
 
 Choose a model and, if needed, a folder or GitHub sources. Send a command
-in a regular chat to create a separate **Ask** conversation for the results.
+in a regular chat to create a separate read-only conversation for the results.
 Each run uses the selected provider and counts toward its usage limits.
 
 | Command | When it runs |
@@ -728,6 +739,9 @@ steps and available output. Enter and Shift+Enter cycle through matching
 messages. Escape closes search. The minimap in long conversations highlights
 errors and decisions.
 
+In a long conversation, hover over the colored marks on the right to preview
+a question and its answer. Click a mark to jump to the message.
+
 Hover over a message for **Copy message**, **Branch from here** and
 **Reply to message**. Reply keeps the current draft and adds a preview of the
 original message. Click the preview to jump to the original, or use **×** to
@@ -757,6 +771,7 @@ and accordions. The following example uses illustrative data.
 | `api` | Review the method, URL and JSON before clicking **Send**. This sends a real request from the desktop, independently of agent permissions. Redirects are disabled. The response viewer reads up to 32 KiB. |
 | `graph`, `chart`, `progress` | Hover over a category to read its values. Graph kinds include `line`, `step`, `area`, `bar`, `stacked`, `waterfall` (one series of deltas), `scatter` (categorical points), `heatmap`, `pie` and `donut`. Use `chart` for horizontal bars. |
 | `filetree`, `testresults`, `terminal`, `diagnostics`, `dependencies`, `benchmark` | Collapse folders and errors, copy captured output or source locations, and compare versions and measurements. Set `higher_is_better` for throughput. |
+| `ask` | Click an option to send its text directly. Your draft stays in the composer. If the answer is still streaming, Diffy sends your choice as soon as the response finishes. |
 | `multiselect`, `checklist`, `choicecards`, `comparison`, `approval`, `actions` | Select options or draft decisions. Review and send the draft to respond. Buttons never execute the displayed command. |
 | `image`, `gallery`, `imagecompare`, `designvariants` | Use relative PNG, JPEG, GIF or WebP paths inside the active worktree or project. Select thumbnails, drag the divider or choose a design. |
 | `devicepreview` | On Windows, switch the embedded browser between approximate 390, 768 and 1440 CSS pixel widths using zoom. Other platforms open the URL in the default browser. |
@@ -774,14 +789,24 @@ edits are local to the current session.
 
 **Sub-agents** shows tasks and status updates reported by the provider for
 the current or most recent run. **Details** shows model, permissions, workspace,
-and token counts when available. Completed replies keep the model, provider,
-elapsed time and available token counts. Tool details stay in memory unless
+and token counts when available. Run statistics are hidden in the conversation.
+Tool details stay in memory unless
 you enable `/history on`.
 
-Codex Agent mode uses a workspace-write permission profile with network
+On Windows, Diffy uses the standard offline Codex workspace-write sandbox
+for restricted editing. This avoids changing firewall proxy ports for each
+worker. For dependency downloads, use `/approvals on` to let Codex request
+permission for individual commands.
+On other platforms, restricted Codex editing uses a workspace-write permission profile with network
 access to `registry.npmjs.org` for dependencies. This requires a Codex CLI
 with named permission profiles and network proxy support. Private registries
 and downloads from other hosts are outside this allowlist.
+If you explicitly request a commit or push, the agent can use Git in an
+existing repository. Name the target branch when requesting a push to main.
+For a Codex editing task mentioning a commit or push, Diffy enables interactive
+permission requests for that turn, even if the chat normally has approvals
+off. Review the command and destination before granting access.
+
 Claude Agent mode allows
 specific Bash commands for type checks, lint, tests and Git inspection.
 When Claude asks for Bash permission, Diffy shows the command and working
@@ -808,13 +833,13 @@ has its merge prepared. The Agent edits conflicts in the worktree and calls
 `diffy_merge_finish` with the exact unmerged paths. Diffy checks the
 parents and conflict markers before committing the staged merge locally.
 Unrelated unstaged files stay out of the commit. Push remains a separate action.
-Ask, Plan and preview launches do not receive these tools.
+Read-only runs and previews do not receive these tools.
 
 Use the shield to allow **Full access** for the current chat.
 **Allow** keeps the draft intact. Click the highlighted shield to revoke
 access for future messages. The choice persists with the chat. Under
-**Settings → AI**, enabling full access by default hides the shield and
-applies to Agent mode in all chats. Ask and Plan remain restricted.
+**Settings → AI**, enabling full access by default applies to editing tasks
+in all chats. Questions and plans remain restricted.
 Full access allows commands outside the checkout, including access to network
 services, credentials and Git publishing. A worktree separates files and
 branches and shares Git metadata with the original checkout. Only grant
@@ -913,9 +938,8 @@ pass `-AppDirectory` pointing to its folder. Copy the entire `whisper` folder
 to reuse it on another Windows x64 PC with the same Python version.
 
 Audio is processed in memory on the device. Only text enters the draft.
-Whisper starts previewing after about 0.8 seconds of audio and checks for
-updates every 0.4 seconds while you speak. Actual latency also depends on
-model loading and CPU speed. Pausing or clicking Stop triggers a final pass.
+Whisper processes phrases during pauses and holds the text until you stop
+recording. Transcription time depends on model loading and CPU speed.
 If the model is missing, Diffy shows a setup hint. Dictation has no
 cloud or system speech fallback.
 The model is separate from the settings file and is removed by a Cargo clean
@@ -947,7 +971,7 @@ Diffy.AI / providers remain unused and can be removed manually.
   diff excerpts. Select a suggested file to open its diff. Summaries can be
   reused for 24 hours from the local unencrypted GitHub cache per credential,
   repository, PR and head commit. Use the refresh icon to regenerate.
-- **Open in chat** prepares an editable Ask message with filtered log excerpts
+- **Open in chat** prepares an editable diagnostic question with filtered log excerpts
   for a failed Actions job or up to three failed jobs in a PR pipeline.
   The PR is attached when you start from its pipeline. Review the excerpts
   for sensitive information before sending.

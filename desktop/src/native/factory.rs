@@ -16,6 +16,52 @@ fn action_color(action: Action) -> u32 {
         _ => GREEN,
     }
 }
+fn agent_popover(a: &Agent, title: String, color: u32, demo: bool) -> Div {
+    // Side tips are measured with MaxContent. Give wrapped text a definite width
+    // during measurement as well as paint, and keep each entry in its own bounds.
+    let mut panel = tooltip_panel()
+        .w(px(380.))
+        .py(px(9.))
+        .gap(px(5.))
+        .child(
+            label(title, color, 14.)
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate(),
+        )
+        .child(
+            label(a.title.clone(), FG, 13.)
+                .w_full()
+                .flex_none()
+                .line_height(px(18.))
+                .whitespace_normal()
+                .line_clamp(2),
+        );
+    if let Some((current, previous)) = a.steps.split_last() {
+        panel = panel.child(
+            label(current.clone(), action_color(a.action), 12.)
+                .w_full()
+                .flex_none()
+                .line_height(px(18.))
+                .whitespace_normal()
+                .line_clamp(3),
+        );
+        if !previous.is_empty() {
+            panel = panel.child(div().h(px(1.)).bg(rgb(CONTROL_LINE))).children(
+                previous.iter().rev().take(5).map(|step| {
+                    label(step.clone(), MUTED, 12.)
+                        .w_full()
+                        .flex_none()
+                        .line_height(px(17.))
+                        .truncate()
+                }),
+            );
+        }
+    }
+    panel.when(!demo, |el| {
+        el.child(label("Double-click to open chat", MUTED, 11.))
+    })
+}
+
 struct Canvas(image::RgbaImage);
 impl Canvas {
     fn pixel(&mut self, x: i32, y: i32, color: u32) {
@@ -525,25 +571,7 @@ impl Board {
                             || name.to_owned(),
                             |p| format!("{name}  /  {}’s team", NAMES[p.kind]),
                         );
-                        tooltip_panel()
-                            .max_w(px(360.))
-                            .child(label(title, color, 14.).font_weight(FontWeight::SEMIBOLD))
-                            .child(label(a.title.clone(), FG, 13.).whitespace_normal())
-                            .children(a.steps.iter().enumerate().map(|(i, line)| {
-                                label(
-                                    line.clone(),
-                                    if i + 1 == a.steps.len() {
-                                        action_color(a.action)
-                                    } else {
-                                        MUTED
-                                    },
-                                    12.,
-                                )
-                                .whitespace_normal()
-                            }))
-                            .when(!demo, |el| {
-                                el.child(label("Double-click to open chat", MUTED, 11.))
-                            })
+                        agent_popover(a, title, color, demo)
                     });
                 floor = floor.child(target);
             }

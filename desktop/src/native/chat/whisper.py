@@ -45,41 +45,33 @@ def capture():
 
 
 # All timing is in 50 ms microphone frames.
-FIRST_PREVIEW = 16
-PREVIEW_STEP = 8
 END_PAUSE = 12
 MAX_FRAMES = 220
 VOCABULARY = "GitHub, Commit, Pull Request, Branch, Repository."
 
 
-def recognize(model, audio, final):
+def recognize(model, audio):
     samples = np.concatenate(audio)
     # Limit gain on quiet microphones to avoid amplifying noise too much.
     gain = min(8.0, 0.5 / max(float(np.abs(samples).max()), 0.001))
     if gain > 1:
         samples *= gain
     # Whisper has 50 encoder positions per second. Leave some silence after
-    # the current word instead of encoding a full 30 seconds for every preview.
+    # the current word instead of encoding a full 30 seconds for every phrase.
     seconds = len(samples) / RATE
-    context = (int(seconds) + 3) * 50 if final else int(seconds * 50) + 75
+    context = (int(seconds) + 3) * 50
     segments = model.transcribe(
         samples, audio_ctx=context, single_segment=True, temperature_inc=0.0,
-        max_tokens=int(seconds * (9 if final else 6)) + 2,
+        max_tokens=int(seconds * 9) + 2,
         initial_prompt=VOCABULARY if seconds >= 1.5 else "",
     )
-    text = "".join(s.text for s in segments).strip()
-    if not final:
-        # The model treats the current end of input as a sentence boundary.
-        # Hold back the word still being spoken until more audio arrives.
-        text = " ".join(text.split()[:-1]).rstrip(".,!?")
-    return text
+    return "".join(s.text for s in segments).strip()
 
 
 def stream(model, source):
     audio = []
     levels = []
-    voiced = quiet = preview = 0
-    previous = shown = []
+    voiced = quiet = 0
     # Estimate the background from the quietest 10% of the last two seconds.
     recent = deque([0.0005] * 40, maxlen=40)
     while True:
@@ -108,36 +100,19 @@ def stream(model, source):
             # Split continuous speech at the softest recent gap, replaying
             # the uncommitted tail as the start of the next phrase.
             cut = min(range(len(audio) - 30, len(audio)), key=levels.__getitem__) + 1
-            emit("F", recognize(model, audio[:cut], True))
+            emit("F", recognize(model, audio[:cut]))
             audio, levels = audio[cut:], levels[cut:]
             voiced = sum(level > threshold for level in levels)
-            quiet = preview = 0
-            previous = shown = []
+            quiet = 0
             continue
 
         if final:
             if voiced >= 3:
-                emit("F", recognize(model, audio, True))
+                emit("F", recognize(model, audio))
             if frame is None:
                 return
             audio, levels = [], []
-            voiced = quiet = preview = 0
-            previous = shown = []
-        elif (voiced >= 3 and quiet < 4 and source.empty()
-              and len(audio) >= (preview + PREVIEW_STEP if preview else FIRST_PREVIEW)):
-            # Skip stale previews when inference took longer than one step.
-            preview = len(audio)
-            words = recognize(model, audio, False).split()
-            # Only advance the preview when two passes agree on whole words.
-            stable = []
-            for old, new in zip(previous, words):
-                if old != new:
-                    break
-                stable.append(new)
-            previous = words
-            if len(stable) >= len(shown) and stable != shown:
-                emit("P", " ".join(stable))
-                shown = stable
+            voiced = quiet = 0
 
 
 def decode():

@@ -6,6 +6,7 @@ mod execution;
 mod git_actions;
 mod memory;
 mod navigation;
+mod new_chat;
 mod organize;
 mod prompt_history;
 mod rail;
@@ -39,6 +40,7 @@ pub(crate) mod factory;
 pub(crate) mod flow;
 mod github;
 mod inspector;
+mod intent;
 mod interface;
 pub(crate) use interface::clear_cache as clear_render_cache;
 mod link_preview;
@@ -62,6 +64,13 @@ enum Mode {
     Plan,
     Agent,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum MessageSource {
+    Draft,
+    Command,
+    Option,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum PrTask {
     Feedback,
@@ -239,6 +248,8 @@ pub(super) struct Thread {
     #[serde(default)]
     pending_input: bool,
     #[serde(skip)]
+    pending_choice: Option<QueuedPrompt>,
+    #[serde(skip)]
     partial: ai::chat_cli::Progress,
     #[serde(skip)]
     expanded_activity: std::collections::BTreeSet<(usize, usize)>,
@@ -350,6 +361,9 @@ impl Thread {
         self.saved_partial = None;
         self.paused_answer = None;
         if !success || stopped {
+            if let Some(choice) = self.pending_choice.take() {
+                self.queued.push_front(choice);
+            }
             self.restore_queue();
             // Unconfirmed live messages precede the explicit queue. Put them
             // back in the draft, never auto-replay a potentially delivered edit.
@@ -380,6 +394,11 @@ impl Thread {
         }
         // Once a message is queued, later messages must not overtake it.
         if !self.queued.is_empty()
+            || self.message_mode(&prompt) != self.mode
+            || (self.mode == Mode::Agent
+                && live.provider == "codex"
+                && !self.capabilities.approvals
+                && intent::mentions_publish(&prompt))
             || live.provider != self.provider
             || live.model != self.model
             || live.effort != effort
@@ -494,6 +513,7 @@ pub(super) struct State {
     other_watch: Option<worktree::Watch>,
     editors: Vec<editor::Editor>,
     catalogs: HashMap<String, picker::Catalog>,
+    picker: std::cell::RefCell<picker::Navigation>,
     loading_models: bool,
     pub completed: HashSet<u64>,
     target_id: u64,
@@ -917,7 +937,7 @@ impl Board {
     fn allow_chat_access(&mut self, cx: &mut Context<Self>) {
         if self.panel != "full-access"
             || self.chat.target_id != self.conversation().id
-            || self.conversation().mode != Mode::Agent
+            || !self.conversation().can_edit()
             || self.preferences.agent_full_access
         {
             return;
@@ -956,6 +976,13 @@ impl Board {
             cx.notify();
             return;
         }
+        if self.requested_chat(cx) {
+            return;
+        }
+        let source = match self.conversation().prompt.split_whitespace().next() {
+            Some("/review" | "/research" | "/agent" | "/plan" | "/ask") => MessageSource::Command,
+            _ => MessageSource::Draft,
+        };
         if self.chat_command(cx) || self.resume_research(cx) {
             return;
         }
@@ -969,13 +996,63 @@ impl Board {
             cx.notify();
             return;
         }
-        let prompt = t.prompt.trim().to_owned();
+        self.submit_message(t.prompt.trim().to_owned(), source, cx);
+    }
+
+    fn send_option(&mut self, option: &str, cx: &mut Context<Self>) {
+        let t = self.conversation();
+        if t.id == 0
+            || t.tools.saving
+            || t.pending_files > 0
+            || (t.busy && t.followups.is_none())
+            || t.batch.is_some()
+            || t.stopping()
+            || t.pending_choice.is_some()
+        {
+            self.chat_mut().notice =
+                "This chat is busy. Choose your answer again when it is ready.".into();
+            cx.notify();
+            return;
+        }
+        // Cards are provider output. Never interpret their labels as local slash commands.
+        let text = option.trim();
+        let reply = if text.starts_with('/') {
+            format!("Selected option: {text}")
+        } else {
+            text.to_owned()
+        };
+        if t.followups.is_some() {
+            // The card can become clickable before its final stream event. Answer it
+            // ahead of ordinary queued work, in a fresh turn with the right permissions.
+            let (provider, model) = self.chat_model(t);
+            let choice = QueuedPrompt {
+                prompt: reply,
+                provider: provider.into(),
+                model: model.into(),
+                effort: self.chat_effort(provider, model).into(),
+                reply_to: None,
+            };
+            let t = self.chat_mut();
+            t.pending_choice = Some(choice);
+            t.notice = "Answer selected. Sending when this response finishes…".into();
+            self.save_chat();
+            cx.notify();
+            return;
+        }
+        self.submit_message(reply, MessageSource::Option, cx);
+    }
+
+    fn submit_message(&mut self, prompt: String, source: MessageSource, cx: &mut Context<Self>) {
         if prompt.chars().count() > 16000 {
             self.chat_mut().notice = "Message exceeds the 16,000 character limit.".into();
             cx.notify();
             return;
         }
-        self.chat_mut().prepare_chat_mode();
+        let t = self.chat_mut();
+        if source != MessageSource::Command && !t.busy {
+            t.mode = t.message_mode(&prompt);
+        }
+        t.prepare_chat_mode();
         let t = self.conversation();
         let (provider, model) = self.chat_model(t);
         let effort = self.chat_effort(provider, model).to_owned();
@@ -1006,11 +1083,21 @@ impl Board {
             self.start_thread(t);
         }
         let t = self.chat_mut();
+        if t.turns.is_empty() && t.title == new_chat::EMPTY_TITLE {
+            t.title = title(&prompt);
+            let (id, name) = (t.id, t.title.clone());
+            self.tabs.rename_chat(id, name);
+        }
+        let t = self.chat_mut();
         let id = t.id;
         t.provider = provider.clone();
         t.model = model.clone();
-        let reply_to = t.reply_to.take();
-        t.prompt.clear();
+        let reply_to = if source == MessageSource::Option {
+            None
+        } else {
+            t.prompt.clear();
+            t.reply_to.take()
+        };
         self.scroll_chat_end();
         self.start_run(
             id,

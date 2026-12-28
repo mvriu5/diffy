@@ -74,7 +74,7 @@ impl Thread {
 
     pub(super) fn validate_workspace(&self, projects: &[Project]) -> Result<()> {
         if self.temporary && self.mode == Mode::Agent {
-            return Err("Temporary chats support Ask and Plan. Start a saved chat to edit files.");
+            return Err("Temporary chats are read-only. Start a saved chat to edit files.");
         }
         if self.folder.is_some() {
             if self.project.is_some()
@@ -88,7 +88,7 @@ impl Thread {
                 );
             }
         } else if self.mode == Mode::Agent && self.project.is_none() {
-            return Err("Choose a folder or a connected repository for Agent mode.");
+            return Err("Choose a folder or a connected repository to edit files.");
         }
         if let Some(p) = &self.project
             && !projects.contains(p)

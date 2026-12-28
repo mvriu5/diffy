@@ -12,7 +12,6 @@ pub(super) struct Scene {
     pub typed: Option<Instant>,
     pub delta: Option<(Instant, usize)>,
     pub stopped: Option<Instant>,
-    pub index: Option<(PathBuf, std::collections::BTreeMap<String, Vec<String>>)>,
     pub anchors: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<usize, f32>>>,
     pub scroll: std::cell::Cell<Option<(f32, f32, Instant)>>,
     pub track: std::rc::Rc<std::cell::RefCell<timeline::Track>>,
@@ -68,9 +67,65 @@ impl Scene {
         (phase * phase * (3. - 2. * phase), phase != target)
     }
 }
+fn map_excerpt(text: &str) -> String {
+    let snippet = text.chars().take(640).collect::<String>();
+    snippet
+        .split("~~~diffy")
+        .next()
+        .unwrap_or_default()
+        .split("```diffy")
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|word| word.trim_matches(['*', '`', '#']))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 impl Thread {
-    fn show_run_control(&self) -> bool {
-        self.followups.is_some() && self.prompt.trim().is_empty()
+    fn map_preview(&self, index: usize) -> Div {
+        let prompt = self.turns[..=index].iter().rfind(|turn| turn.user);
+        let answer = self.turns[index..].iter().find(|turn| !turn.user);
+        let body = answer.map_or(self.partial.text.as_str(), |turn| turn.text.as_str());
+        let mut card = tooltip_panel()
+            .w(px(322.))
+            .rounded(px(13.))
+            .p(px(11.))
+            .gap(px(5.));
+        if let Some(turn) = prompt {
+            card = card.child(
+                label(map_excerpt(&turn.text), FG, 13.)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(18.))
+                    .whitespace_normal()
+                    .line_clamp(2),
+            );
+        }
+        let mut detail = map_excerpt(body);
+        if detail.is_empty() {
+            if let Some(turn) = answer {
+                detail = turn
+                    .document()
+                    .preview_title()
+                    .unwrap_or(self.marker(index).0)
+                    .to_owned();
+            } else {
+                detail = self
+                    .agent_activity()
+                    .map(interface::activity_label)
+                    .unwrap_or(self.agent_status().1)
+                    .to_owned();
+            }
+        }
+        card.child(
+            label(detail, MUTED, 13.)
+                .line_height(px(19.))
+                .whitespace_normal()
+                .line_clamp(4),
+        )
+    }
+    pub(super) fn show_run_control(&self) -> bool {
+        self.cancel.is_some()
     }
     pub(crate) fn typed(&mut self) {
         self.tools.recall = None;
@@ -103,13 +158,10 @@ fn pulse(ms: u64) -> Animation {
         .with_max_fps(30.)
 }
 impl Board {
-    pub(super) fn permission_menu(&self, list: Div, cx: &mut Context<Self>) -> Div {
-        if self.conversation().mode != Mode::Agent {
-            return list;
-        }
+    pub(super) fn permission_menu(&self, cx: &mut Context<Self>) -> Div {
         let global = self.preferences.agent_full_access;
         let allowed = self.conversation().full_access || global;
-        list.child(div().h(px(1.)).bg(rgb(LINE)).my(px(4.))).child(
+        col().child(
             select_option("full", false)
                 .child(icon("shield", if allowed { GOLD } else { MUTED }))
                 .child(
@@ -129,19 +181,21 @@ impl Board {
                     if allowed { GOLD } else { MUTED },
                     12.,
                 ))
-                .on_click(cx.listener(move |b, _, _, cx| {
-                    b.chat_mut().menu = "";
-                    if global {
-                        b.action("settings", cx)
-                    } else if b.conversation().full_access {
-                        b.chat_mut().full_access = false;
-                        b.save_chat()
-                    } else {
-                        b.chat.target_id = b.conversation().id;
-                        b.panel = "full-access".into()
-                    }
-                    cx.notify()
-                })),
+                .map(|el| {
+                    self.picker_choice(el, None, cx, move |b, cx| {
+                        b.chat_mut().menu = "";
+                        if global {
+                            b.action("settings", cx)
+                        } else if b.conversation().full_access {
+                            b.chat_mut().full_access = false;
+                            b.save_chat()
+                        } else {
+                            b.chat.target_id = b.conversation().id;
+                            b.panel = "full-access".into()
+                        }
+                        cx.notify()
+                    })
+                }),
         )
     }
     pub(super) fn send_control(
@@ -160,10 +214,14 @@ impl Board {
         }
         let tip = if !working {
             "Send (Ctrl + Enter)"
+        } else if t.stopping() {
+            "Stopping…"
         } else if paused {
-            "Resume agent · Shift-click to stop"
+            "Stop agent · Shift-click to resume"
+        } else if t.followups.is_some() {
+            "Stop agent · Shift-click to pause"
         } else {
-            "Pause agent · Shift-click to stop"
+            "Stop agent"
         };
         let mut button = primary(
             self.accent,
@@ -242,16 +300,14 @@ impl Board {
                 .relative()
                 .top(px(-9. * (1. - p)))
                 .opacity(p);
-            silver = silver.child(if paused {
-                mark.child(icon("resume-agent", 0x101010).text_color(gpui::rgb(0x101010)))
-            } else {
+            silver = silver.child(
                 mark.child(
                     div()
                         .size(px(6. + 5. * p))
                         .rounded(px(2.))
                         .bg(gpui::rgb(0x08090a)),
-                )
-            });
+                ),
+            );
             button = button.child(silver)
         }
         if p < 1. {
@@ -271,7 +327,7 @@ impl Board {
                     b.send_chat(cx);
                     return;
                 }
-                if event.modifiers().shift {
+                if !event.modifiers().shift || b.conversation().followups.is_none() {
                     if let Some(cancel) = &b.conversation().cancel {
                         cancel.store(true, Ordering::Relaxed);
                         b.chat_mut().studio.stopped = Some(Instant::now());
@@ -323,13 +379,7 @@ impl Board {
             move |el, t| {
                 let glow = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
                 el.border_color(tinted(accent, (32. + 56. * glow) as u8))
-                    .shadow(vec![gpui::BoxShadow {
-                        inset: false,
-                        color: tinted(accent, (14. + 20. * glow) as u8).into(),
-                        offset: Default::default(),
-                        blur_radius: px(12. + 6. * glow),
-                        spread_radius: px(1.),
-                    }])
+                    .bg(tinted(accent, (14. + 20. * glow) as u8))
             },
         )))
     }
@@ -664,140 +714,7 @@ pub(super) fn cursor(color: u32, reduced: bool) -> Div {
             el.opacity(0.65 + 0.35 * (p * std::f32::consts::TAU).cos())
         }))
 }
-fn index_files(paths: &str) -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut files = std::collections::BTreeMap::<String, Vec<String>>::new();
-    for path in paths.split('\0').take(50000) {
-        let Some((name, ext)) = path.rsplit('/').next().unwrap_or("").rsplit_once('.') else {
-            continue;
-        };
-        if name.len() < 3
-            || path.split('/').any(|p| p.starts_with('.'))
-            || !matches!(
-                ext,
-                "rs" | "ts"
-                    | "tsx"
-                    | "js"
-                    | "jsx"
-                    | "css"
-                    | "html"
-                    | "vue"
-                    | "go"
-                    | "py"
-                    | "md"
-                    | "cs"
-                    | "java"
-                    | "swift"
-                    | "kt"
-                    | "cpp"
-                    | "php"
-                    | "svelte"
-            )
-        {
-            continue;
-        }
-        files
-            .entry(name.to_lowercase())
-            .or_default()
-            .push(path.into());
-    }
-    files
-}
 impl Board {
-    pub(crate) fn index_chat_files(&mut self, cx: &mut Context<Self>) {
-        let t = self.chat_mut();
-        if t.busy || t.prompt.len() < 3 {
-            return;
-        }
-        let Some(root) = t
-            .tree
-            .as_ref()
-            .map(|p| p.path.clone())
-            .or_else(|| t.project.as_ref().map(|p| p.path.clone()))
-        else {
-            return;
-        };
-        if t.studio
-            .index
-            .as_ref()
-            .is_some_and(|(path, _)| *path == root)
-        {
-            return;
-        }
-        let id = t.id;
-        t.studio.index = Some((root.clone(), Default::default()));
-        let path = root.clone();
-        let task = cx.background_spawn(async move {
-            index_files(&projects::git(&path, &["ls-files", "-z"]).unwrap_or_default())
-        });
-        cx.spawn(async move |this, cx| {
-            let files = task.await;
-            let _ = this.update(cx, |b, cx| {
-                let t = if id == 0 {
-                    &mut b.chat.draft
-                } else if let Some(t) = b.chat.get_mut(id) {
-                    t
-                } else {
-                    return;
-                };
-                if let Some((path, index)) = &mut t.studio.index
-                    && *path == root
-                {
-                    *index = files;
-                    cx.notify()
-                }
-            });
-        })
-        .detach()
-    }
-    pub(super) fn smart_context(&self, t: &Thread, cx: &mut Context<Self>) -> Option<Div> {
-        if t.busy || !t.menu.is_empty() || t.prompt.len() < 3 {
-            return None;
-        }
-        let (root, index) = t.studio.index.as_ref()?;
-        if t.tree
-            .as_ref()
-            .map(|p| &p.path)
-            .or_else(|| t.project.as_ref().map(|p| &p.path))
-            != Some(root)
-        {
-            return None;
-        }
-        let mut suggestions = row().gap(px(5.)).min_w_0().child(label("Attach", DIM, 12.));
-        let mut seen = HashSet::new();
-        for path in t
-            .prompt
-            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-            .rev()
-            .take(36)
-            .filter_map(|s| index.get(&s.to_lowercase()))
-            .flatten()
-        {
-            if !seen.insert(path) || t.files.iter().any(|f| path.ends_with(&f.name)) {
-                continue;
-            }
-            let full = root.join(path);
-            let base = root.clone();
-            suggestions = suggestions.child(
-                ghost()
-                    .id(("smart", seen.len()))
-                    .min_w_0()
-                    .child(icon("plus", MUTED))
-                    .child(label(path.clone(), FG, 12.).truncate())
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        if let (Ok(file), Ok(dir)) = (full.canonicalize(), base.canonicalize())
-                            && file.starts_with(dir)
-                            && file.is_file()
-                        {
-                            b.attach_files(vec![attachments::Source::File(file)], cx)
-                        }
-                    })),
-            );
-            if seen.len() >= 2 {
-                break;
-            }
-        }
-        (!seen.is_empty()).then_some(suggestions)
-    }
     pub(super) fn mark_prompt(&self, t: &Thread, i: usize) -> Option<impl IntoElement + use<>> {
         let scroll = self.tabs.current()?.scroll.clone();
         let points = t.studio.anchors.clone();
@@ -840,7 +757,12 @@ impl Board {
             .copied()
             .filter(|i| *i < t.turns.len())
             .collect();
-        for part in keys.chunks(keys.len().div_ceil(24).max(1)) {
+        let prefix = format!("chat-map-{}-", t.id);
+        let hovered = self
+            .active_tip
+            .as_ref()
+            .and_then(|(key, _)| key.strip_prefix(&prefix)?.parse::<usize>().ok());
+        for (slot, part) in keys.chunks(keys.len().div_ceil(24).max(1)).enumerate() {
             let Some(&i) = part.iter().max_by_key(|&&i| match t.marker(i).0 {
                 "Error" | "Decision" => 4,
                 _ if active == Some(i) => 3,
@@ -849,34 +771,41 @@ impl Board {
             }) else {
                 continue;
             };
-            let Some(turn) = t.turns.get(i) else {
-                continue;
-            };
-            let (kind, color) = t.marker(i);
-            let text = format!(
-                "{kind} · {}",
-                turn.text.chars().take(64).collect::<String>()
-            );
+            let (_, color) = t.marker(i);
             let track = t.studio.track.clone();
             let current = active == Some(i);
+            let base = if current { 14. } else { 7. };
+            let width = match hovered.map(|n| n.abs_diff(slot)) {
+                Some(0) => 27.,
+                Some(1) => 20.,
+                Some(2) => 15.,
+                Some(3) => 11_f32.max(base),
+                _ => base,
+            };
+            let bar = div().h(px(2.)).rounded_full().bg(rgb(if current {
+                self.accent.light
+            } else {
+                color
+            }));
+            let bar = if width > base && !cx.reduce_motion() {
+                bar.with_animation(
+                    ("map-expand", width as usize),
+                    Animation::new(Duration::from_millis(115)),
+                    move |el, p| el.w(px(width - (width - base) * (1. - p).powi(3))),
+                )
+                .into_any_element()
+            } else {
+                bar.w(px(width)).into_any_element()
+            };
             map = map.child(
                 row()
                     .id(("jump-turn", i))
-                    .w(px(17.))
+                    .w(px(32.))
                     .h(px(10.))
                     .justify_end()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .child(
-                        div()
-                            .h(px(2.))
-                            .rounded_full()
-                            .w(px(if current { 14. } else { 7. }))
-                            .bg(rgb(if current { self.accent.light } else { color })),
-                    )
-                    .side_tip(format!("jump-{i}"), self, cx, move || {
-                        tooltip_label(text.clone(), FG)
-                    })
+                    .child(bar)
+                    .side_tip(format!("{prefix}{slot}"), self, cx, || t.map_preview(i))
                     .on_click(cx.listener(move |b, _, _, cx| {
                         b.conversation().studio.scroll.set(None);
                         track.borrow_mut().go(timeline::Goal::Turn(i));
@@ -888,16 +817,11 @@ impl Board {
     }
 }
 #[test]
-fn suggestions_exclude_hidden_and_private_files() {
-    let files = index_files("src/Chat.tsx\0src/Chat.rs\0.env\0.key/Chat.tsx\0secret.pem\0");
-    assert_eq!(files["chat"], ["src/Chat.tsx", "src/Chat.rs"]);
-    assert_eq!(files.len(), 1)
-}
-#[test]
 fn pausing_with_a_draft_keeps_text_and_run() {
     let mut t = Thread {
         busy: true,
         prompt: "follow-up".into(),
+        cancel: Some(Default::default()),
         followups: Some(LiveInput {
             provider: "codex".into(),
             model: "model".into(),
@@ -906,7 +830,7 @@ fn pausing_with_a_draft_keeps_text_and_run() {
         }),
         ..Default::default()
     };
-    assert!(!t.show_run_control());
+    assert!(t.show_run_control());
     t.toggle_pause();
     assert!(t.paused() && t.busy);
     assert_eq!(t.prompt, "follow-up");
@@ -945,4 +869,12 @@ fn stream_fades_whole_words_once() {
     assert_eq!(scene.delta, before);
     scene.update("Café", "Café mit Milch");
     assert_eq!(scene.delta.unwrap().1, 2)
+}
+
+#[test]
+fn map_snippet_keeps_prose_and_omits_card_json() {
+    assert_eq!(
+        map_excerpt("## Titel\n\n**Hallo** Welt!\n~~~diffy\n{}\n~~~"),
+        "Titel Hallo Welt!"
+    );
 }

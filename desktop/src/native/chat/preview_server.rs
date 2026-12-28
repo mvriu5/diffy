@@ -62,7 +62,7 @@ impl Start {
                     && t.project.as_ref() == Some(&tree.project)
                     && board.chat.store.projects.contains(&tree.project)
             })
-            .ok_or("Reconnect the project and open the preview in Agent mode.")?;
+            .ok_or("Reconnect the project and ask Diffy to start the preview.")?;
         if t.busy {
             return Ok(None);
         }

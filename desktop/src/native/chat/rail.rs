@@ -2,6 +2,30 @@ use super::*;
 
 const ROW_HEIGHT: f32 = 42.;
 
+fn rail_activity<'a>(chat: &'a Thread, rank: u8, status: &'a str) -> (Option<&'a str>, bool) {
+    if rank != 1 {
+        return ((rank == 0).then_some(status), false);
+    }
+    if chat.paused() {
+        return (Some("Paused"), false);
+    }
+    if chat.stopping() {
+        return (Some("Stopping"), false);
+    }
+    if chat.cancel.is_none() {
+        return (Some(status), chat.busy);
+    }
+    let detail = chat
+        .agent_activity()
+        .map(interface::activity_label)
+        .unwrap_or(if chat.partial.text.is_empty() {
+            "Thinking"
+        } else {
+            "Responding"
+        });
+    (Some(detail), true)
+}
+
 // Keep only identifiers for conversations. The list builds controls and tooltips
 // for visible rows, even when a profile has years of saved conversations.
 #[derive(Clone)]
@@ -20,7 +44,7 @@ enum Item {
         unread: bool,
         waiting: bool,
     },
-    Chat(u64),
+    Chat(u64, usize),
 }
 
 impl Board {
@@ -37,13 +61,22 @@ impl Board {
                 waiting: folded && group.threads.iter().any(|t| t.waiting()),
             });
             if !folded {
-                items.extend(group.threads.iter().map(|t| Item::Chat(t.id)));
+                let mut depths = HashMap::new();
+                for t in group.threads {
+                    let depth = t
+                        .parent
+                        .as_ref()
+                        .and_then(|p| depths.get(&p.id))
+                        .map_or(0, |d: &usize| d + 1);
+                    depths.insert(t.id, depth);
+                    items.push(Item::Chat(t.id, depth));
+                }
             }
         }
         if let Some(id) = rail.reveal.take()
             && let Some(i) = items
                 .iter()
-                .position(|item| matches!(item, Item::Chat(n) if *n == id))
+                .position(|item| matches!(item, Item::Chat(n, _) if *n == id))
         {
             rail.scroll.scroll_to_item(i, gpui::ScrollStrategy::Center);
         }
@@ -175,6 +208,24 @@ impl Board {
                     )
                     .when(*waiting, |el| el.child(icon("alert", GOLD).size(px(13.))))
                     .when(*unread, |el| el.child(dot(self.accent.light).size(px(6.))))
+                    .when(key.starts_with("path:"), |el| {
+                        let group = key.clone();
+                        let button = format!("new-chat-{group}");
+                        el.child(
+                            ghost()
+                                .id(gpui::SharedString::from(button.clone()))
+                                .size(px(22.))
+                                .px_0()
+                                .child(icon("plus", MUTED).size(px(14.)))
+                                .side_tip(button, self, cx, || {
+                                    tooltip_label("New chat in this project", FG)
+                                })
+                                .on_click(cx.listener(move |b, _, _, cx| {
+                                    cx.stop_propagation();
+                                    b.create_chat(Some(&group), cx);
+                                })),
+                        )
+                    })
                     .child(motion::chevron(!folded, MUTED))
                     .when_some(key.strip_prefix("path:"), |el, path| {
                         let key = key.clone();
@@ -212,22 +263,40 @@ impl Board {
                     })
                     .into_any_element()
             }
-            Item::Chat(id) => match self.chat.get(*id) {
-                Some(chat) => self.rail_chat(chat, cx).into_any_element(),
+            Item::Chat(id, depth) => match self.chat.get(*id) {
+                Some(chat) => self.rail_chat(chat, *depth, cx).into_any_element(),
                 None => div().h(px(ROW_HEIGHT)).into_any_element(),
             },
         }
     }
 
-    fn rail_chat(&self, chat: &Thread, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn rail_chat(
+        &self,
+        chat: &Thread,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let id = chat.id;
         let selected = self.tabs.thread_id() == Some(id);
         let (rank, status, tint) = chat.agent_status();
+        let (detail, working) = rail_activity(chat, rank, status);
+        let provider = chat
+            .followups
+            .as_ref()
+            .map(|live| live.provider.as_str())
+            .unwrap_or_else(|| self.chat_model(chat).0);
+        let provider_name = match provider {
+            "codex" => Some("Codex"),
+            "claude" => Some("Claude Code"),
+            _ => None,
+        };
         let mut marker = row().w(px(16.)).flex_none().justify_center();
         if rank == 0 {
             marker = marker.child(icon("alert", tint).size(px(14.)));
+        } else if working {
+            marker = marker.child(Refresh::loading(15.));
         } else if rank == 1 {
-            marker = marker.child(Refresh::loading(13.));
+            marker = marker.child(icon("clock", MUTED).size(px(14.)));
         } else {
             let (glyph, color) = if chat.outcome == Some(false)
                 || chat.turns.last().is_some_and(|t| t.interrupted)
@@ -250,19 +319,24 @@ impl Board {
                 .when(chat.unread, |el| el.font_weight(FontWeight::SEMIBOLD))
                 .truncate(),
         );
-        if rank <= 1 {
-            let detail = chat
-                .agent_activity()
-                .filter(|_| rank == 1)
-                .map(interface::activity_label)
-                .unwrap_or(status);
-            info = info.child(
-                label(detail.to_owned(), tint, 11.)
-                    .w_full()
-                    .min_w_0()
-                    .line_height(px(14.))
-                    .truncate(),
-            );
+        if provider_name.is_some() || detail.is_some() {
+            let mut meta = row().w_full().min_w_0().gap(px(4.)).line_height(px(14.));
+            if let Some(name) = provider_name {
+                meta = meta
+                    .child(settings::provider_mark(provider).size(px(12.)).flex_none())
+                    .child(label(name, MUTED, 11.).flex_none());
+            }
+            if let Some(detail) = detail {
+                meta = meta
+                    .when(provider_name.is_some(), |el| el.child(label("·", DIM, 11.)))
+                    .child(
+                        label(detail.to_owned(), tint, 11.)
+                            .min_w_0()
+                            .flex_1()
+                            .truncate(),
+                    );
+            }
+            info = info.child(meta);
         }
 
         row()
@@ -270,23 +344,40 @@ impl Board {
             .h(px(ROW_HEIGHT))
             .w_full()
             .min_w_0()
-            .pl(px(12.))
+            .pl(px(12. + depth.min(4) as f32 * 14.))
+            .relative()
+            .when(depth > 0, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(depth.min(4) as f32 * 14. - 2.))
+                        .top_0()
+                        .h(px(19.))
+                        .w(px(9.))
+                        .border_l_1()
+                        .border_b_1()
+                        .border_color(rgb(DIM)),
+                )
+            })
             .pr(px(9.))
             .gap(px(7.))
             .rounded(px(BUTTON_RADIUS))
             .cursor_pointer()
-            .when(selected, |el| el.bg(rgb(self.accent.dark)))
+            .when(selected, |el| el.bg(tinted(self.accent.light, 20)))
             .when(!selected, |el| el.hover(|s| s.bg(rgb(HOVER))))
-            .child(marker)
             .child(info)
             .when(chat.unread, |el| {
                 el.child(dot(self.accent.light).size(px(7.)))
             })
+            .child(marker)
             .when(self.chat.draft.menu != "recent", |el| {
                 el.side_tip(format!("rail-chat-{id}"), self, cx, || {
                     tooltip_panel()
                         .child(label(chat.title.clone(), FG, 13.).whitespace_normal())
-                        .child(label(status, tint, 12.))
+                        .child(
+                            label(detail.unwrap_or(status).to_owned(), tint, 12.)
+                                .whitespace_normal(),
+                        )
                         .when_some(chat.worktree_label(), |el, name| {
                             el.child(label(name, MUTED, 12.).whitespace_normal())
                         })
@@ -636,6 +727,31 @@ impl Board {
 }
 
 #[test]
+fn rail_shows_live_work_only_while_running() {
+    fn activity(chat: &Thread) -> (Option<&str>, bool) {
+        let (rank, status, _) = chat.agent_status();
+        rail_activity(chat, rank, status)
+    }
+
+    let mut chat = Thread::default();
+    assert_eq!(activity(&chat), (None, false));
+    chat.cancel = Some(Arc::new(AtomicBool::new(false)));
+    assert_eq!(activity(&chat), (Some("Thinking"), true));
+    chat.partial.status("Lese Datei");
+    chat.partial.active = true;
+    assert_eq!(activity(&chat), (Some("Reading file"), true));
+    chat.pending_input = true;
+    assert_eq!(activity(&chat), (Some("Reply needed"), false));
+    chat.pending_input = false;
+    chat.cancel.as_ref().unwrap().store(true, Ordering::Relaxed);
+    assert_eq!(activity(&chat), (Some("Stopping"), false));
+    chat.cancel = None;
+    assert_eq!(activity(&chat), (None, false));
+    chat.busy = true;
+    assert_eq!(activity(&chat), (Some("Running Git"), true));
+}
+
+#[test]
 #[ignore = "requires a desktop graphics session"]
 fn chat_rail_archive_and_new_chat() {
     let dir = tempfile::tempdir().unwrap();
@@ -790,6 +906,33 @@ fn chat_rail_archive_and_new_chat() {
                         b.open_chat(1, TabMode::Foreground, cx);
                         assert!(!b.chat.rail.drawer);
                         assert_eq!(b.conversation().prompt, "A");
+                    });
+                    board.update(cx, |b, cx| {
+                        b.chat.store.projects = vec![
+                            Project {
+                                name: "org/other".into(),
+                                path: "other".into(),
+                            },
+                            Project {
+                                name: "org/group".into(),
+                                path: "group".into(),
+                            },
+                        ];
+                        b.chat_mut().menu = "project";
+                        b.chat_mut().search = "group".into();
+                        let _popup = b.chat_popup("project", 400., cx);
+                        for key in ["tab", "enter"] {
+                            assert!(b.chat_picker_key(&gpui::Keystroke::parse(key).unwrap(), cx));
+                        }
+                        assert_eq!(b.conversation().project.as_ref().unwrap().name, "org/group");
+                        b.chat_mut().prompt = "Erstelle einen neuen Chat namens Login".into();
+                        assert!(b.requested_chat(cx));
+                        assert_eq!(b.conversation().title, "Login");
+                        assert_eq!(b.conversation().project.as_ref().unwrap().name, "org/group");
+                        assert!(b.conversation().turns.is_empty());
+                        b.chat_mut().prompt = "/new general".into();
+                        assert!(b.requested_chat(cx));
+                        assert!(b.conversation().project.is_none());
                     });
                     done.store(true, Ordering::Relaxed);
                 })

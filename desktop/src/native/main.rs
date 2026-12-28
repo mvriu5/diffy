@@ -1842,6 +1842,11 @@ impl Board {
         let root = col()
             .relative()
             .track_focus(self.focus.as_ref().unwrap())
+            .capture_key_down(cx.listener(|b, e: &KeyDownEvent, _, cx| {
+                if b.chat_picker_key(&e.keystroke, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(cx.listener(|b, _, _, cx| {
                 if b.life.input() {
                     cx.notify()

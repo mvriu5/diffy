@@ -4,13 +4,22 @@ use std::time::{Duration, Instant};
 
 pub(super) struct Recording {
     owner: u64,
-    partial: String,
     levels: [f32; 28],
     started: Instant,
     sampled: Option<Instant>,
     stop: Arc<AtomicBool>,
 }
 impl Recording {
+    pub(super) fn new(owner: u64) -> Self {
+        Self {
+            owner,
+            levels: [0.; 28],
+            started: Instant::now(),
+            sampled: None,
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     pub(super) fn finish(&self) {
         self.stop.store(true, Ordering::Release);
     }
@@ -23,40 +32,26 @@ impl Drop for Recording {
 
 enum Update {
     Level(u32),
-    Phrase(String, bool),
-    Done,
+    Done(String),
     Failed(&'static str),
 }
 
-fn apply_phrase(draft: &mut String, partial: &mut String, phrase: &str, finalized: bool) {
-    // If the user edited the live hypothesis, preserve their edit instead of replacing it.
-    if !partial.is_empty() && !draft.ends_with(partial.as_str()) {
-        if finalized {
-            partial.clear()
-        }
-        return;
-    }
-    draft.truncate(draft.len() - partial.len());
-    partial.clear();
+fn append_phrase(text: &mut String, phrase: &str) {
     let phrase = phrase.trim();
     if phrase.is_empty() {
         return;
     }
-    if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
-        partial.push(' ');
+    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+        text.push(' ');
     }
-    partial.push_str(phrase);
-    draft.push_str(partial);
-    if finalized {
-        partial.clear()
-    }
+    text.push_str(phrase);
 }
 
 fn whisper(
     root: &std::path::Path,
     stop: &AtomicBool,
     tx: &async_channel::Sender<Update>,
-) -> std::io::Result<()> {
+) -> std::io::Result<String> {
     use std::{
         io::{BufRead, BufReader},
         os::windows::process::CommandExt,
@@ -71,6 +66,7 @@ fn whisper(
         .stderr(Stdio::null())
         .spawn()?;
     let stdout = child.stdout.take().unwrap();
+    let mut transcript = String::new();
     std::thread::scope(|scope| {
         scope.spawn(|| {
             for line in BufReader::new(stdout)
@@ -79,9 +75,8 @@ fn whisper(
             {
                 if let Some(level) = line.strip_prefix('L').and_then(|v| v.parse().ok()) {
                     let _ = tx.try_send(Update::Level(level));
-                } else if let Some(text) = line.strip_prefix(['P', 'F']) {
-                    let _ =
-                        tx.send_blocking(Update::Phrase(text.to_owned(), line.starts_with('F')));
+                } else if let Some(text) = line.strip_prefix('F') {
+                    append_phrase(&mut transcript, text);
                 }
             }
         });
@@ -108,7 +103,8 @@ fn whisper(
             }
             std::thread::sleep(Duration::from_millis(30));
         }
-    })
+    })?;
+    Ok(transcript)
 }
 
 impl Board {
@@ -137,15 +133,9 @@ impl Board {
             .focus_handle()
             .clone()
             .focus(window, cx);
-        let stop = Arc::new(AtomicBool::new(false));
-        self.chat.dictation = Some(Recording {
-            owner,
-            partial: String::new(),
-            levels: [0.; 28],
-            started: Instant::now(),
-            sampled: None,
-            stop: stop.clone(),
-        });
+        let recording = Recording::new(owner);
+        let stop = recording.stop.clone();
+        self.chat.dictation = Some(recording);
         let (tx, rx) = async_channel::bounded(12);
         let flag = stop.clone();
         std::thread::spawn(move || {
@@ -160,7 +150,7 @@ impl Board {
                         |_| "Check your microphone, Python installation and local Whisper files.",
                     )
                 });
-            let _ = tx.send_blocking(result.map_or_else(Update::Failed, |_| Update::Done));
+            let _ = tx.send_blocking(result.map_or_else(Update::Failed, Update::Done));
         });
         cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
@@ -181,16 +171,16 @@ impl Board {
                             let peak = (level as f32 / 40.).min(1.).sqrt();
                             recording.levels[27] = peak.max(recording.levels[26] * 0.68);
                         }
-                        Update::Phrase(text, done) => {
-                            let mut partial = std::mem::take(&mut recording.partial);
-                            apply_phrase(&mut b.chat_mut().prompt, &mut partial, &text, done);
-                            b.chat.dictation.as_mut().unwrap().partial = partial;
-                            let animate = !cx.reduce_motion();
-                            b.input(Field::Prompt).update(cx, |field, cx| {
-                                field.set_dictated(&b.conversation().prompt, animate, cx)
-                            });
+                        Update::Done(text) => {
+                            b.chat.dictation = None;
+                            if !text.is_empty() {
+                                append_phrase(&mut b.chat_mut().prompt, &text);
+                                let animate = !cx.reduce_motion();
+                                b.input(Field::Prompt).update(cx, |field, cx| {
+                                    field.set_dictated(&b.conversation().prompt, animate, cx)
+                                });
+                            }
                         }
-                        Update::Done => b.chat.dictation = None,
                         Update::Failed(msg) => {
                             b.chat.dictation = None;
                             b.chat_mut().notice = msg.into();
@@ -207,60 +197,82 @@ impl Board {
         .detach();
         cx.notify();
     }
-    pub(super) fn microphone(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let active = self.chat.dictation.is_some();
-        let mut line = row().gap(px(5.));
-        if let Some(r) = &self.chat.dictation {
-            let finishing = r.stop.load(Ordering::Acquire);
-            let motion = !cx.reduce_motion();
-            if motion {
-                window.request_animation_frame();
-            }
-            let time = r.started.elapsed().as_secs_f32();
-            let blend = r
-                .sampled
-                .map_or(1., |t| (t.elapsed().as_secs_f32() / 0.05).min(1.));
-            let mut bars = row().gap(px(2.)).h(px(26.));
-            // Interpolate the 50 ms audio samples as they travel to the left.
-            for (i, pair) in r.levels.windows(2).enumerate() {
-                let wave = if motion {
-                    0.5 + 0.5 * (i as f32 * 0.52 - time * 6.).sin()
-                } else {
-                    0.4
-                };
-                let level = if finishing || r.sampled.is_none() {
-                    0.08 + 0.42 * wave.powi(3)
-                } else if motion {
-                    (pair[0] + (pair[1] - pair[0]) * blend).max(0.10 * wave)
-                } else {
-                    pair[1]
-                };
-                bars = bars.child(
-                    div()
-                        .w(px(2.))
-                        .h(px(3. + 21. * level))
-                        .rounded_full()
-                        .opacity(0.5 + 0.5 * level.sqrt())
-                        .bg(rgb(self.accent.light)),
-                );
-            }
-            line = line.child(bars);
-            if finishing {
-                return line;
-            }
+    pub(super) fn dictation_wave(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let r = self
+            .chat
+            .dictation
+            .as_ref()
+            .filter(|r| r.owner == self.conversation().id)?;
+        if r.stop.load(Ordering::Acquire) {
+            return None;
         }
-        line.child(
+        let motion = !cx.reduce_motion();
+        if motion {
+            window.request_animation_frame();
+        }
+        let time = r.started.elapsed().as_secs_f32();
+        let blend = r
+            .sampled
+            .map_or(1., |t| (t.elapsed().as_secs_f32() / 0.05).min(1.));
+        let mut bars = row()
+            .absolute()
+            .left_0()
+            .top_0()
+            .h(px(PROMPT_HEIGHT))
+            .gap(px(2.));
+        // Interpolate the 50 ms audio samples as they travel to the left.
+        for (i, pair) in r.levels.windows(2).enumerate() {
+            let wave = if motion {
+                0.5 + 0.5 * (i as f32 * 0.52 - time * 6.).sin()
+            } else {
+                0.4
+            };
+            let level = if r.sampled.is_none() {
+                0.08 + 0.42 * wave.powi(3)
+            } else if motion {
+                (pair[0] + (pair[1] - pair[0]) * blend).max(0.10 * wave)
+            } else {
+                pair[1]
+            };
+            bars = bars.child(
+                div()
+                    .w(px(2.))
+                    .h(px(3. + 21. * level))
+                    .rounded_full()
+                    .opacity(0.5 + 0.5 * level.sqrt())
+                    .bg(rgb(self.accent.light)),
+            );
+        }
+        Some(bars)
+    }
+
+    pub(super) fn microphone(&self, cx: &mut Context<Self>) -> Div {
+        let recording = self
+            .chat
+            .dictation
+            .as_ref()
+            .filter(|r| r.owner == self.conversation().id);
+        let active = recording.is_some();
+        let finishing = recording.is_some_and(|r| r.stop.load(Ordering::Acquire));
+        row().flex_none().size(px(30.)).child(
             ghost()
                 .size(px(30.))
                 .px_0()
                 .id("dictate")
-                .when(active, |el| {
+                .when(finishing, |el| el.child(Refresh::loading(14.)))
+                .when(active && !finishing, |el| {
                     el.child(div().size(px(12.)).rounded(px(3.)).bg(rgb(RED)))
                 })
                 .when(!active, |el| el.child(icon("microphone", MUTED)))
                 .side_tip("dictate", self, cx, move || {
                     tooltip_label(
-                        if active {
+                        if finishing {
+                            "Transcribing…"
+                        } else if active {
                             "Stop dictation"
                         } else {
                             "Start local Whisper dictation"
@@ -276,21 +288,15 @@ impl Board {
 mod tests {
     use super::*;
     #[test]
-    fn hypotheses_replace_only_the_live_suffix() {
-        let mut draft = "Review".to_owned();
-        let mut part = String::new();
-        for (text, done) in [
-            ("the", false),
-            ("the code", false),
-            ("the code.", true),
-            ("Danke!", true),
-        ] {
-            apply_phrase(&mut draft, &mut part, text, done)
+    fn phrases_are_combined_before_inserting_into_the_current_draft() {
+        let mut transcript = String::new();
+        for phrase in [" Die erste ", " ", "Zeile.", "Danke!"] {
+            append_phrase(&mut transcript, phrase);
         }
-        assert_eq!(draft, "Review the code. Danke!");
-        apply_phrase(&mut draft, &mut part, "test", false);
-        draft.push('!');
-        apply_phrase(&mut draft, &mut part, "other", true);
-        assert!(draft.ends_with("test!"));
+        let mut draft = String::from("Notiz:");
+        append_phrase(&mut draft, &transcript);
+        assert_eq!(draft, "Notiz: Die erste Zeile. Danke!");
+        append_phrase(&mut draft, " ");
+        assert_eq!(draft, "Notiz: Die erste Zeile. Danke!");
     }
 }

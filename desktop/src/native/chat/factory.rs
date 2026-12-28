@@ -76,6 +76,39 @@ fn activity(label: &str, detail: &str) -> Action {
     }
 }
 
+fn command_text(text: &str) -> &str {
+    let text = text.trim();
+    let shell = if let Some(quoted) = text.strip_prefix('"') {
+        quoted.split_once('"')
+    } else {
+        text.split_once(char::is_whitespace)
+    };
+    let Some((exe, args)) = shell else {
+        return text;
+    };
+    let name = exe.rsplit(['/', '\\']).next().unwrap_or_default();
+    if !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "powershell.exe" | "powershell" | "pwsh.exe" | "pwsh"
+    ) {
+        return text;
+    }
+    let mut args = args.trim_start();
+    while let Some((flag, rest)) = args.split_once(char::is_whitespace) {
+        args = rest.trim_start();
+        if flag.eq_ignore_ascii_case("-command") || flag.eq_ignore_ascii_case("-c") {
+            return args
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(args);
+        }
+        if !flag.starts_with('-') {
+            break;
+        }
+    }
+    text
+}
+
 fn short(text: &str) -> String {
     text.trim()
         .lines()
@@ -123,7 +156,16 @@ impl Thread {
         if let Some((items, details)) = history {
             for (i, (_, key)) in items.iter().enumerate().skip(items.len().saturating_sub(6)) {
                 let label = interface::activity_label(key);
-                let detail = details.get(&i).map(|s| short(s)).unwrap_or_default();
+                let detail = details
+                    .get(&i)
+                    .map(|s| {
+                        short(if key == ai::chat_cli::COMMAND {
+                            command_text(s)
+                        } else {
+                            s
+                        })
+                    })
+                    .unwrap_or_default();
                 if live && i + 1 == items.len() && p.active {
                     action = activity(label, &detail);
                 }
@@ -304,6 +346,17 @@ impl State {
         }
         agents
     }
+}
+
+#[test]
+fn factory_shows_powershell_body_before_shortening() {
+    let wrapped = r#""C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Get-Content 'src/main.rs' | Select-Object -First 98""#;
+    assert_eq!(
+        command_text(wrapped),
+        "Get-Content 'src/main.rs' | Select-Object -First 98"
+    );
+    assert_eq!(command_text("pwsh -c cargo test"), "cargo test");
+    assert_eq!(command_text("echo -Command foo"), "echo -Command foo");
 }
 
 #[test]

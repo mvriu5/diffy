@@ -1,4 +1,15 @@
 use super::*;
+
+impl Thread {
+    fn finish_question(&mut self, requests_input: bool) {
+        self.pending_input = requests_input;
+        if let Some(choice) = self.pending_choice.take() {
+            self.pending_input = false;
+            self.queued.push_front(choice);
+        }
+    }
+}
+
 impl Board {
     pub(super) fn start_next_run(
         &mut self,
@@ -12,7 +23,10 @@ impl Board {
         let Some(next) = t.ready_followup() else {
             return false;
         };
-        let validation = self.validate_run(t, &next.provider);
+        let mode = t.message_mode(&next.prompt);
+        let provider = next.provider.clone();
+        self.chat.get_mut(id).unwrap().mode = mode;
+        let validation = self.validate_run(self.chat.get(id).unwrap(), &provider);
         let t = self.chat.get_mut(id).unwrap();
         if let Err(message) = validation {
             t.restore_queue();
@@ -106,6 +120,7 @@ impl Board {
         t.diff.clear();
         t.partial.status("Bereite Anfrage vor");
 
+        let publish = write && !full && provider == "codex" && intent::mentions_publish(&prompt);
         if !summarizing {
             let mut turn = Turn::request(prompt, &t.files, &t.links);
             turn.reply_to = reply_to.filter(|i| *i < t.turns.len());
@@ -193,6 +208,10 @@ impl Board {
             return;
         }
         let mut capabilities = self.chat.get(id).unwrap().capabilities;
+        // Allow requesting a decision for this turn. No command is pre-approved.
+        if publish {
+            capabilities.approvals = true;
+        }
         if summarizing || self.chat.get(id).unwrap().researcher {
             capabilities = ai::chat_cli::Capabilities {
                 web: capabilities.web,
@@ -516,7 +535,7 @@ impl Board {
                                         t.inspector.update_components(&text.text, false);
                                         let document =
                                             std::mem::take(&mut t.inspector.live_components);
-                                        t.pending_input = document.requests_input();
+                                        t.finish_question(document.requests_input());
                                         let needs_input = t.pending_input;
                                         if write && t.feedback {
                                             t.review_threads = snapshot;
@@ -609,4 +628,23 @@ impl Board {
         .detach();
         cx.notify()
     }
+}
+
+#[test]
+fn card_answer_precedes_ordinary_queued_work() {
+    let mut t = Thread::default();
+    t.queued.push_back(QueuedPrompt {
+        prompt: "later".into(),
+        ..Default::default()
+    });
+    t.finish_question(true);
+    assert!(t.ready_followup().is_none());
+    t.pending_choice = Some(QueuedPrompt {
+        prompt: "Jetzt umsetzen".into(),
+        ..Default::default()
+    });
+    t.finish_question(true);
+    assert_eq!(t.ready_followup().unwrap().prompt, "Jetzt umsetzen");
+    assert_eq!(t.queued[1].prompt, "later");
+    assert!(t.pending_choice.is_none());
 }

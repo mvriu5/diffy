@@ -72,7 +72,7 @@ impl Board {
     pub(super) fn model_menu(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let (current, selected) = self.chat_model(t);
-        let compare = t.id == 0 && t.mode == Mode::Agent;
+        let compare = t.id == 0 && t.project.is_some() && t.can_edit();
         let peer = compare && t.choosing_peer;
         let Some(active) = [t.model_tab, current, "codex", "claude"]
             .into_iter()
@@ -112,10 +112,12 @@ impl Board {
                     .when(!on, |el| {
                         el.cursor_pointer()
                             .hover(|s| s.border_color(rgb(DIM)))
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                b.chat_mut().model_tab = provider;
-                                cx.notify()
-                            }))
+                            .map(|el| {
+                                self.picker_choice(el, None, cx, move |b, cx| {
+                                    b.chat_mut().model_tab = provider;
+                                    cx.notify()
+                                })
+                            })
                     }),
             );
         }
@@ -128,10 +130,12 @@ impl Board {
                     self.accent.light,
                 ))
                 .child(if peer { "Back" } else { "Compare" })
-                .on_click(cx.listener(move |b, _, _, cx| {
-                    b.chat_mut().choosing_peer = !peer;
-                    cx.notify()
-                }));
+                .map(|el| {
+                    self.picker_choice(el, None, cx, move |b, cx| {
+                        b.chat_mut().choosing_peer = !peer;
+                        cx.notify()
+                    })
+                });
             menu = menu.child(
                 row()
                     .justify_between()
@@ -170,6 +174,7 @@ impl Board {
         let index = usize::from(provider == "claude") + 2 * usize::from(peer);
         let mut list = col()
             .id(("model-choices", index))
+            .track_scroll(&self.chat.picker.borrow().scroll)
             .max_h(px(160.))
             .overflow_y_scroll();
         for (i, id) in ids.into_iter().enumerate() {
@@ -193,7 +198,7 @@ impl Board {
                         el.cursor_default().child(label("First model", MUTED, 12.))
                     })
                     .when(!peer || !primary, |el| {
-                        el.on_click(cx.listener(move |b, _, _, cx| {
+                        self.picker_choice(el, Some(i), cx, move |b, cx| {
                             if peer {
                                 let t = b.chat_mut();
                                 t.compare_model = Some((provider.into(), model.clone()));
@@ -203,7 +208,7 @@ impl Board {
                                 b.save_chat();
                             }
                             cx.notify()
-                        }))
+                        })
                     }),
             );
         }

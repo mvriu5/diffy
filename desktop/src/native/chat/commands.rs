@@ -9,19 +9,6 @@ pub(super) struct RunRecord {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     output: BTreeMap<usize, String>,
 }
-impl RunRecord {
-    pub(super) fn caption(&self) -> String {
-        let mut caption = self.provider.clone();
-        if !self.model.is_empty() {
-            caption.push_str(&format!(" · {}", self.model));
-        }
-        caption.push_str(&format!(" · {}s", self.seconds));
-        if let Some((input, output)) = self.tokens {
-            caption.push_str(&format!(" · {input} in · {output} out"));
-        }
-        caption
-    }
-}
 impl Turn {
     pub(super) fn output(&self) -> &BTreeMap<usize, String> {
         if self.details.is_empty()
@@ -85,9 +72,7 @@ fn tool_output_is_private_by_default_and_filtered_on_opt_in() {
 }
 
 const COMMANDS: &[(&str, &str)] = &[
-    ("/ask", "Read-only question"),
-    ("/plan", "Plan without changing files"),
-    ("/agent", "Work in the selected repository or folder"),
+    ("/new", "New chat here · /new general for a standalone chat"),
     (
         "/research",
         "2–8 readers · mixed shares context with both providers",

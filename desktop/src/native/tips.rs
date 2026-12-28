@@ -267,7 +267,10 @@ impl Board {
         }
         self.tip_hover = None;
         self.active_tip = None;
-        if inside {
+        if inside && key.starts_with("chat-map-") {
+            self.tip_hover = Some((key.to_owned(), gpui::Task::ready(())));
+            self.active_tip = Some((key.to_owned(), None));
+        } else if inside {
             let timer = cx
                 .background_executor()
                 .timer(std::time::Duration::from_millis(

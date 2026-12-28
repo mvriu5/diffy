@@ -200,16 +200,22 @@ impl Render for Page {
         self.0.update(cx, |b, cx| {
             let scroll = b.tabs.current().unwrap().scroll.clone();
             b.follow_stream(&scroll, window, cx);
-            div().w(SIZE.width).h(SIZE.height).child(
-                div()
-                    .id("page")
-                    .size_full()
-                    .track_scroll(&scroll)
-                    .overflow_y_scroll()
-                    .font_family("Geist")
-                    .line_height(px(20.))
-                    .child(col().w_full().py(px(PAGE_TOP)).child(b.chat_page(cx))),
-            )
+            div()
+                .w(SIZE.width)
+                .h(SIZE.height)
+                .child(
+                    div()
+                        .id("page")
+                        .size_full()
+                        .track_scroll(&scroll)
+                        .overflow_y_scroll()
+                        .font_family("Geist")
+                        .line_height(px(20.))
+                        .child(col().w_full().py(px(PAGE_TOP)).child(b.chat_page(cx))),
+                )
+                .when(b.active_tip.is_some(), |el| {
+                    el.children(b.chat_map(&scroll, cx))
+                })
         })
     }
 }
@@ -498,4 +504,44 @@ fn long_threads_measure_only_nearby_messages() {
     });
     assert!(visible.start > 4000);
     assert!(measured <= 12);
+}
+
+#[test]
+#[ignore = "requires a desktop graphics session"]
+fn history_hover_and_card_reply_preserve_the_draft() {
+    with_page(20, |board, window, cx| {
+        let dir = tempfile::tempdir().unwrap();
+        board.update(cx, |b, _| {
+            b.chat = State::load(dir.path().join("card.json"));
+            b.chat.store.threads.push(conversation(20));
+        });
+        draw(board, window, cx);
+        board.update(cx, |b, cx| {
+            b.hover_tip("chat-map-17-0", true, cx);
+            assert!(b.active_tip.is_some());
+        });
+        draw(board, window, cx);
+        board.update(cx, |b, cx| {
+            b.hover_tip("chat-map-17-0", false, cx);
+            assert!(b.active_tip.is_none());
+            let t = b.chat_mut();
+            t.prompt = "Privater Entwurf".into();
+            t.reply_to = Some(1);
+            t.busy = true;
+            t.followups = Some(LiveInput {
+                provider: "codex".into(),
+                model: "test".into(),
+                effort: String::new(),
+                inbox: Default::default(),
+            });
+            b.send_option("Jetzt umsetzen und auf main pushen", cx);
+            let t = b.conversation();
+            assert_eq!(
+                t.pending_choice.as_ref().unwrap().prompt,
+                "Jetzt umsetzen und auf main pushen"
+            );
+            assert_eq!(t.prompt, "Privater Entwurf");
+            assert_eq!(t.reply_to, Some(1));
+        });
+    });
 }

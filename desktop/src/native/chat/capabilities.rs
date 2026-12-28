@@ -66,7 +66,7 @@ fn setting(profile: &mut Capabilities, prompt: &str, agent: bool, busy: bool) ->
     }
     if agent_only && arg != Some("off") {
         if !agent {
-            return Some("Select Agent mode in a trusted workspace to enable this tool.".into());
+            return Some("Choose a trusted workspace to enable this tool.".into());
         }
         if command == "/browser" && !mcp {
             return Some(
@@ -185,12 +185,8 @@ impl Board {
 
     pub(super) fn capabilities_command(&mut self, cx: &mut Context<Self>) -> bool {
         let t = self.chat_mut();
-        let Some(notice) = setting(
-            &mut t.capabilities,
-            &t.prompt,
-            t.mode == Mode::Agent,
-            t.busy,
-        ) else {
+        let can_edit = t.can_edit();
+        let Some(notice) = setting(&mut t.capabilities, &t.prompt, can_edit, t.busy) else {
             return false;
         };
         t.notice = notice;

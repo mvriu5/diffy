@@ -382,11 +382,12 @@ impl Board {
                             model
                         },
                     ))
-                    .child(field("Mode", format!("{:?}", t.mode)))
                     .child(field(
                         "Access",
                         if t.has_full_access(self.preferences.agent_full_access) {
                             "Full access"
+                        } else if t.mode == Mode::Agent && t.folder.is_some() {
+                            "Local folder"
                         } else if t.mode == Mode::Agent {
                             "Worktree"
                         } else {

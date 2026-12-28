@@ -284,7 +284,8 @@ impl Board {
                     | "project"
                     | "model"
                     | "tree-editors"
-                    | "chat-mode"
+                    | "chat-access"
+                    | "effort"
             )
         {
             if self.conversation().menu == "context" {
@@ -662,9 +663,6 @@ impl Board {
         if !live && text.trim().is_empty() {
             reply = reply.child(self.turn_tools(thread, index, cx));
         }
-        if !live && let Some(run) = &thread.turns[index].run {
-            reply = reply.child(label(run.caption(), DIM, 11.).pl(px(30.)));
-        }
         if !live && thread.turns[index].interrupted {
             reply = reply.child(label("Interrupted", DIM, 11.).pl(px(30.)))
         }
@@ -823,6 +821,8 @@ impl Board {
         let open = self.conversation().menu == name;
         let mut face = row()
             .id(name)
+            .tab_index(0)
+            .focus_visible(|s| s.bg(rgb(ACTIVE)).text_color(rgb(FG)))
             .flex_none()
             .cursor_pointer()
             .rounded(px(BUTTON_RADIUS))
@@ -874,6 +874,7 @@ impl Board {
                 if b.just_closed(name) {
                     return;
                 }
+                *b.chat.picker.borrow_mut() = Default::default();
                 let t = b.chat_mut();
                 if t.menu == name {
                     t.menu = "";
@@ -937,25 +938,28 @@ impl Board {
                             .side_tip(format!("remove-source-{idx}"), self, cx, || {
                                 tooltip_label("Remove source", FG)
                             })
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                let t = b.chat_mut();
-                                t.links.remove(idx);
-                                if name == "attached"
-                                    && !t.links.iter().any(|link| picker::group(link) == name)
-                                {
-                                    t.menu = "";
-                                }
-                                b.save_chat();
-                                cx.notify()
-                            })),
+                            .map(|el| {
+                                self.picker_choice(el, None, cx, move |b, cx| {
+                                    let t = b.chat_mut();
+                                    t.links.remove(idx);
+                                    if name == "attached"
+                                        && !t.links.iter().any(|link| picker::group(link) == name)
+                                    {
+                                        t.menu = "";
+                                    }
+                                    b.save_chat();
+                                    cx.notify()
+                                })
+                            }),
                     ),
             );
         }
         col().child(list)
     }
-    fn chat_popup(&self, name: &'static str, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn chat_popup(&self, name: &'static str, height: f32, cx: &mut Context<Self>) -> Div {
+        self.begin_chat_picker();
         let width = match name {
-            "chat-mode" => 242.,
+            "chat-access" => 242.,
             "effort" => 186.,
             "model" => 382.,
             _ => 348.,
@@ -965,7 +969,7 @@ impl Board {
             "project" => self.project_menu(cx),
             "model" => self.model_menu(cx),
             "effort" => self.effort_menu(cx),
-            "chat-mode" => self.mode_menu(cx),
+            "chat-access" => self.permission_menu(cx),
             _ => self.context_menu(name, cx),
         };
         let popup = select_list("chat-picker", width)
@@ -1063,6 +1067,7 @@ impl Board {
         let mut seen = HashSet::new();
         let mut list = col()
             .id("chat-source-scroll")
+            .track_scroll(&self.chat.picker.borrow().scroll)
             .max_h(px(204.))
             .overflow_y_scroll();
         let mut hits = 0usize;
@@ -1091,7 +1096,11 @@ impl Board {
                     .h(px(46.))
                     .child(icon(glyph, MUTED))
                     .child(lines)
-                    .on_click(cx.listener(move |b, _, _, cx| b.attach(url.clone(), cx))),
+                    .map(|el| {
+                        self.picker_choice(el, Some(hits), cx, move |b, cx| {
+                            b.attach(url.clone(), cx)
+                        })
+                    }),
             );
             hits += 1;
         }
@@ -1121,7 +1130,11 @@ impl Board {
     fn project_menu(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let q = t.search.trim().to_lowercase();
-        let mut choices = col().id("repo-choices").max_h(px(148.)).overflow_y_scroll();
+        let mut choices = col()
+            .id("repo-choices")
+            .track_scroll(&self.chat.picker.borrow().scroll)
+            .max_h(px(148.))
+            .overflow_y_scroll();
         let mut hits = 0;
         for (i, p) in self.chat.store.projects.iter().enumerate() {
             let path = p.path.display().to_string();
@@ -1142,18 +1155,20 @@ impl Board {
                             .child(label(path, MUTED, 12.).truncate()),
                     )
                     .when(selected, |el| el.child(icon("check", self.accent.light)))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        let t = b.chat_mut();
-                        if t.project.as_ref() != Some(&project) {
-                            t.base.clear();
-                        }
-                        t.folder = None;
-                        t.project = Some(project.clone());
-                        t.project_from_folder = false;
-                        t.menu = "";
-                        b.save_chat();
-                        cx.notify()
-                    })),
+                    .map(|el| {
+                        self.picker_choice(el, Some(hits), cx, move |b, cx| {
+                            let t = b.chat_mut();
+                            if t.project.as_ref() != Some(&project) {
+                                t.base.clear();
+                            }
+                            t.folder = None;
+                            t.project = Some(project.clone());
+                            t.project_from_folder = false;
+                            t.menu = "";
+                            b.save_chat();
+                            cx.notify()
+                        })
+                    }),
             );
             hits += 1;
         }
@@ -1191,11 +1206,13 @@ impl Board {
                         } else {
                             "Choose folder…"
                         })
-                        .on_click(cx.listener(|b, _, _, cx| {
-                            b.chat_mut().menu = "";
-                            b.choose_chat_folder(cx);
-                            cx.notify();
-                        })),
+                        .map(|el| {
+                            self.picker_choice(el, None, cx, |b, cx| {
+                                b.chat_mut().menu = "";
+                                b.choose_chat_folder(cx);
+                                cx.notify();
+                            })
+                        }),
                 )
             })
             .when(t.project.is_some(), |el| {
@@ -1210,46 +1227,21 @@ impl Board {
                         } else {
                             "Clear repository"
                         })
-                        .on_click(cx.listener(|b, _, _, cx| {
-                            let t = b.chat_mut();
-                            t.project = None;
-                            t.folder = None;
-                            t.project_from_folder = false;
-                            t.use_plain_chat();
-                            t.base.clear();
-                            t.menu = "";
-                            b.save_chat();
-                            cx.notify()
-                        })),
+                        .map(|el| {
+                            self.picker_choice(el, None, cx, |b, cx| {
+                                let t = b.chat_mut();
+                                t.project = None;
+                                t.folder = None;
+                                t.project_from_folder = false;
+                                t.use_plain_chat();
+                                t.base.clear();
+                                t.menu = "";
+                                b.save_chat();
+                                cx.notify()
+                            })
+                        }),
                 )
             })
-    }
-    fn mode_menu(&self, cx: &mut Context<Self>) -> Div {
-        let mut list = col();
-        for (idx, mode) in [Mode::Ask, Mode::Plan, Mode::Agent].into_iter().enumerate() {
-            let t = self.conversation();
-            if mode == Mode::Agent && (t.researcher || t.schedule.is_some() || t.temporary) {
-                continue;
-            }
-            let selected = self.conversation().mode == mode;
-            list = list.child(
-                select_option(("mode-option", idx), selected)
-                    .child(label(format!("{mode:?}"), FG, 13.).flex_1())
-                    .when(selected, |el| el.child(icon("check", self.accent.light)))
-                    .on_click(cx.listener(move |b, _, _, cx| {
-                        let t = b.chat_mut();
-                        t.mode = mode;
-                        if mode != Mode::Agent {
-                            t.compare_model = None;
-                        }
-                        t.menu = "";
-                        b.save_chat();
-                        b.autofocus = Some(Field::Prompt);
-                        cx.notify()
-                    })),
-            );
-        }
-        self.permission_menu(list, cx)
     }
     pub(super) fn effort_levels(&self, provider: &str, model: &str) -> &[V] {
         nodes(&self.settings["options"][provider])
@@ -1359,7 +1351,7 @@ impl Board {
                     .side_tip(format!("effort-level-{i}"), self, cx, move || {
                         tooltip_label(title.clone(), FG)
                     })
-                    .on_click(cx.listener(move |b, _, _, cx| b.set_effort(i, cx))),
+                    .map(|el| self.picker_choice(el, None, cx, move |b, cx| b.set_effort(i, cx))),
             );
         }
         col()
@@ -1544,7 +1536,7 @@ impl Board {
             );
         } else if let Some(name) = t.folder_name() {
             bar = bar.child(self.dropdown("project", name, "folder", cx));
-            if t.folder.is_some() && t.mode == Mode::Agent {
+            if t.folder.is_some() && t.can_edit() {
                 bar = bar.child(label("Edits in place", GOLD, 12.));
             }
         } else if let Some(project) = &t.project {
@@ -1593,18 +1585,32 @@ impl Board {
             };
             bar = bar.child(self.dropdown(name, caption, glyph, cx));
         }
-        let (caption, glyph) = if t.mode == Mode::Agent {
+        if t.can_edit() {
             let access = if t.full_access || self.preferences.agent_full_access {
                 "Full access"
             } else {
                 "Restricted"
             };
-            (format!("Agent · {access}"), "shield")
-        } else {
-            (format!("{:?}", t.mode), "")
-        };
-        bar.child(self.dropdown("chat-mode", caption, glyph, cx))
+            bar = bar.child(self.dropdown("chat-access", access.into(), "shield", cx));
+        }
+        bar
     }
+    pub(super) fn prompt_area(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let input = div().w_full().child(self.input(Field::Prompt));
+        #[cfg(windows)]
+        if let Some(wave) = self.dictation_wave(window, cx) {
+            // Keep the draft in layout so even a multi-line message retains its height.
+            return div()
+                .relative()
+                .w_full()
+                .child(input.invisible())
+                .child(wave);
+        }
+        #[cfg(not(windows))]
+        let _ = (window, cx);
+        input
+    }
+
     fn composer(&self, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let mut area = col().gap(px(6.)).children(self.chat_tools(t, cx));
@@ -1838,6 +1844,7 @@ impl Board {
                     )
                 },
             )
+            .children(self.composer_signal(t, cx))
             .children(self.prompt_previews(t))
             .child(
                 col()
@@ -1852,7 +1859,7 @@ impl Board {
                         cx.listener(|b, _: &textfield::Down, _, cx| b.recall_key(true, cx)),
                     )
                     .capture_action(cx.listener(Self::paste_files))
-                    .child(self.input(Field::Prompt)),
+                    .child(self.prompt_area(window, cx)),
             );
         let mut footer = row().gap(px(5.)).child(controls);
         if let Some(live) = &t.followups {
@@ -1881,35 +1888,12 @@ impl Board {
                             })),
                     );
                 }
-                footer = footer.child(
-                    ghost()
-                        .id("pause-live")
-                        .child(if t.paused() { "Resume" } else { "Pause" })
-                        .on_click(cx.listener(|b, _, _, cx| {
-                            b.chat_mut().toggle_pause();
-                            b.save_chat();
-                            cx.notify();
-                        })),
-                );
             }
-        }
-        if t.busy && t.cancel.is_some() {
-            footer = footer.child(
-                ghost()
-                    .id("stop-live")
-                    .child(if t.stopping() { "Stopping…" } else { "Stop" })
-                    .on_click(cx.listener(|b, _, _, cx| {
-                        if let Some(cancel) = &b.conversation().cancel {
-                            cancel.store(true, Ordering::Relaxed);
-                        }
-                        cx.notify();
-                    })),
-            );
         }
         if !t.busy || t.followups.is_some() {
             #[cfg(windows)]
             {
-                footer = footer.child(self.microphone(window, cx));
+                footer = footer.child(self.microphone(cx));
             }
             if t.followups.is_some() && !t.prompt.trim().is_empty() {
                 footer = footer.child(
@@ -1920,9 +1904,24 @@ impl Board {
                         .on_click(cx.listener(|b, _, _, cx| b.enqueue(cx))),
                 );
             }
+            if t.show_run_control() && t.followups.is_some() && !t.prompt.trim().is_empty() {
+                footer = footer.child(
+                    ghost()
+                        .id("send-followup")
+                        .size(px(30.))
+                        .px_0()
+                        .child(icon("send", self.accent.light))
+                        .side_tip("send-followup", self, cx, || {
+                            tooltip_label("Send (Ctrl + Enter)", FG)
+                        })
+                        .on_click(cx.listener(|b, _, _, cx| b.send_chat(cx))),
+                );
+            }
+        }
+        if !t.busy || t.followups.is_some() || t.show_run_control() {
             footer = footer.child(self.send_control(t, window, cx));
         }
-        compose = compose.child(footer).children(self.composer_signal(t, cx));
+        compose = compose.child(footer);
         if cx.has_active_drag()
             && let Some(drag) = &t.studio.file_drag
         {
@@ -1969,7 +1968,6 @@ impl Board {
         }
         area = area
             .children(self.command_choices(t, cx))
-            .children(self.smart_context(t, cx))
             .children(self.selection_prompt(t, cx))
             .children(self.reply_preview(t, t.reply_to, None, cx))
             .child(
@@ -2234,7 +2232,7 @@ impl Board {
                 "This conversation is unavailable. Open Chat to start another.",
             ));
         }
-        if t.id == 0 {
+        if t.id == 0 || (t.turns.is_empty() && !t.busy && t.title == new_chat::EMPTY_TITLE) {
             page = page.child(
                 col()
                     .items_center()
@@ -2283,7 +2281,6 @@ impl Board {
                             .child(icon(symbol, self.accent.light).size(px(14.)))
                             .child(caption)
                             .on_click(cx.listener(move |b, _, _, cx| {
-                                b.chat_mut().mode = if i == 1 { Mode::Agent } else { Mode::Ask };
                                 if i != 1 {
                                     b.chat_mut().compare_model = None;
                                 }

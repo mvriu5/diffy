@@ -2,6 +2,131 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
+pub(super) struct Navigation {
+    owner: u64,
+    menu: &'static str,
+    query: String,
+    index: Option<usize>,
+    actions: Vec<(Option<usize>, Act)>,
+    pub(super) scroll: gpui::ScrollHandle,
+}
+
+impl Navigation {
+    fn matches(&self, t: &Thread) -> bool {
+        self.owner == t.id && self.menu == t.menu && self.query == t.search
+    }
+
+    fn advance(&mut self, back: bool) {
+        let len = self.actions.len();
+        if len == 0 {
+            return;
+        }
+        let next = match (self.index.filter(|i| *i < len), back) {
+            (Some(i), true) => (i + len - 1) % len,
+            (Some(i), false) => (i + 1) % len,
+            (None, true) => len - 1,
+            (None, false) => 0,
+        };
+        self.index = Some(next);
+        if let Some(row) = self.actions[next].0 {
+            self.scroll.scroll_to_item(row);
+        }
+    }
+}
+
+impl Board {
+    pub(super) fn begin_chat_picker(&self) {
+        let t = self.conversation();
+        let mut nav = self.chat.picker.borrow_mut();
+        if !nav.matches(t) {
+            *nav = Navigation {
+                owner: t.id,
+                menu: t.menu,
+                query: t.search.clone(),
+                ..Default::default()
+            };
+        }
+        nav.actions.clear();
+    }
+
+    // Register the exact filtered rows in display order. Mouse and keyboard
+    // activation share one callback, even when the catalog changes asynchronously.
+    pub(super) fn picker_choice(
+        &self,
+        el: gpui::Stateful<Div>,
+        row: Option<usize>,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<Div> {
+        let mut nav = self.chat.picker.borrow_mut();
+        let highlighted = nav.index == Some(nav.actions.len());
+        let action: Act = std::rc::Rc::new(action);
+        nav.actions.push((row, action.clone()));
+        el.when(highlighted, |el| {
+            el.bg(rgb(ACTIVE))
+                .border_1()
+                .border_color(rgb(self.accent.light))
+        })
+        .on_click(cx.listener(move |b, _, _, cx| action(b, cx)))
+    }
+
+    pub(crate) fn chat_picker_key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if !self.panel.is_empty()
+            || !self.showing_chat()
+            || self.media.viewer.is_some()
+            || k.modifiers.control
+            || k.modifiers.platform
+            || k.modifiers.alt
+        {
+            return false;
+        }
+        let t = self.conversation();
+        if !matches!(
+            t.menu,
+            "project"
+                | "chat-pr"
+                | "chat-issue"
+                | "context"
+                | "model"
+                | "effort"
+                | "chat-access"
+                | "attached"
+        ) {
+            return false;
+        }
+        if k.key == "escape" {
+            return self.dismiss_chat_popup(cx);
+        }
+        let mut nav = self.chat.picker.borrow_mut();
+        if !nav.matches(t) {
+            return false;
+        }
+        match k.key.as_str() {
+            "tab" | "down" | "up" => {
+                nav.advance(k.key == "up" || (k.key == "tab" && k.modifiers.shift));
+            }
+            "enter" => {
+                let choice = nav
+                    .index
+                    .and_then(|i| nav.actions.get(i))
+                    .map(|(_, action)| action.clone());
+                drop(nav);
+                if let Some(action) = choice {
+                    action(self, cx);
+                    self.chat.picker.borrow_mut().index = None;
+                    if self.conversation().menu.is_empty() && self.panel.is_empty() {
+                        self.autofocus = Some(Field::Prompt);
+                    }
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Catalog {
     pub items: Vec<Arc<V>>,
     pub repositories: Vec<String>,

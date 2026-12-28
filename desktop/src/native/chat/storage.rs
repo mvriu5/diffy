@@ -120,7 +120,12 @@ fn unsent(thread: &Thread, chat: Option<serde_json::Value>) -> serde_json::Resul
         } else {
             thread.prompt.clone()
         },
-        queued: thread.queued.iter().cloned().collect(),
+        queued: thread
+            .pending_choice
+            .iter()
+            .chain(&thread.queued)
+            .cloned()
+            .collect(),
         files,
         compare_model: thread.compare_model.clone(),
         chat,
@@ -539,7 +544,7 @@ impl State {
                 thread.deferred_files.len(),
             )
                 .hash(&mut hasher);
-            for next in &thread.queued {
+            for next in thread.pending_choice.iter().chain(&thread.queued) {
                 (
                     &next.prompt,
                     next.reply_to,

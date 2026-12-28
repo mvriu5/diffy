@@ -936,7 +936,7 @@ const FETCH_GUIDE: &str = "When asked to fetch or when you need current remote s
 
 const MERGE_GUIDE: &str = "To check merge conflicts use diffy_merge_tree instead of shell git merge-tree. Fetch both origin branches first. Pass short base and head names without origin/. The preview uses temporary Git objects and leaves the worktree unchanged.";
 
-const LOCAL_MERGE_GUIDE: &str = "Only when the user requests merging or resolving conflicts, fetch the requested origin branch and start its merge into the current clean chat worktree. Skip start if Diffy already opened a merge. Resolve all unmerged paths in the worktree, review and test, then call diffy_merge_finish with the exact remaining unmerged paths (empty array for clean merges). This creates a local two-parent commit. Never push.";
+const LOCAL_MERGE_GUIDE: &str = "Only when the user requests merging or resolving conflicts, fetch the requested origin branch and start its merge into the current clean chat worktree. Skip start if Diffy already opened a merge. Resolve all unmerged paths in the worktree, review and test, then call diffy_merge_finish with the exact remaining unmerged paths (empty array for clean merges). This creates a local two-parent commit. A merge alone does not authorize a push.";
 
 fn merge_reply(preview: &MergePreview, args: &Value) -> Value {
     let result = args
@@ -976,7 +976,8 @@ const NPM_PROFILE: &[&str] = &[
 ];
 
 fn npm_profile(req: &Invocation) -> bool {
-    req.write && !req.full && req.cwd.is_some()
+    // Per-process proxy ports force repeated elevated firewall setup on Windows.
+    !cfg!(windows) && req.write && !req.full && req.cwd.is_some()
 }
 
 fn codex_start(req: &Invocation) -> Value {
@@ -1281,6 +1282,8 @@ pub fn chat(
             }
             if npm_profile(&req) {
                 cmd.args(NPM_PROFILE);
+            } else if cfg!(windows) && req.write && !req.full {
+                cmd.args(["-c", "sandbox_workspace_write.network_access=false"]);
             }
             if req.cwd.is_none() {
                 cmd.args([
@@ -1765,8 +1768,12 @@ fn fetch_tool_is_scoped_and_rejects_extra_arguments() {
     });
     let start = codex_start(&req);
     assert_eq!(start["params"]["dynamicTools"][0]["name"], "diffy_fetch");
-    assert!(start["params"].get("sandbox").is_none());
-    assert!(npm_profile(&req));
+    assert_eq!(npm_profile(&req), !cfg!(windows));
+    if cfg!(windows) {
+        assert_eq!(start["params"]["sandbox"], "workspace-write");
+    } else {
+        assert!(start["params"].get("sandbox").is_none());
+    }
     req.full = true;
     assert!(!npm_profile(&req));
     assert_eq!(codex_start(&req)["params"]["sandbox"], "danger-full-access");

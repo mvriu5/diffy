@@ -20,7 +20,7 @@ impl Board {
             return;
         };
         let error = if t.mode != Mode::Agent || t.project.is_none() {
-            Some("Select Agent mode and a connected repository to compare.")
+            Some("Select a connected repository to compare.")
         } else if provider == p && model == m {
             Some("Choose two different models.")
         } else {

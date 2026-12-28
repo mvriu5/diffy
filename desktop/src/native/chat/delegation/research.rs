@@ -1,14 +1,38 @@
 use super::*;
 
-const ROLES: [&str; 8] = [
-    "Gather primary evidence and explain the findings",
-    "Independently check edge cases, counterexamples and limitations",
-    "Compare alternative approaches and tradeoffs",
-    "Check assumptions, provenance and freshness of the evidence",
-    "Examine user impact, accessibility and operational constraints",
-    "Identify privacy and reliability concerns",
-    "Assess costs, scale and performance implications",
-    "Propose verification steps and identify remaining unknowns",
+const ROLES: [(&str, &str); 8] = [
+    (
+        "Quellen auswerten",
+        "Gather primary evidence and explain the findings",
+    ),
+    (
+        "Grenzfälle prüfen",
+        "Independently check edge cases, counterexamples and limitations",
+    ),
+    (
+        "Alternativen vergleichen",
+        "Compare alternative approaches and tradeoffs",
+    ),
+    (
+        "Annahmen überprüfen",
+        "Check assumptions, provenance and freshness of the evidence",
+    ),
+    (
+        "Nutzerfolgen bewerten",
+        "Examine user impact, accessibility and operational constraints",
+    ),
+    (
+        "Datenschutz und Zuverlässigkeit",
+        "Identify privacy and reliability concerns",
+    ),
+    (
+        "Kosten und Leistung",
+        "Assess costs, scale and performance implications",
+    ),
+    (
+        "Verifikation planen",
+        "Propose verification steps and identify remaining unknowns",
+    ),
 ];
 
 pub(in crate::chat) fn reader_options(task: &str) -> Result<(usize, &str)> {
@@ -125,7 +149,7 @@ impl State {
                     workplan: parent.workplan.clone(),
                     delegated: true,
                     researcher: true,
-                    title: title(&task.prompt),
+                    title: task.title,
                     mode: Mode::Ask,
                     provider: provider.to_owned(),
                     model: model.to_owned(),
@@ -241,7 +265,8 @@ impl Board {
             return;
         }
         let task = t.live_prompt(task, request.reply_to);
-        let tasks = ROLES.into_iter().take(count).map(|role| Task {
+        let tasks = ROLES.into_iter().take(count).map(|(name,role)| Task {
+                title: name.into(),
                 url: None,
                 prompt: format!("{role}. Cite verifiable sources or file locations. Use the language of this question:\n{task}"),
                 read_only: true,

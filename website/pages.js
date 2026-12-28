@@ -31,6 +31,7 @@ import { chart, team } from "./agents"
 import "./pages.css"
 
 export const threads = {
+    permissions: ["Check permission caching", "Why did #187 fail?", "The test reused a cached permission after a role change. Invalidate that entry when the role changes."],
     agent: [
         "Build project settings",
         "Build #241. Split the navigation, permissions and tests across three agents.",
@@ -412,19 +413,10 @@ export function chatPage(id, state) {
     }
     const access = mode === "Agent" ? icon(Shield) + "Agent · " + (full ? "Full access" : "Ask first") : mode
     const examples = ["Explore", "Build", "Review"].map((v, i) => act("prompt:" + v, icon([MessageSquare, PenLine, Shield][i]) + v, "mini")).join("")
-    const recent = Object.entries(threads)
-        .map(([key, [name]], i) =>
-            act(
-                "open:" + key,
-                symbol("discussion") + `<span>${esc(name)}</span><small>${i === 0 ? "Agent · 2m" : "Ask · " + i * 15 + "m"}</small>`,
-                "entry"
-            )
-        )
-        .join("")
     const body = welcome
-        ? `<div class="welcome">${pip()}<h2>What are we building?</h2><div>${examples}</div></div><h4>Recent chats · ${Object.keys(threads).length}</h4><div class="runs">${recent}</div>`
+        ? `<div class="welcome">${pip()}<h2>What are we building?</h2><div>${examples}</div></div>`
         : `<div class="bubble">${esc(threads[id][1])}</div>${reply(threads[id][2], threads[id][3] || id)}${(state.log[id] || []).map(([q, a, type]) => `<div class="bubble">${esc(q)}</div>${reply(a, type)}`).join("")}`
-    return `<div class="chat"><div class="page-head">${symbol("discussion")}<b>${welcome ? "Chat" : esc(threads[id][0])}</b>${welcome ? "" : act("page:Chat", icon(Plus), "", "New chat")}</div>
+    return `<div class="chat"><div class="page-head">${act("rail:toggle",symbol("discussion"),"show-chats","Show chats")}<b>${welcome ? "Chat" : esc(threads[id][0])}</b></div>
  <div class="chat-scroll">${body}</div>
  <div class="chat-dock">
  <div class="chat-context">${workspace}${source("pr", "PR")}${source("issue", "Issue")}${dropdown("mode", access)}</div>

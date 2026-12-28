@@ -45,7 +45,8 @@ fn shared_chat_keeps_one_slot_and_independent_scroll_positions() {
     assert!(!tabs.chat_views.contains_key(&8));
     assert_eq!(tabs.shared_chat_id(), Some(7));
     tabs.close_all();
-    assert!(tabs.chat_views.is_empty());
+    assert_eq!(tabs.chat_id(), Some(7));
+    assert_eq!(tabs.current().unwrap().scroll.offset().y, px(-90.));
 }
 
 #[test]
@@ -501,4 +502,24 @@ fn draft_edits_and_clears_are_saved_without_navigation() {
     restored.review_mut().drafts.clear();
     restored.save(0).unwrap();
     assert!(!Tabs::load(path).review().unsaved());
+}
+
+#[test]
+fn chat_pages_do_not_reserve_tab_slots_or_shift_drop_targets() {
+    let mut tabs = Tabs::default();
+    tabs.chat(1, "First".into());
+    assert_eq!(tabs.strip_pages().count(), 0);
+    tabs.open_note(1, "One".into());
+    tabs.dedicated_chat(2, "Old session".into());
+    tabs.open_note(2, "Two".into());
+    assert_eq!(tabs.strip_pages().map(|p| p.id).collect::<Vec<_>>(), [2, 4]);
+    tabs.preview(2, 190., 100., 0.);
+    tabs.drop_tab(2);
+    assert_eq!(tabs.strip_pages().map(|p| p.id).collect::<Vec<_>>(), [4, 2]);
+    tabs.join(1, 4);
+    assert!(tabs.strip_pair(4).is_none());
+    assert_eq!(tabs.strip_pages().count(), 2);
+    tabs.close_all();
+    assert_eq!(tabs.strip_pages().count(), 0);
+    assert_eq!(tabs.chat_id(), Some(1));
 }

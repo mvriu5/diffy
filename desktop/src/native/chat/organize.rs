@@ -1,5 +1,5 @@
 use super::*;
-use std::{cell::RefCell, cmp::Reverse};
+use std::cmp::Reverse;
 
 pub(super) struct Group<'a> {
     pub(super) key: String,
@@ -8,15 +8,9 @@ pub(super) struct Group<'a> {
     pub(super) archive: bool,
 }
 
-// Completed turns are immutable. Keep the last result, not a second copy of
-// every transcript, while the sidebar is redrawn during a live response.
-#[derive(Default)]
-pub(super) struct Search(RefCell<Option<(Arc<str>, usize, bool)>>);
-
 impl Thread {
     pub(super) fn touch(&mut self) {
         self.activity_at = Some(jiff::Timestamp::now().as_microsecond());
-        self.rail_search.0.get_mut().take();
     }
 
     pub(super) fn can_archive(&self) -> bool {
@@ -37,23 +31,14 @@ impl Thread {
         std::mem::take(&mut self.unread)
     }
 
-    fn matches_chat(&self, query: &Arc<str>) -> bool {
-        if query.is_empty() || self.title.to_lowercase().contains(query.as_ref()) {
-            return true;
-        }
-        let mut search = self.rail_search.0.borrow_mut();
-        if let Some((last, count, matched)) = search.as_ref()
-            && last == query
-            && *count == self.turns.len()
-        {
-            return *matched;
-        }
-        let matched = self
-            .turns
-            .iter()
-            .any(|turn| turn.text.to_lowercase().contains(query.as_ref()));
-        *search = Some((query.clone(), self.turns.len(), matched));
-        matched
+    pub(super) fn project_key(&self) -> Option<String> {
+        self.sidebar_group
+            .clone()
+            .or_else(|| {
+                self.group_path()
+                    .map(|path| format!("path:{}", path.display()))
+            })
+            .filter(|key| key != "general")
     }
 
     fn group_path(&self) -> Option<&Path> {
@@ -77,50 +62,144 @@ impl State {
             .map(|t| t.id)
     }
 
-    pub(super) fn chat_groups(&self, query: &str) -> Vec<Group<'_>> {
-        let query: Arc<str> = query.trim().to_lowercase().into();
-        let mut chats: Vec<_> = self
-            .store
-            .threads
+    pub(super) fn move_sidebar_chat(&mut self, id: u64, target: &str) -> bool {
+        if !self
+            .move_targets()
             .iter()
-            .filter(|t| t.matches_chat(&query))
+            .any(|g| !g.archive && g.key == target)
+        {
+            return false;
+        }
+        let Some(chat) = self.get_mut(id) else {
+            return false;
+        };
+        chat.sidebar_group = Some(target.to_owned());
+        chat.set_archived(false);
+        self.store.rail.toggled.remove(target);
+        self.rail.reveal.set(Some(id));
+        true
+    }
+
+    pub(super) fn reorder_projects(&mut self, source: &str, target: &str) -> bool {
+        let mut order: Vec<_> = self
+            .chat_groups()
+            .into_iter()
+            .filter(|g| g.key.starts_with("path:"))
+            .map(|g| g.key)
             .collect();
+        let (Some(from), Some(to)) = (
+            order.iter().position(|k| k == source),
+            order.iter().position(|k| k == target),
+        ) else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        let key = order.remove(from);
+        order.insert(to, key);
+        self.store.rail.order = order;
+        true
+    }
+
+    pub(super) fn chat_groups(&self) -> Vec<Group<'_>> {
+        self.groups(false)
+    }
+
+    pub(super) fn move_targets(&self) -> Vec<Group<'_>> {
+        self.groups(true)
+    }
+
+    fn groups(&self, include_original_folders: bool) -> Vec<Group<'_>> {
+        let mut chats: Vec<_> = self.store.threads.iter().collect();
         // Stable ordering preserves the saved list for chats that predate
         // timestamps. The first chat in each group also sets the group order.
         chats.sort_by_key(|t| Reverse(t.activity_at));
+        let prefs = &self.store.rail;
         let mut groups = Vec::new();
-        let mut positions = HashMap::new();
+        let mut buckets = HashMap::<String, Vec<&Thread>>::new();
+        let mut names = HashMap::new();
+        let mut keys = Vec::new();
         let mut archived = Vec::new();
+        let mut general = Vec::new();
         for chat in chats {
             if chat.archived {
                 archived.push(chat);
                 continue;
             }
-            let path = chat.group_path();
-            let index = positions.entry(path).or_insert_with(|| {
-                let (key, title) = match path {
-                    Some(path) => {
-                        let name = if chat.scope().is_empty() {
-                            path.file_name()
-                                .unwrap_or(path.as_os_str())
-                                .to_string_lossy()
-                                .into_owned()
-                        } else {
-                            chat.scope().to_owned()
-                        };
-                        (format!("path:{}", path.display()), name)
-                    }
-                    None => ("general".into(), "No project".into()),
-                };
-                groups.push(Group {
-                    key,
-                    title,
-                    threads: Vec::new(),
-                    archive: false,
-                });
-                groups.len() - 1
+            // Empty source folders remain valid move destinations, not sidebar rows.
+            if let Some(path) = chat.group_path() {
+                let key = format!("path:{}", path.display());
+                if !chat.scope().is_empty() {
+                    names.insert(key.clone(), chat.scope());
+                }
+                if include_original_folders
+                    && chat.sidebar_group.is_some()
+                    && !buckets.contains_key(&key)
+                {
+                    keys.push(key.clone());
+                    buckets.insert(key, Vec::new());
+                }
+            }
+            if let Some(key) = chat.project_key()
+                && !prefs.projects.get(&key).is_some_and(|s| s.removed)
+            {
+                if !buckets.contains_key(&key) {
+                    keys.push(key.clone());
+                }
+                buckets.entry(key).or_default().push(chat);
+            } else {
+                general.push(chat);
+            }
+        }
+        // Repository registration alone must never create a chat project.
+        for (name, path) in self.local_projects() {
+            let key = format!("path:{}", path.display());
+            if buckets.contains_key(&key) {
+                names.insert(key, name);
+            }
+        }
+        let ranks: HashMap<_, _> = prefs
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k, i))
+            .collect();
+        keys.sort_by_key(|key| ranks.get(key).copied().unwrap_or(usize::MAX));
+        for key in keys {
+            let style = prefs.projects.get(&key);
+            if style.is_some_and(|s| s.removed) {
+                continue;
+            }
+            let Some(path) = key.strip_prefix("path:") else {
+                continue;
+            };
+            let title = style
+                .filter(|s| !s.name.is_empty())
+                .map(|s| s.name.as_str())
+                .or_else(|| names.get(&key).copied())
+                .unwrap_or_else(|| {
+                    Path::new(path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(path)
+                })
+                .to_owned();
+            let threads = buckets.remove(&key).unwrap_or_default();
+            groups.push(Group {
+                key,
+                title,
+                threads,
+                archive: false,
             });
-            groups[*index].threads.push(chat);
+        }
+        if !general.is_empty() || !groups.is_empty() {
+            groups.push(Group {
+                key: "general".into(),
+                title: "Chats".into(),
+                threads: general,
+                archive: false,
+            });
         }
         if !archived.is_empty() {
             groups.push(Group {
@@ -163,7 +242,7 @@ mod tests {
             chat(3, Some(2), Some("b/work")),
             chat(4, Some(6), Some("a/work")),
         ];
-        let groups = state.chat_groups("");
+        let groups = state.chat_groups();
         assert_eq!(groups.len(), 4);
         assert_eq!(groups[0].title, "work");
         assert_eq!(groups[0].threads[0].id, 4);
@@ -177,25 +256,87 @@ mod tests {
         assert_eq!(state.last_chat_id(), Some(4));
         state.get_mut(4).unwrap().set_archived(true);
         assert_eq!(state.last_chat_id(), Some(6));
-        assert!(state.chat_groups("").last().unwrap().archive);
+        assert!(state.chat_groups().last().unwrap().archive);
     }
 
     #[test]
-    fn search_tracks_title_edits_and_new_turns_including_archived_chats() {
+    fn registered_repositories_only_appear_when_used_by_chats() {
         let mut state = State::default();
-        let mut t = chat(1, None, None);
-        t.title = "Überblick".into();
-        state.store.threads.push(t);
-        assert_eq!(state.chat_groups("  ÜBER ").len(), 1);
-        state.get_mut(1).unwrap().title = "New name".into();
-        assert!(state.chat_groups("über").is_empty());
-        let t = state.get_mut(1).unwrap();
-        t.turns.push(Turn::request("Übersetzung".into(), &[], &[]));
-        t.set_archived(true);
-        assert_eq!(state.last_chat_id(), None);
-        assert!(state.chat_groups("über")[0].archive);
-        assert!(state.chat_groups("other").is_empty());
-        assert!(state.chat_groups("other").is_empty());
+        for path in ["unused", "used", "archived"] {
+            state.store.projects.push(Project {
+                name: format!("org/{path}"),
+                path: path.into(),
+            });
+        }
+        assert!(state.chat_groups().is_empty());
+        state.store.threads = vec![chat(1, None, Some("used")), chat(2, None, Some("archived"))];
+        state.get_mut(2).unwrap().set_archived(true);
+        state.store.rail.order = vec!["path:unused".into()];
+        let groups = state.chat_groups();
+        assert_eq!(
+            groups.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(),
+            ["org/used", "Chats", "Archived"]
+        );
+        assert!(state.move_sidebar_chat(1, "general"));
+        assert!(
+            state
+                .chat_groups()
+                .iter()
+                .all(|g| !g.key.starts_with("path:"))
+        );
+        assert!(!state.move_sidebar_chat(1, "path:unused"));
+        assert!(state.move_sidebar_chat(1, "path:used"));
+        assert_eq!(state.chat_groups()[0].title, "org/used");
+    }
+
+    #[test]
+    fn projects_precede_recent_general_chats_and_removal_preserves_context() {
+        let mut state = State::default();
+        state.store.threads = vec![chat(1, Some(9), None), chat(2, Some(1), Some("app"))];
+        let key = "path:app".to_owned();
+        state
+            .store
+            .rail
+            .projects
+            .entry(key.clone())
+            .or_default()
+            .name = "Studio".into();
+        assert_eq!(state.chat_groups()[0].title, "Studio");
+        state.store.rail.projects.get_mut(&key).unwrap().removed = true;
+        let groups = state.chat_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].key, "general");
+        assert_eq!(groups[0].threads[1].project_key(), Some(key));
+    }
+
+    #[test]
+    fn moves_and_order_survive_reload_without_changing_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("chats.json");
+        let mut state = State::load(file.clone());
+        state.store.threads = vec![
+            chat(1, Some(3), Some("one")),
+            chat(2, Some(2), Some("two")),
+            chat(3, Some(1), None),
+        ];
+        assert!(state.reorder_projects("path:two", "path:one"));
+        assert!(!state.reorder_projects("general", "path:one"));
+        assert!(state.move_sidebar_chat(1, "path:two"));
+        assert!(state.move_sidebar_chat(3, "path:one"));
+        assert!(!state.move_sidebar_chat(3, "archive"));
+        state.save().unwrap();
+        drop(state);
+        let mut state = State::load(file);
+        let groups = state.chat_groups();
+        assert_eq!(groups[0].key, "path:two");
+        assert_eq!(
+            groups[0].threads[0].folder.as_deref(),
+            Some(Path::new("one"))
+        );
+        assert_eq!(groups[1].threads[0].id, 3);
+        assert_eq!(groups[2].title, "Chats");
+        assert!(state.move_sidebar_chat(1, "general"));
+        assert_eq!(state.chat_groups()[2].threads[0].id, 1);
     }
 
     #[test]

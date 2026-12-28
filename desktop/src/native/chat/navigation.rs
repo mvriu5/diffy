@@ -9,16 +9,20 @@ const MAX_WIDTH: f32 = 400.;
 #[serde(default)]
 pub(super) struct Preferences {
     pub(super) width: u16,
+    pub(super) order: Vec<String>,
+    pub(super) projects: HashMap<String, ProjectStyle>,
     last: Option<u64>,
     hidden: bool,
     // Regular groups start open, the archive starts closed.
-    toggled: BTreeSet<String>,
+    pub(super) toggled: BTreeSet<String>,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             width: 260,
+            order: Vec::new(),
+            projects: HashMap::new(),
             last: None,
             hidden: false,
             toggled: BTreeSet::new(),
@@ -26,19 +30,30 @@ impl Default for Preferences {
     }
 }
 
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct ProjectStyle {
+    pub(super) name: String,
+    pub(super) icon: String,
+    pub(super) removed: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Rail {
-    pub(crate) query: String,
+    pub(crate) project_name: String,
+    pub(super) project_key: String,
     pub(super) scroll: gpui::UniformListScrollHandle,
     pub(super) reveal: Cell<Option<u64>>,
-    pub(super) drawer: bool,
+    pub(crate) drawer: bool,
     narrow: bool,
+    slide: Option<motion::Slide>,
+    fraction: f32,
     selected: Option<u64>,
 }
 
 impl State {
     pub(super) fn rail_collapsed(&self, key: &str, archive: bool) -> bool {
-        self.rail.query.trim().is_empty() && (archive != self.store.rail.toggled.contains(key))
+        archive != self.store.rail.toggled.contains(key)
     }
 
     pub(crate) fn has_unread_chats(&self) -> bool {
@@ -69,7 +84,7 @@ impl Board {
     }
 
     fn rail_available(&self) -> bool {
-        self.api.is_some() && (self.showing_chat() || self.tabs.opened_from_chat())
+        self.api.is_some()
     }
 
     // The primary rail, the palette and dropped sources distinguish resuming a
@@ -116,22 +131,11 @@ impl Board {
         self.panel.clear();
         self.chat.draft.menu = "";
         self.chat.rail.drawer = false;
-        self.chat.rail.query.clear();
         self.reset_rail_scroll();
         // Return to unsent text and attachments instead of discarding them.
         self.tabs.chat(0, "New chat".into());
         self.autofocus = Some(Field::Prompt);
         cx.notify();
-    }
-
-    pub(super) fn dedicated_chat(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.chat.draft.menu = "";
-        if let Some(t) = self.chat.get(id) {
-            self.tabs.dedicated_chat(id, t.title.clone());
-            self.chat.rail.drawer = false;
-            self.autofocus = Some(Field::Prompt);
-            cx.notify();
-        }
     }
 
     pub(super) fn archive_chat(&mut self, id: u64, archived: bool, cx: &mut Context<Self>) {
@@ -177,9 +181,6 @@ impl Board {
     }
 
     pub(super) fn toggle_chat_group(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.chat.rail.query.trim().is_empty() {
-            return;
-        }
         if !self.chat.store.rail.toggled.remove(key) {
             self.chat.store.rail.toggled.insert(key.to_owned());
         }
@@ -209,23 +210,20 @@ impl Board {
             return false;
         }
         match key.key.as_str() {
-            "escape" if self.chat.draft.menu == "recent" => self.chat.draft.menu = "",
-            "escape" if typing == Some(Field::ChatFilter) && !self.chat.rail.query.is_empty() => {
-                self.chat.rail.query.clear();
-                self.reset_rail_scroll();
+            "escape"
+                if matches!(
+                    self.chat.draft.menu,
+                    "recent" | "rail-move" | "rail-project" | "rail-remove"
+                ) =>
+            {
+                self.chat.draft.menu = ""
             }
             "escape" if self.chat.rail.drawer => self.chat.rail.drawer = false,
-            "enter" if typing == Some(Field::ChatFilter) => {
-                let hit = self
-                    .chat
-                    .chat_groups(&self.chat.rail.query)
-                    .iter()
-                    .find(|group| !self.chat.rail_collapsed(&group.key, group.archive))
-                    .and_then(|group| group.threads.first())
-                    .map(|t| t.id);
-                if let Some(id) = hit {
-                    self.open_chat(id, TabMode::Foreground, cx);
-                }
+            "enter"
+                if typing == Some(Field::RailProjectName)
+                    && self.chat.draft.menu == "rail-project" =>
+            {
+                self.save_project_name(cx)
             }
             _ => return false,
         }
@@ -234,15 +232,31 @@ impl Board {
         true
     }
 
-    pub(crate) fn sync_chat_rail(&mut self, window: &Window) {
+    pub(crate) fn sync_chat_rail(&mut self, window: &mut Window, cx: &App) {
         let narrow = rail_space(content_width(window), self.tabs.split().is_some()) < MIN_WIDTH;
+        if self.chat.rail.narrow != narrow {
+            self.chat.rail.slide = None;
+        }
         self.chat.rail.narrow = narrow;
         if !narrow || !self.rail_available() {
             self.chat.rail.drawer = false;
         }
-        if !self.rail_available() && self.chat.draft.menu == "recent" {
+        if (!self.rail_available() || (narrow && !self.chat.rail.drawer))
+            && matches!(
+                self.chat.draft.menu,
+                "recent" | "rail-move" | "rail-project" | "rail-remove"
+            )
+        {
             self.chat.draft.menu = "";
         }
+        let open = self.docked_chat_width(window) > 0. || self.chat.rail.drawer;
+        let target = if open { 1. } else { 0. };
+        let now = std::time::Instant::now();
+        let rail = &mut self.chat.rail;
+        rail.fraction = rail
+            .slide
+            .get_or_insert_with(|| motion::Slide::at(target, now))
+            .progress(target, now, 155, window, cx);
         let id = self.tabs.chat_id();
         if self.chat.rail.selected != id {
             self.chat.rail.selected = id;
@@ -271,33 +285,48 @@ impl Board {
         (self.chat.store.rail.width as f32).clamp(MIN_WIDTH, room)
     }
 
+    pub(crate) fn visible_chat_width(&self, window: &Window) -> f32 {
+        if self.chat.rail.narrow || !self.rail_available() {
+            return 0.;
+        }
+        let room = rail_space(content_width(window), self.tabs.split().is_some());
+        if room < MIN_WIDTH {
+            return 0.;
+        }
+        (self.chat.store.rail.width as f32).clamp(MIN_WIDTH, room) * self.chat.rail.fraction
+    }
+
     pub(crate) fn chat_rail_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.rail_available() {
             return None;
         }
-        let width = self.docked_chat_width(window);
         let available = content_width(window);
-        let drawer = self.chat.rail.drawer && self.chat.rail.narrow;
-        if width == 0. && !drawer {
+        let drawer = self.chat.rail.narrow;
+        let fraction = self.chat.rail.fraction;
+        if fraction == 0. && !self.chat.rail.drawer && self.docked_chat_width(window) == 0. {
             return None;
         }
-        let size = if drawer {
-            (self.chat.store.rail.width as f32)
-                .clamp(MIN_WIDTH, MAX_WIDTH)
-                .min(available.max(0.))
+        let max = if drawer {
+            MAX_WIDTH
         } else {
-            width
+            rail_space(available, self.tabs.split().is_some())
         };
+        let size = (self.chat.store.rail.width as f32)
+            .clamp(MIN_WIDTH, max)
+            .min(available.max(0.));
+        // Slide a fixed-width list behind the main rail so titles never reflow.
         let panel = div()
-            .relative()
+            .absolute()
+            .top_0()
+            .left(px(size * (fraction - 1.)))
             .h_full()
             .w(px(size))
             .flex_none()
             .bg(rgb(SURFACE))
             .occlude()
+            .pl(px(4.))
             .child(self.chat_rail(cx))
             .when(!drawer, |el| {
-                let max = rail_space(available, self.tabs.split().is_some());
                 el.on_drag_move(cx.listener(
                     move |b, e: &gpui::DragMoveEvent<ResizeRail>, _, cx| {
                         let requested = f32::from(e.event.position.x - e.bounds.left()) + 3.;
@@ -324,19 +353,28 @@ impl Board {
                     .absolute()
                     .inset_0()
                     .left(px(SIDEBAR_WIDTH))
+                    .overflow_hidden()
                     .occlude()
                     .child(
                         div()
                             .absolute()
                             .inset_0()
-                            .bg(gpui::rgba(0x00000044))
+                            .bg(gpui::rgba((68. * fraction).round() as u32))
                             .id("chat-list-scrim")
                             .on_click(cx.listener(|b, _, _, cx| b.toggle_chat_rail(cx))),
                     )
                     .child(panel.shadow_lg()),
             )
         } else {
-            Some(panel)
+            Some(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h_full()
+                    .w(px(size * fraction))
+                    .overflow_hidden()
+                    .child(panel),
+            )
         }
     }
 
@@ -371,7 +409,7 @@ fn rail_leaves_usable_width_for_each_pane() {
 }
 
 #[test]
-fn rail_preferences_restore_activity_without_saving_search() {
+fn rail_preferences_restore_activity_and_project_style() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("chat.json");
     let mut state = State::load(file.clone());
@@ -382,7 +420,13 @@ fn rail_preferences_restore_activity_without_saving_search() {
         .toggled
         .extend(["general".into(), "archive".into()]);
     state.store.rail.hidden = true;
-    state.rail.query = "private filter text".into();
+    state
+        .store
+        .rail
+        .projects
+        .entry("path:test".into())
+        .or_default()
+        .icon = "spark".into();
     state.store.threads.push(Thread {
         id: 14,
         ..Default::default()
@@ -390,7 +434,7 @@ fn rail_preferences_restore_activity_without_saving_search() {
     state.save().unwrap();
     drop(state);
     let state = State::load(file);
-    assert!(state.rail.query.is_empty());
+    assert_eq!(state.store.rail.projects["path:test"].icon, "spark");
     assert!(state.store.rail.hidden);
     assert!(state.rail_collapsed("general", false));
     assert!(!state.rail_collapsed("archive", true));

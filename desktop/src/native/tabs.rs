@@ -6,6 +6,7 @@ mod commits;
 mod files;
 mod offline;
 mod split;
+use motion::Slide;
 use split::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -569,6 +570,7 @@ impl Tabs {
                 .any(|p| pair.contains(&p.id) && p.target.chat_id().is_some())
         })
     }
+    #[cfg(test)]
     pub(crate) fn opened_from_chat(&self) -> bool {
         self.current().is_some_and(|p| p.from_chat)
     }
@@ -644,12 +646,15 @@ impl Tabs {
         }
         self.dirty = true;
     }
+    #[cfg(test)]
     pub(crate) fn dedicated_chat(&mut self, id: u64, title: String) {
         self.separate_chat(id, title, TabMode::Foreground);
     }
+    #[cfg(test)]
     pub fn background_chat(&mut self, id: u64, title: String) {
         self.separate_chat(id, title, TabMode::Background);
     }
+    #[cfg(test)]
     fn separate_chat(&mut self, id: u64, title: String, mode: TabMode) {
         if id == 0 {
             if mode == TabMode::Foreground {
@@ -701,9 +706,14 @@ impl Tabs {
         }
         self.chat_views.remove(&id);
     }
+    // Chat pages still own navigation, scroll state and split panes, but no strip slot.
+    fn strip_pages(&self) -> impl Iterator<Item = &Page> {
+        self.pages.iter().filter(|p| p.target.chat_id().is_none())
+    }
+
     pub fn height(&self) -> f32 {
         // On Windows the title bar already reserves this space.
-        if cfg!(windows) || self.pages.is_empty() {
+        if cfg!(windows) || self.strip_pages().next().is_none() {
             0.
         } else {
             TAB_BAR_HEIGHT
@@ -866,7 +876,7 @@ impl Tabs {
         self.exiting = None;
         self.menu_position = None;
         self.pages.retain_mut(|page| {
-            if Some(page.id) == keep {
+            if Some(page.id) == keep || page.target.chat_id().is_some() {
                 return true;
             }
             if let Some(review) = page.review.as_mut()
@@ -880,8 +890,6 @@ impl Tabs {
         self.drag = None;
         self.slides
             .retain(|id, _| self.pages.iter().any(|page| page.id == *id));
-        self.chat_views
-            .retain(|id, _| self.pages.iter().any(|p| p.target.chat_id() == Some(*id)));
         self.pairs.clear();
         self.back.clear();
         self.forward.clear();
@@ -902,12 +910,20 @@ impl Tabs {
         }
         let sibling = self.partner(id);
         self.unpair(id);
-        if let Some((index, page)) = self.pages.iter().enumerate().find(|(_, p)| p.id == id) {
-            if let Some(chat) = page.target.chat_id() {
-                self.chat_views.remove(&chat);
-            }
-            self.exiting = Some((index, page.tab_label(), std::time::Instant::now()));
+        if let Some(chat) = self
+            .pages
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.target.chat_id())
+        {
+            self.chat_views.remove(&chat);
         }
+        let exiting = self
+            .strip_pages()
+            .enumerate()
+            .find(|(_, p)| p.id == id)
+            .map(|(index, page)| (index, page.tab_label(), std::time::Instant::now()));
+        self.exiting = exiting;
         self.slides.remove(&id);
         self.drag = None;
         self.pages.retain(|p| p.id != id);

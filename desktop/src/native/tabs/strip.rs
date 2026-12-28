@@ -7,16 +7,22 @@ impl Board {
             return false;
         }
         match k.key.as_str() {
-            "w" if cmd && tabs.active.is_some() => tabs.close(tabs.active.unwrap()),
+            "w" if cmd && tabs.active.is_some() && tabs.chat_id().is_none() => {
+                tabs.close(tabs.active.unwrap())
+            }
             "tab" if cmd => {
-                let len = tabs.pages.len();
-                let i = tabs.pages.iter().position(|p| Some(p.id) == tabs.active);
+                let ids: Vec<_> = tabs.strip_pages().map(|p| p.id).collect();
+                let len = ids.len();
+                if len == 0 {
+                    return false;
+                }
+                let i = ids.iter().position(|id| Some(*id) == tabs.active);
                 let next = if k.modifiers.shift {
                     (i.unwrap_or(0) + len - 1) % len
                 } else {
                     i.map_or(0, |i| (i + 1) % len)
                 };
-                tabs.visit(Some(tabs.pages[next].id));
+                tabs.visit(Some(ids[next]));
             }
             "left" | "right" if k.modifiers.alt => tabs.navigate(k.key == "right"),
             "r" if tabs.active.is_some() => self.reload_page(cx),
@@ -29,7 +35,7 @@ impl Board {
         true
     }
     pub(crate) fn tab_header(&self, header: Div, cx: &mut Context<Self>) -> Div {
-        if self.tabs.pages.is_empty() || !self.panel.is_empty() {
+        if self.tabs.strip_pages().next().is_none() || !self.panel.is_empty() {
             return header;
         }
         header
@@ -58,16 +64,19 @@ impl Board {
                                 }),
                             ),
                         )
-                        .when(self.tabs.pages.len() > 1, |menu| {
-                            menu.child(
-                                context_option("close-other-tabs", "close", "Close other tabs")
-                                    .on_click(cx.listener(move |b, _, _, cx| {
-                                        cx.stop_propagation();
-                                        b.tabs.close_except(Some(id));
-                                        cx.notify();
-                                    })),
-                            )
-                        })
+                        .when(
+                            self.tabs.strip_pages().count() > 1,
+                            |menu| {
+                                menu.child(
+                                    context_option("close-other-tabs", "close", "Close other tabs")
+                                        .on_click(cx.listener(move |b, _, _, cx| {
+                                            cx.stop_propagation();
+                                            b.tabs.close_except(Some(id));
+                                            cx.notify();
+                                        })),
+                                )
+                            },
+                        )
                     })
                     .child(
                         context_option("close-all-tabs", "close", "Close all tabs").on_click(
@@ -90,7 +99,7 @@ impl Board {
             .as_ref()
             .and_then(|(key, _)| key.strip_prefix("peek-")?.parse().ok());
         let positions = self.tabs.positions(hovered, window, cx);
-        let n = self.tabs.pages.len() as f32;
+        let n = self.tabs.strip_pages().count() as f32;
         // Interpolate the slot count so existing tabs resize smoothly even at full width.
         let count = self
             .tabs
@@ -106,7 +115,7 @@ impl Board {
             window.request_animation_frame();
         }
         let tabs = &self.tabs;
-        if tabs.pages.is_empty() && tabs.exiting.is_none() {
+        if n == 0. && tabs.exiting.is_none() {
             return None;
         }
         #[cfg(windows)]
@@ -180,25 +189,24 @@ impl Board {
         }
         // A pair shares one frame but occupies two slots for drag hit testing.
         let mut group = None;
-        for (index, page) in tabs.pages.iter().enumerate() {
+        for (index, page) in tabs.strip_pages().enumerate() {
             let id = page.id;
             let frame = &positions[&id];
             let shift = (frame.position - index as f32) * (width + gap);
             let highlighted = tabs.drag.as_ref().is_some_and(|drag| drag.highlights(id));
             let pair = tabs.pair(id);
+            let mixed = pair.is_some() && tabs.strip_pair(id).is_none();
             let paired = pair.is_some();
-            let span = width * 2. + gap;
+            let span = if mixed { width } else { width * 2. + gap };
             let button = (span * 0.22).min(22.);
             let width = if paired {
-                ((span - 2. * button - 7.) / 2.).max(0.)
+                ((span - 2. * button - 7.) / if mixed { 1. } else { 2. }).max(0.)
             } else {
                 width
             };
             let active = tabs.active == Some(id);
             let (glyph, tint) = if page.target.note_id().is_some() {
                 ("note", self.accent.light)
-            } else if page.target.chat_id().is_some() {
-                ("discussion", self.accent.light)
             } else if page.review.is_some() {
                 ("review-tab", self.accent.light)
             } else {
@@ -211,11 +219,11 @@ impl Board {
             let show_title = width >= 64. && (!show_close || width >= 86.);
             let working = page
                 .target
-                .chat_id()
+                .changes_id()
                 .is_some_and(|id| self.chat.working(id));
             let done = page
                 .target
-                .chat_id()
+                .changes_id()
                 .is_some_and(|id| self.chat.completed.contains(&id));
             let item = row()
                 .id(("tab", id))
@@ -224,8 +232,7 @@ impl Board {
                         .w(px(298.))
                         .gap(px(5.))
                         .child(label(page.title(), FG, 13.).truncate());
-                    if let Some(thread) = page.target.chat_id().or_else(|| page.target.changes_id())
-                    {
+                    if let Some(thread) = page.target.changes_id() {
                         tip = tip.child(self.chat.peek(thread))
                     } else if let Some(v) = page.value.as_ref().filter(|v| pr(v)) {
                         let checks = text(
@@ -252,12 +259,6 @@ impl Board {
                         )
                     }
                     tip
-                })
-                .when_some(page.target.chat_id(), |el, thread| {
-                    el.drag_over(|s, _: &chat::flow::Source, _, _| s.bg(rgb(ACTIVE)).top(px(2.)))
-                        .on_drop(cx.listener(move |b, source: &chat::flow::Source, _, cx| {
-                            b.drop_source(Some(thread), source, cx)
-                        }))
                 })
                 .on_drag(
                     TabDrag {
@@ -316,7 +317,7 @@ impl Board {
                     |el| el.border_2(),
                 )
                 .when_some(
-                    page.target.chat_id().and_then(|id| {
+                    page.target.changes_id().and_then(|id| {
                         self.chat
                             .tab_progress(id, width, self.accent, cx.reduce_motion())
                     }),
@@ -427,6 +428,28 @@ impl Board {
                 }));
             match pair {
                 None => list = list.child(item),
+                Some(_) if mixed => {
+                    list = list.child(
+                        row()
+                            .relative()
+                            .left(px(shift))
+                            .w(px(span))
+                            .h(px(30.))
+                            .flex_none()
+                            .overflow_hidden()
+                            .rounded(px(7.))
+                            .border_1()
+                            .p(px(1.))
+                            .border_color(rgb(if tabs.split() == pair {
+                                self.accent.light
+                            } else {
+                                CONTROL_LINE
+                            }))
+                            .bg(rgb(BG))
+                            .child(item)
+                            .child(self.pair_actions(id, button, cx)),
+                    );
+                }
                 Some([first, _]) if first == id => {
                     let focused = tabs.split() == pair;
                     group = Some(

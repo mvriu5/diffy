@@ -1,7 +1,6 @@
 mod artifacts;
 mod branches;
 mod capabilities;
-mod checkpoints;
 mod commands;
 mod execution;
 mod git_actions;
@@ -124,8 +123,6 @@ pub(super) struct Thread {
     archived: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unread: bool,
-    #[serde(skip)]
-    rail_search: organize::Search,
     #[serde(skip_serializing_if = "Option::is_none")]
     batch: Option<delegation::Batch>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -173,7 +170,10 @@ pub(super) struct Thread {
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_to: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    checkpoints: Vec<checkpoints::Snapshot>,
+    // Round-trip snapshots from older profiles without creating new ones.
+    checkpoints: Vec<V>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sidebar_group: Option<String>,
     #[serde(skip)]
     pub(crate) tools: tools::Tools,
     turns: Vec<Turn>,
@@ -665,7 +665,7 @@ impl State {
         state
     }
     pub(super) fn has_running_session(&self) -> bool {
-        // A Git action or checkpoint also owns its worktree until its result is applied.
+        // A Git action also owns its worktree until its result is applied.
         self.store
             .threads
             .iter()
@@ -730,7 +730,6 @@ enum Action {
 }
 const SAVE_FAILED: &str = "Could not save chat history or repository mappings.";
 enum Event {
-    Checkpoint(Result<checkpoints::Snapshot>),
     ProjectStatus(bool),
     Tree(Tree),
     Baseline(worktree::Baseline),
@@ -903,20 +902,15 @@ impl Board {
         cx.notify();
     }
 
-    pub(super) fn open_chat(&mut self, id: u64, mode: TabMode, cx: &mut Context<Self>) {
-        if id == 0 && mode == TabMode::Foreground {
+    pub(super) fn open_chat(&mut self, id: u64, _mode: TabMode, cx: &mut Context<Self>) {
+        if id == 0 {
             self.new_chat(cx);
             return;
         }
         if let Some(t) = self.chat.get(id) {
-            match mode {
-                TabMode::Foreground => {
-                    self.tabs.chat(id, t.title.clone());
-                    self.chat.rail.drawer = false;
-                    self.autofocus = Some(Field::Prompt);
-                }
-                TabMode::Background => self.tabs.background_chat(id, t.title.clone()),
-            }
+            self.tabs.chat(id, t.title.clone());
+            self.chat.rail.drawer = false;
+            self.autofocus = Some(Field::Prompt);
         }
         cx.notify()
     }

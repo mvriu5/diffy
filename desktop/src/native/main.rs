@@ -173,6 +173,7 @@ fn icon(name: &str, color: u32) -> gpui::Svg {
             r#"<circle cx="4" cy="3" r="1.7"/><circle cx="4" cy="13" r="1.7"/><circle cx="12" cy="13" r="1.7"/><path d="M4 5v6M12 11V6q0-3-3-3H8m2-2L8 3l2 2"/>"#
         }
         "right" => r#"<path d="m6 4 4 4-4 4"/>"#,
+        "arrow-up" => r#"<path d="M8 14V2M2.5 7.5 8 2l5.5 5.5"/>"#,
         "arrow-down" => r#"<path d="M8 2v12M2.5 8.5 8 14l5.5-5.5"/>"#,
         "arrow-left" => r#"<path d="M13.5 8h-11M7.5 3l-5 5 5 5"/>"#,
         "arrow-right" => r#"<path d="M2.5 8h11M8.5 3l5 5-5 5"/>"#,
@@ -248,7 +249,7 @@ enum Field {
     ReviewerSearch,
     Prompt,
     ChatSearch,
-    ChatFilter,
+    RailProjectName,
     FindTurn,
     CardValue,
     ChatTitle,
@@ -276,7 +277,7 @@ const FIELDS: [(Field, &str, bool); 27] = [
     (Field::FindTurn, "Search messages, code and tools", false),
     (Field::CardValue, "Enter value", false),
     (Field::ChatSearch, "Search...", false),
-    (Field::ChatFilter, "Search chats", false),
+    (Field::RailProjectName, "Project name", false),
     (Field::GitMessage, "Pull request title", false),
     (Field::CommitMessage, "Write a commit message…", true),
     (
@@ -1304,7 +1305,7 @@ impl Board {
                     | Field::Prompt
                     | Field::ChatTitle
                     | Field::ChatSearch
-                    | Field::ChatFilter
+                    | Field::RailProjectName
                     | Field::FindTurn
                     | Field::CardValue
                     | Field::CommitMessage
@@ -1595,6 +1596,7 @@ impl Render for Board {
             cx.defer_in(window, |b, _, _| b.browsers.end_frame());
         }
         let content = self.render_content(window, cx);
+        let divider = self.visible_chat_width(window) > 0. || self.chat.rail.drawer;
         #[cfg(windows)]
         let content = {
             let parts = self.parts(cx);
@@ -1605,14 +1607,24 @@ impl Render for Board {
                 .child(self.tab_header(titlebar(window, tabs, parts.mascot), cx))
                 .child(content)
         };
-        content
+        content.relative().when(divider, |root| {
+            root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(SIDEBAR_WIDTH - 1.))
+                    .w(px(1.))
+                    .bg(rgb(LINE)),
+            )
+        })
     }
 }
 
 impl Board {
     fn workspace_row(&mut self, content: Div, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut rail = self.chat_rail_panel(window, cx);
-        let docked = self.docked_chat_width(window) > 0.;
+        let docked = self.visible_chat_width(window) > 0. || self.docked_chat_width(window) > 0.;
         row()
             .relative()
             .flex_1()
@@ -1820,8 +1832,8 @@ impl Board {
         }
     }
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        self.sync_chat_rail(window);
-        let content_width = content_width(window) - self.docked_chat_width(window);
+        self.sync_chat_rail(window, cx);
+        let content_width = content_width(window) - self.visible_chat_width(window);
         self.compact = if self.tabs.split().is_some() {
             content_width < 1608.
         } else {

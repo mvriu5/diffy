@@ -1721,52 +1721,6 @@ mod tests {
     }
 
     #[test]
-    fn checkpoints_restore_files_without_staging() {
-        use crate::chat::checkpoints::{capture, restore};
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("repo");
-        std::fs::create_dir(&root).unwrap();
-        let tree = sample(&root, 1);
-        let index = git(&tree.path, &["write-tree"]).unwrap();
-        let before = capture(&tree, 1).unwrap();
-        let added = tree.path.join("new.bin");
-        std::fs::write(&added, [0, 2, 3]).unwrap();
-        std::fs::remove_file(tree.path.join("d0/f0.txt")).unwrap();
-        let after = capture(&tree, 2).unwrap();
-        restore(&tree, &after, &before).unwrap();
-        assert!(!added.exists());
-        assert!(tree.path.join("d0/f0.txt").exists());
-        restore(&tree, &before, &after).unwrap();
-        assert_eq!(std::fs::read(added).unwrap(), [0, 2, 3]);
-        assert_eq!(git(&tree.path, &["write-tree"]).unwrap(), index);
-    }
-    #[test]
-    fn automatic_checkpoints_restore_one_tracked_path_without_touching_the_index() {
-        use crate::chat::checkpoints::{automatic, restore_path};
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("repo");
-        std::fs::create_dir(&root).unwrap();
-        let tree = sample(&root, 2);
-        let a = tree.path.join("d0/f0.txt");
-        let b = tree.path.join("d1/f1.txt");
-        let extra = tree.path.join(".env");
-        std::fs::write(&a, "initial local change").unwrap();
-        std::fs::write(&extra, "private").unwrap();
-        let before = automatic(&tree, 0).unwrap();
-        std::fs::write(&a, "first edit").unwrap();
-        std::fs::write(&b, "second edit").unwrap();
-        std::fs::write(&extra, "leave alone").unwrap();
-        git(&tree.path, &["add", "d1/f1.txt"]).unwrap();
-        let index = git(&tree.path, &["write-tree"]).unwrap();
-        let after = automatic(&tree, 1).unwrap();
-        assert!(restore_path(&tree, &after, &before, Some("d0")).is_err());
-        restore_path(&tree, &after, &before, Some("d0/f0.txt")).unwrap();
-        assert_eq!(std::fs::read_to_string(a).unwrap(), "initial local change");
-        assert_eq!(std::fs::read_to_string(b).unwrap(), "second edit");
-        assert_eq!(std::fs::read_to_string(extra).unwrap(), "leave alone");
-        assert_eq!(git(&tree.path, &["write-tree"]).unwrap(), index);
-    }
-    #[test]
     fn previews_show_edits_hidden_from_git() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("repo");

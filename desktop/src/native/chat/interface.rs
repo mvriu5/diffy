@@ -265,7 +265,10 @@ fn answers_split_into_text_tables_and_code() {
 
 impl Board {
     pub(crate) fn dismiss_chat_popup(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.chat.draft.menu == "recent" {
+        if matches!(
+            self.chat.draft.menu,
+            "recent" | "rail-move" | "rail-project" | "rail-remove"
+        ) {
             self.chat.draft.menu = "";
             cx.notify();
             return true;

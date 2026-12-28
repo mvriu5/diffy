@@ -324,7 +324,7 @@ and cached image downloads. Authenticated downloads stay in memory.
    your file manager.
    In a folder without a recognized GitHub origin, **Agent edits files directly**
    in the selected directory. No Git setup is required. Ask and Plan stay read-only.
-   GitHub worktrees, checkpoints and publishing require a connected repository.
+   GitHub worktrees and publishing require a connected repository.
 
    For a GitHub repository, in **Settings → Repositories**, locate a trusted checkout, scan a parent
    directory or clone an `owner/repository` into a selected folder. Diffy
@@ -411,8 +411,8 @@ Type `/` to browse commands. Choose one, fill in the arguments and send with
 | `/ask`, `/plan`, `/agent` | Switch mode. Add a question to start immediately. |
 | `/review` | Ask for a read-only review of local changes. |
 | `/status`, `/agents` | Show run details or the provider's workers. |
-| `/fork`, `/edit`, `/retry` | Branch with a snapshot of the visible transcript, edit the last prompt or run it again in a branch. A branch is separate from a file checkpoint. |
-| `/temporary [question]` | Open a read-only chat held in memory until exit, deletion or profile change. Closing the tab keeps it available. Providers still receive your messages. |
+| `/fork`, `/edit`, `/retry` | Branch with a snapshot of the visible transcript, edit the last prompt or run it again in a branch. |
+| `/temporary [question]` | Open a read-only chat held in memory until exit, deletion or profile change. Providers still receive your messages. |
 | `/side [question]` | Ask about the current chat in a temporary branch while work continues. |
 | `/return [note]` | Copy the side answer or a note into the original chat's draft. This can save the copied text in a regular chat. Review it before sending. |
 | `/history on` | Save bounded, filtered tool details for future replies in the local database. Output can still contain private data. Use `/history off` to stop saving or `/history clear` to remove existing output from this chat. |
@@ -499,23 +499,31 @@ After a restart or a failed summary, use **Summarize** to combine available
 results. **Cancel group** stops outstanding runs and leaves the chats available.
 Review and publish each worktree separately.
 
-**Chat** in the main sidebar returns to the last conversation. Use **New chat**
-to open the composer, including any unsent draft. The second sidebar groups
-conversations by repository or folder, with **No project** for general chats.
-The most recently active conversations appear first. Search matches titles
-and messages, including those in collapsed groups and **Archived**. Press
-Enter to open the first result or Escape to clear the filter.
+**Chat** in the main sidebar returns to the last conversation. Use **+**
+next to the collapse arrow to open the composer, including any unsent draft.
+The chat sidebar stays available across tabs. Only projects with unarchived
+conversations appear in the sidebar. Projects appear
+in order of recent activity until you drag a project heading onto another
+to set a custom order. **Chats** and **Archived** stay at the bottom.
+
+Drag a conversation onto a heading or right-click it and choose **Move to…**.
+This only changes the sidebar grouping. The working folder, repository and
+agent permissions stay the same. Moving an archived conversation restores it.
+
+Right-click a project heading to edit its display name or choose an icon.
+Press Enter or click the checkmark to save the name. **Remove from sidebar**
+moves its chats to **Chats** without changing files or repository links.
+Right-click one of those chats and choose **Restore project** to bring it back.
 
 Drag the right edge of the chat list to resize it. Collapse it with the
 arrow and reopen it from the chat header. In narrow windows the list slides
-over the page. Diffy remembers the width and folded groups per profile.
-Opening an issue or pull request from a chat keeps the list available.
+over the page. Diffy remembers the width, folded groups and project
+customizations per profile.
 
 Right-click a conversation to rename it, archive or restore it, delete it,
-view changes or open linked issues and pull requests. **Open in new tab**
-keeps that conversation in its own tab. Use the existing split view controls
-to put two chats side by side. The shared tab keeps each chat's scroll position
-while switching. Chats that were already open during an upgrade keep their tabs.
+view changes or open linked issues and pull requests. Switch chats in the sidebar.
+Each conversation retains its scroll position. The tab strip and Ctrl+Tab
+are reserved for other views such as files, changes and pull requests.
 
 Running tasks show their current step, and a dot identifies unread replies.
 Hover over a chat for its full title, status and available worktree details.
@@ -725,25 +733,6 @@ Hover over a message for **Copy message**, **Branch from here** and
 original message. Click the preview to jump to the original, or use **×** to
 remove the reference before sending. Select text to quote just a passage or
 attach it as a removable **@selection** chip.
-
-With an idle Git worktree, open **Checkpoints → Save checkpoint**. This
-saves a local Git tree including new, non-ignored files. Check for secrets
-before saving. **Diff** shows changes from your current files to the saved
-state. **Fork** creates a branch and worktree with those files. **Restore**
-asks for confirmation and saves a backup before applying file changes.
-The current branch, HEAD and staged changes stay in place. Ignored files
-and changes inside submodules are outside the snapshot. Local Git refs
-under `refs/diffy/checkpoints/` persist after chat deletion and can travel
-with a mirror push.
-
-Before an Agent run in an isolated worktree, Diffy keeps up to ten recent
-automatic checkpoints per chat. These cover files tracked in HEAD. Temporary
-chats, pending merges, potentially sensitive paths, and changes over 8 MiB
-are skipped. Filename checks cannot detect every secret. Git maintenance
-can expire these temporary objects. Use **Save checkpoint** for durable
-storage. Open **Diff** and select a file to inspect its patch or choose
-**Restore file** to restore it alone. Automatic checkpoints require the
-same HEAD for restore. Use **Fork** after a commit.
 
 ### Interactive chat cards
 

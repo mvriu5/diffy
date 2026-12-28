@@ -131,7 +131,7 @@ impl Board {
             self.media.next_frame();
             self.rows.get_mut().clear();
         }
-        let mut width = content_width(window) - self.docked_chat_width(window);
+        let mut width = content_width(window) - self.visible_chat_width(window);
         if let Some(pair) = self.tabs.split() {
             width = (width - 8.) / 2.;
             let id = pair.into_iter().nth(slot);

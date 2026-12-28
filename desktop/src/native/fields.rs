@@ -41,7 +41,7 @@ impl Board {
             Field::ChatTitle => &mut self.chat.rename,
             Field::FindTurn => &mut self.chat_mut().tools.query,
             Field::CardValue => &mut self.chat_mut().tools.input,
-            Field::ChatFilter => &mut self.chat.rail.query,
+            Field::RailProjectName => &mut self.chat.rail.project_name,
             Field::ChatSearch => &mut self.chat_mut().search,
             Field::CommitMessage => &mut self.chat_mut().commit_message,
             Field::GitMessage => &mut self.chat_mut().message,
@@ -92,7 +92,6 @@ impl Board {
             }
             Field::IssueBlocker => self.search_blockers(cx),
             Field::FindTurn => self.chat_mut().find_turn(0),
-            Field::ChatFilter => self.reset_rail_scroll(),
             #[cfg(windows)]
             Field::CardValue => {
                 let key = self.chat_mut().tools.editing.clone();

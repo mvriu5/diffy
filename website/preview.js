@@ -1,3 +1,4 @@
+import { mountChatRail } from "./chat-rail"
 import * as views from "./pages"
 import { setAppearance } from "./appearance"
 import { updateAnswer } from "./agents"
@@ -51,7 +52,7 @@ export function preview() {
     return `<section class="try" aria-label="Interactive Diffy preview with sample data">${tourBar()}<div class="frame">
  <div class="window" tabindex="0">
  <div class="bar"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><div class="strip"></div>${pip()}</div>
- <div class="workspace"><aside>${rail}<i class="marker"></i></aside><div class="panes"></div></div>
+ <div class="workspace"><aside>${rail}<i class="marker"></i></aside><div class="chat-rail"></div><div class="panes"></div></div>
  <div class="overlay" hidden></div></div>
  </div></section>`
 }
@@ -63,7 +64,7 @@ export function mountPreview() {
         overlay = win.querySelector(".overlay")
     const items = groups.flatMap((g) => g[1])
     const item = (id) => items.find((row) => String(row[0]) === id)
-    const tabs = ["248", "241", "agent", "web"],
+    const tabs = ["248", "241", "web"],
         history = ["Home"],
         future = [],
         collapsed = new Set(),
@@ -83,7 +84,7 @@ export function mountPreview() {
         return (chats[id] ??= {
             mode: id === "agent" ? "Agent" : "Ask",
             model: "Codex",
-            project: id === "Chat" ? "" : "orbit/web",
+            project: id === "Chat" || id === "metrics" ? "" : id === "permissions" ? "orbit/api" : "orbit/web",
             folder: "",
             full: false,
             effort: { Codex: 0, "Claude Code": 0 },
@@ -108,6 +109,7 @@ export function mountPreview() {
         drag = "",
         unread = 2,
         provider = "Codex"
+    const chatRail = mountChatRail(win, views.threads, show, modal, hide)
     function label(id) {
         if (id === "web" || id === "api") return "orbit/" + id
         if (id in views.threads) return views.threads[id][0]
@@ -215,18 +217,19 @@ export function mountPreview() {
         }
         const rail = win.querySelector("aside")
         for (const b of rail.querySelectorAll("button:not(.usage)")) {
-            const on = b.title === active
+            const on = b.title === (active in views.threads ? "Chat" : active)
             b.setAttribute("aria-pressed", on)
             b.classList.toggle("unread", b.title === "Notifications" && !!unread)
             if (on) rail.querySelector(".marker").style.top = b.offsetTop + 6 + "px"
         }
-        rail.querySelector(".marker").hidden = !pages.includes(active)
+        rail.querySelector(".marker").hidden = !pages.includes(active) && !(active in views.threads)
+        chatRail.render(active)
     }
     function show(id, record = true, pair = false) {
         const hadFocus = win.contains(document.activeElement)
         const changed = active !== id
         saveScroll()
-        if (!pages.includes(id) && !tabs.includes(id)) tabs.push(id)
+        if (!(id in views.threads) && !pages.includes(id) && !tabs.includes(id)) tabs.push(id)
         if (pair && tabs.includes(active) && active !== id && tabs.includes(id)) {
             tabs.splice(tabs.indexOf(id), 1)
             tabs.splice(tabs.indexOf(active) + 1, 0, id)
@@ -437,7 +440,7 @@ export function mountPreview() {
         const tab = e.target.closest(".tab"),
             id = e.target.closest('[data-do^="open:"]')?.dataset.do.slice(5)
         if (tab) close(tab.dataset.id)
-        else if (id && !tabs.includes(id)) {
+        else if (id && !(id in views.threads) && !tabs.includes(id)) {
             tabs.push(id)
             bar()
         }
@@ -460,6 +463,8 @@ export function mountPreview() {
         const [action, id, arg] = target.dataset.do.split(":")
         const chat = getChat(["ask", "build", "runChat"].includes(action) ? "Chat" : active)
         switch (action) {
+            case "rail":
+                return chatRail.action(id, arg)
             case "runMenu":
                 return modal(act("loadRuns", "Refresh", "entry") + act("moreRuns", "Load more repositories", "entry"))
             case "loadRuns":
@@ -488,6 +493,7 @@ export function mountPreview() {
                 return
             case "open":
             case "page":
+                if (id === "Chat") return chatRail.resume()
                 if (id === "Notifications") {
                     hide()
                     return notificationPanel()
@@ -837,6 +843,7 @@ export function mountPreview() {
             if (key === "Chat") {
                 key = "conversation" + Object.keys(views.threads).length
                 views.threads[key] = [value.slice(0, 40), q, answer, type]
+                chatRail.add(key, chat.project || chat.folder)
                 chats[key] = { ...chat, effort: { ...chat.effort }, context: [], prompt: "", log: {} }
             } else (chat.log[key] ??= []).push([q, answer, type])
             chat.context = []
@@ -860,7 +867,8 @@ export function mountPreview() {
             if (!overlay.hidden) {
                 hide()
                 win.focus({ preventScroll: true })
-            } else if (tabs.includes(active)) strip.querySelector("[data-do=back]")?.click()
+            } else if (chatRail.dismiss()) return
+            else if (tabs.includes(active)) strip.querySelector("[data-do=back]")?.click()
             return
         }
         if (mod && e.key === "k") {

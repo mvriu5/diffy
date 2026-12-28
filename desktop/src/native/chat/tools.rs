@@ -32,11 +32,6 @@ pub(crate) struct Tools {
     find: bool,
     hits: Vec<usize>,
     cursor: usize,
-    pub history: bool,
-    pub confirm: Option<usize>,
-    pub(super) checkpoint_diff: Option<checkpoints::FileList>,
-    pub(super) restore_file: Option<String>,
-    pub report: String,
     pub saving: bool,
 }
 
@@ -168,22 +163,7 @@ impl Board {
                 )
             }
         } else {
-            if t.tree.is_some() {
-                bar = bar.child(
-                    ghost()
-                        .id("chat-checkpoints")
-                        .child(label(
-                            format!("Checkpoints · {}", t.checkpoints.len()),
-                            MUTED,
-                            12.,
-                        ))
-                        .on_click(cx.listener(|b, _, _, cx| {
-                            b.chat_mut().tools.history ^= true;
-                            cx.notify()
-                        })),
-                );
-            }
-            let mut visible = t.tree.is_some();
+            let mut visible = false;
             let q = t.prompt.trim_start().to_lowercase();
             if q.chars().count() >= 2 && !t.busy {
                 let options = if t.tree.is_some() {
@@ -262,9 +242,6 @@ impl Board {
                 }
             }
             out = out.child(list)
-        }
-        if s.history {
-            out = out.child(self.checkpoint_panel(t, cx))
         }
         Some(out)
     }

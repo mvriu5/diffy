@@ -105,7 +105,7 @@ impl Board {
         t.before_run = None;
         t.diff.clear();
         t.partial.status("Bereite Anfrage vor");
-        let checkpoint_turn = (write && !t.temporary).then_some(t.turns.len());
+
         if !summarizing {
             let mut turn = Turn::request(prompt, &t.files, &t.links);
             turn.reply_to = reply_to.filter(|i| *i < t.turns.len());
@@ -293,11 +293,6 @@ impl Board {
                 } else {
                     project.map(|p| p.path).or(folder)
                 };
-                if let (Some(turn), Some(w)) = (checkpoint_turn, tree.as_ref())
-                    && !w.direct() && !w.merging()
-                {
-                    let _ = tx.try_send(Event::Checkpoint(checkpoints::automatic(w, turn)));
-                }
                 if write
                     && let Some(w) = &tree
                     && let Ok(before) = worktree::baseline(w)
@@ -439,7 +434,6 @@ impl Board {
                                 }
                                 t.tree = Some(tree);
                             }
-                            Event::Checkpoint(result) => t.record_checkpoint(result),
                             Event::Baseline(before) => {
                                 t.before_run = Some(before);
                                 persist = false;

@@ -1,6 +1,47 @@
 use super::*;
 use gpui::{Animation, AnimationExt};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+pub(crate) struct Slide {
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+impl Slide {
+    pub(crate) fn at(value: f32, now: Instant) -> Self {
+        Self {
+            from: value,
+            to: value,
+            start: now,
+        }
+    }
+    pub(crate) fn progress(
+        &mut self,
+        dest: f32,
+        now: Instant,
+        ms: u64,
+        window: &mut Window,
+        cx: &App,
+    ) -> f32 {
+        if cx.reduce_motion() {
+            *self = Self::at(dest, now);
+            return dest;
+        }
+        let t = (now.duration_since(self.start).as_secs_f32() * 1000. / ms as f32).min(1.);
+        let value = self.to + (self.from - self.to) * (1. - t).powi(3);
+        if self.to != dest {
+            *self = Self {
+                from: value,
+                to: dest,
+                start: now,
+            };
+        }
+        if value != dest {
+            window.request_animation_frame()
+        }
+        value
+    }
+}
 
 thread_local! { static SETTLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// Builds content that was already shown once, without its entrance animations.

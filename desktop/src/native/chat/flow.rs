@@ -10,7 +10,14 @@ pub(crate) enum Source {
 }
 impl Render for Source {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        tooltip_label("Attach to chat", FG)
+        tooltip_label(
+            if matches!(self, Self::Chat(_)) {
+                "Move or attach chat"
+            } else {
+                "Attach to chat"
+            },
+            FG,
+        )
     }
 }
 pub(crate) fn drag(

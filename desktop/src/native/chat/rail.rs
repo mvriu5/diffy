@@ -1,14 +1,21 @@
 use super::*;
 
-const ROW_HEIGHT: f32 = 36.;
+const ROW_HEIGHT: f32 = 42.;
 
 // Keep only identifiers for conversations. The list builds controls and tooltips
 // for visible rows, even when a profile has years of saved conversations.
+#[derive(Clone)]
+struct ProjectDrag(String, String);
+impl Render for ProjectDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        tooltip_panel().child(label(self.1.clone(), FG, 13.).max_w(px(220.)).truncate())
+    }
+}
+
 enum Item {
     Heading {
         key: String,
         title: String,
-        count: usize,
         folded: bool,
         unread: bool,
         waiting: bool,
@@ -19,14 +26,12 @@ enum Item {
 impl Board {
     pub(crate) fn chat_rail(&self, cx: &mut Context<Self>) -> Div {
         let rail = &self.chat.rail;
-        let searching = !rail.query.trim().is_empty();
         let mut items = Vec::new();
-        for group in self.chat.chat_groups(&rail.query) {
+        for group in self.chat.chat_groups() {
             let folded = self.chat.rail_collapsed(&group.key, group.archive);
             items.push(Item::Heading {
                 key: group.key,
                 title: group.title,
-                count: group.threads.len(),
                 folded,
                 unread: folded && group.threads.iter().any(|t| t.unread),
                 waiting: folded && group.threads.iter().any(|t| t.waiting()),
@@ -43,76 +48,36 @@ impl Board {
             rail.scroll.scroll_to_item(i, gpui::ScrollStrategy::Center);
         }
 
-        let header = col()
+        let header = row()
             .flex_none()
             .px(px(10.))
-            .pt(px(8.))
-            .pb(px(10.))
-            .gap(px(8.))
+            .py(px(8.))
+            .gap(px(2.))
+            .child(heading("Chats").pl(px(4.)).flex_1())
             .child(
-                row()
-                    .justify_between()
-                    .pl(px(4.))
-                    .child(heading("Chats"))
-                    .child(
-                        ghost()
-                            .id("collapse-chat-rail")
-                            .size(px(26.))
-                            .px_0()
-                            .child(icon("left", MUTED).size(px(16.)))
-                            .side_tip("collapse-chat-rail", self, cx, || {
-                                tooltip_label("Hide chat sidebar", FG)
-                            })
-                            .on_click(cx.listener(|b, _, _, cx| b.toggle_chat_rail(cx))),
-                    ),
-            )
-            .child(
-                button_base()
+                ghost()
                     .id("new-rail-chat")
-                    .justify_start()
-                    .gap(px(8.))
-                    .bg(rgb(self.accent.dark))
-                    .hover(|s| s.bg(rgb(ACTIVE)))
-                    .child(icon("plus", self.accent.light))
-                    .child(label("New chat", FG, 13.))
+                    .size(px(26.))
+                    .px_0()
+                    .child(icon("plus", FG).size(px(14.)))
+                    .side_tip("new-rail-chat", self, cx, || tooltip_label("New chat", FG))
                     .on_click(cx.listener(|b, _, _, cx| b.new_chat(cx))),
             )
             .child(
-                row()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.input(Field::ChatFilter)),
-                    )
-                    .when(!rail.query.is_empty(), |el| {
-                        el.child(
-                            ghost()
-                                .id("clear-chat-filter")
-                                .size(px(24.))
-                                .px_0()
-                                .child(icon("close", MUTED).size(px(14.)))
-                                .side_tip("clear-chat-filter", self, cx, || {
-                                    tooltip_label("Clear search", FG)
-                                })
-                                .on_click(cx.listener(|b, _, _, cx| {
-                                    b.chat.rail.query.clear();
-                                    b.reset_rail_scroll();
-                                    b.autofocus = Some(Field::ChatFilter);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                ghost()
+                    .id("collapse-chat-rail")
+                    .size(px(26.))
+                    .px_0()
+                    .child(icon("left", MUTED).size(px(16.)))
+                    .side_tip("collapse-chat-rail", self, cx, || {
+                        tooltip_label("Hide chat sidebar", FG)
+                    })
+                    .on_click(cx.listener(|b, _, _, cx| b.toggle_chat_rail(cx))),
             );
 
         let mut list = div().flex_1().min_h_0().px(px(6.)).pb(px(6.));
         if items.is_empty() {
-            let message = if searching {
-                "No matching chats"
-            } else {
-                "No chats yet"
-            };
+            let message = "No chats yet";
             list = list.child(label(message, MUTED, 13.).p(px(10.)));
         } else {
             list = list.child(
@@ -133,10 +98,13 @@ impl Board {
             .bg(rgb(SURFACE))
             .child(header)
             .child(list);
-        if self.chat.draft.menu == "recent"
+        if matches!(self.chat.draft.menu, "recent" | "rail-move")
             && let Some(chat) = self.chat.get(self.chat.target_id)
         {
             sidebar = sidebar.child(self.rail_menu(chat, cx));
+        }
+        if matches!(self.chat.draft.menu, "rail-project" | "rail-remove") {
+            sidebar = sidebar.child(self.rail_project_menu(cx));
         }
         sidebar
     }
@@ -146,46 +114,98 @@ impl Board {
             Item::Heading {
                 key,
                 title,
-                count,
                 folded,
                 unread,
                 waiting,
             } => {
                 let glyph = match key.as_str() {
                     "archive" => "archive",
-                    "general" => "discussion",
-                    _ => "folder",
+                    _ => self
+                        .chat
+                        .store
+                        .rail
+                        .projects
+                        .get(key)
+                        .map(|p| p.icon.as_str())
+                        .filter(|i| !i.is_empty())
+                        .unwrap_or("folder"),
                 };
                 let id = format!("chat-group-{key}");
-                let searching = !self.chat.rail.query.trim().is_empty();
                 row()
                     .id(gpui::SharedString::from(id.clone()))
+                    .group(id.clone())
+                    .w_full()
+                    .min_w_0()
                     .h(px(ROW_HEIGHT))
                     .px(px(8.))
                     .gap(px(6.))
-                    .rounded(px(BUTTON_RADIUS))
-                    .when(!searching, |el| {
+                    .cursor_pointer()
+                    .on_click(cx.listener({
                         let key = key.clone();
-                        el.cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)))
-                            .child(motion::chevron(!folded, MUTED))
-                            .on_click(cx.listener(move |b, _, _, cx| {
-                                b.toggle_chat_group(&key, cx);
-                            }))
+                        move |b, _, _, cx| b.toggle_chat_group(&key, cx)
+                    }))
+                    .when(key != "general", |el| {
+                        el.child(icon(glyph, MUTED).size(px(14.)))
                     })
-                    .child(icon(glyph, MUTED).size(px(14.)))
+                    .when(key != "archive", |el| {
+                        let target = key.clone();
+                        let accent = self.accent.light;
+                        el.drag_over(move |s, source: &flow::Source, _, _| {
+                            if matches!(source, flow::Source::Chat(_)) {
+                                s.border_b_1().border_color(rgb(accent))
+                            } else {
+                                s
+                            }
+                        })
+                        .on_drop(cx.listener(
+                            move |b, source: &flow::Source, _, cx| {
+                                if let flow::Source::Chat(id) = source {
+                                    b.move_rail_chat(*id, &target, cx);
+                                }
+                            },
+                        ))
+                    })
                     .child(
                         label(title.clone(), MUTED, 12.)
                             .font_weight(FontWeight::SEMIBOLD)
+                            .group_hover(id.clone(), |s| s.text_color(rgb(FG)))
                             .flex_1()
                             .min_w_0()
                             .truncate(),
                     )
                     .when(*waiting, |el| el.child(icon("alert", GOLD).size(px(13.))))
                     .when(*unread, |el| el.child(dot(self.accent.light).size(px(6.))))
-                    .child(label(count.to_string(), DIM, 12.).flex_none())
+                    .child(motion::chevron(!folded, MUTED))
                     .when_some(key.strip_prefix("path:"), |el, path| {
-                        el.side_tip(id, self, cx, || {
+                        let key = key.clone();
+                        let title = title.clone();
+                        let target = key.clone();
+                        let accent = self.accent.light;
+                        el.on_drag(ProjectDrag(key.clone(), title.clone()), |d, _, _, cx| {
+                            cx.new(|_| d.clone())
+                        })
+                        .drag_over(move |s, _: &ProjectDrag, _, _| {
+                            s.border_b_1().border_color(rgb(accent))
+                        })
+                        .on_drop(cx.listener(move |b, project: &ProjectDrag, _, cx| {
+                            if b.chat.reorder_projects(&project.0, &target) {
+                                b.save_chat();
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |b, e: &gpui::MouseDownEvent, _, cx| {
+                                b.chat.rail.project_key = key.clone();
+                                b.chat.rail.project_name = title.clone();
+                                b.chat.menu_position = e.position;
+                                b.chat.draft.menu = "rail-project";
+                                b.autofocus = Some(Field::RailProjectName);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .side_tip(id, self, cx, || {
                             tooltip_panel()
                                 .child(label(path.to_owned(), FG, 12.).whitespace_normal())
                         })
@@ -222,8 +242,10 @@ impl Board {
             };
             marker = marker.child(icon(glyph, color).size(px(14.)));
         }
-        let mut info = col().flex_1().min_w_0().child(
+        let mut info = col().flex_1().min_w_0().overflow_hidden().child(
             label(chat.title.clone(), FG, 13.)
+                .w_full()
+                .min_w_0()
                 .line_height(px(17.))
                 .when(chat.unread, |el| el.font_weight(FontWeight::SEMIBOLD))
                 .truncate(),
@@ -236,6 +258,8 @@ impl Board {
                 .unwrap_or(status);
             info = info.child(
                 label(detail.to_owned(), tint, 11.)
+                    .w_full()
+                    .min_w_0()
                     .line_height(px(14.))
                     .truncate(),
             );
@@ -244,7 +268,9 @@ impl Board {
         row()
             .id(("rail-chat", id))
             .h(px(ROW_HEIGHT))
-            .pl(px(24.))
+            .w_full()
+            .min_w_0()
+            .pl(px(12.))
             .pr(px(9.))
             .gap(px(7.))
             .rounded(px(BUTTON_RADIUS))
@@ -283,26 +309,259 @@ impl Board {
                     cx.notify();
                 }),
             )
-            .on_tab_click(cx, move |b, mode, cx| b.open_chat(id, mode, cx))
+            .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, TabMode::Foreground, cx)))
     }
 
-    fn rail_menu(&self, chat: &Thread, cx: &mut Context<Self>) -> Div {
+    pub(super) fn save_project_name(&mut self, cx: &mut Context<Self>) {
+        let rail = &self.chat.rail;
+        self.chat
+            .store
+            .rail
+            .projects
+            .entry(rail.project_key.clone())
+            .or_default()
+            .name = rail.project_name.trim().to_owned();
+        self.chat.draft.menu = "";
+        self.save_chat();
+        cx.notify();
+    }
+
+    fn rail_project_menu(&self, cx: &mut Context<Self>) -> Div {
+        let key = &self.chat.rail.project_key;
+        let mut menu = select_list("rail-project-menu", 238.)
+            .gap(px(4.))
+            .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                if matches!(b.chat.draft.menu, "rail-project" | "rail-remove") {
+                    b.chat.draft.menu = "";
+                    cx.notify();
+                }
+            }));
+        if self.chat.draft.menu == "rail-remove" {
+            menu = menu
+                .child(
+                    label(
+                        "Move conversations to Chats? Files and chat history stay intact.",
+                        FG,
+                        13.,
+                    )
+                    .whitespace_normal()
+                    .p(px(8.)),
+                )
+                .child(
+                    context_option("remove-group", "trash", "Remove from sidebar").on_click(
+                        cx.listener(|b, _, _, cx| {
+                            let key = b.chat.rail.project_key.clone();
+                            let prefs = &mut b.chat.store.rail;
+                            prefs.toggled.remove(&key);
+                            prefs.toggled.remove("general");
+                            prefs.projects.entry(key).or_default().removed = true;
+                            b.chat.draft.menu = "";
+                            b.save_chat();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    context_option("cancel-remove", "close", "Cancel").on_click(cx.listener(
+                        |b, _, _, cx| {
+                            b.chat.draft.menu = "";
+                            cx.notify();
+                        },
+                    )),
+                );
+        } else {
+            let selected = self
+                .chat
+                .store
+                .rail
+                .projects
+                .get(key)
+                .map(|p| p.icon.as_str())
+                .filter(|i| !i.is_empty())
+                .unwrap_or("folder");
+            let mut icons = row().justify_between().px(px(4.));
+            for glyph in [
+                "folder", "repo", "branch", "command", "spark", "pin", "factory",
+            ] {
+                let active = glyph == selected;
+                icons = icons.child(
+                    ghost()
+                        .id(gpui::SharedString::from(format!("project-icon-{glyph}")))
+                        .size(px(28.))
+                        .px_0()
+                        .when(active, |el| el.bg(rgb(self.accent.dark)))
+                        .child(
+                            icon(glyph, if active { self.accent.light } else { MUTED })
+                                .size(px(16.)),
+                        )
+                        .on_click(cx.listener(move |b, _, _, cx| {
+                            b.chat
+                                .store
+                                .rail
+                                .projects
+                                .entry(b.chat.rail.project_key.clone())
+                                .or_default()
+                                .icon = glyph.into();
+                            b.save_chat();
+                            cx.notify();
+                        })),
+                );
+            }
+            menu = menu
+                .child(label("Project name", MUTED, 12.).px(px(6.)).pt(px(5.)))
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.input(Field::RailProjectName)),
+                        )
+                        .child(
+                            ghost()
+                                .id("save-project-name")
+                                .size(px(28.))
+                                .px_0()
+                                .child(icon("check", self.accent.light))
+                                .on_click(cx.listener(|b, _, _, cx| b.save_project_name(cx))),
+                        ),
+                )
+                .child(icons);
+            let projects: Vec<_> = self
+                .chat
+                .chat_groups()
+                .into_iter()
+                .filter(|g| g.key.starts_with("path:"))
+                .map(|g| g.key)
+                .collect();
+            if let Some(i) = projects.iter().position(|k| k == key) {
+                for (offset, glyph, caption) in
+                    [(-1, "arrow-up", "Move up"), (1, "arrow-down", "Move down")]
+                {
+                    if let Some(target) = i
+                        .checked_add_signed(offset)
+                        .and_then(|j| projects.get(j))
+                        .cloned()
+                    {
+                        let source = key.clone();
+                        menu = menu.child(context_option(glyph, glyph, caption).on_click(
+                            cx.listener(move |b, _, _, cx| {
+                                b.chat.draft.menu = "";
+                                if b.chat.reorder_projects(&source, &target) {
+                                    b.save_chat();
+                                }
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                }
+            }
+            menu = menu.child(
+                context_option("ask-remove-group", "trash", "Remove from sidebar").on_click(
+                    cx.listener(|b, _, _, cx| {
+                        b.chat.draft.menu = "rail-remove";
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        context_popup(self.chat.menu_position, menu)
+    }
+
+    fn move_rail_chat(&mut self, id: u64, target: &str, cx: &mut Context<Self>) {
+        self.chat.draft.menu = "";
+        if self.chat.move_sidebar_chat(id, target) {
+            self.save_chat();
+        }
+        cx.notify();
+    }
+
+    fn move_menu(&self, chat: &Thread, cx: &mut Context<Self>) -> Div {
         let id = chat.id;
-        let mut menu = context_list("rail-chat-menu")
-            .on_mouse_down_out(cx.listener(move |b, _, _, cx| {
-                if b.chat.draft.menu == "recent" && b.chat.target_id == id {
+        let mut menu = select_list("rail-move-menu", 238.)
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                if b.chat.draft.menu == "rail-move" {
                     b.chat.draft.menu = "";
                     cx.notify();
                 }
             }))
-            .child(
-                context_option("open-chat-tab", "open-external", "Open in new tab").on_click(
-                    cx.listener(move |b, _, _, cx| {
-                        b.chat.draft.menu = "";
-                        b.dedicated_chat(id, cx);
-                    }),
-                ),
+            .child(label("Move to", MUTED, 12.).p(px(8.)));
+        for group in self.chat.move_targets().into_iter().filter(|g| !g.archive) {
+            let current = group.threads.iter().any(|t| t.id == id);
+            let key = group.key;
+            let glyph = self
+                .chat
+                .store
+                .rail
+                .projects
+                .get(&key)
+                .map(|p| p.icon.as_str())
+                .filter(|i| !i.is_empty())
+                .unwrap_or("folder");
+            menu = menu.child(
+                select_option(gpui::SharedString::from(format!("move-to-{key}")), current)
+                    .when(key != "general", |el| {
+                        el.child(icon(glyph, MUTED).size(px(14.)))
+                    })
+                    .child(label(group.title, FG, 13.).min_w_0().flex_1().truncate())
+                    .when(current, |el| {
+                        el.child(icon("check", self.accent.light).size(px(14.)))
+                    })
+                    .on_click(cx.listener(move |b, _, _, cx| b.move_rail_chat(id, &key, cx))),
             );
+        }
+        context_popup(self.chat.menu_position, menu)
+    }
+
+    fn rail_menu(&self, chat: &Thread, cx: &mut Context<Self>) -> Div {
+        let id = chat.id;
+        if self.chat.draft.menu == "rail-move" {
+            return self.move_menu(chat, cx);
+        }
+        let mut menu =
+            context_list("rail-chat-menu").on_mouse_down_out(cx.listener(move |b, _, _, cx| {
+                if b.chat.draft.menu == "recent" && b.chat.target_id == id {
+                    b.chat.draft.menu = "";
+                    cx.notify();
+                }
+            }));
+        if self
+            .chat
+            .move_targets()
+            .iter()
+            .any(|g| !g.archive && !g.threads.iter().any(|t| t.id == id))
+        {
+            menu = menu.child(context_option("move-chat", "folder", "Move to…").on_click(
+                cx.listener(|b, _, _, cx| {
+                    b.chat.draft.menu = "rail-move";
+                    cx.notify();
+                }),
+            ));
+        }
+        if let Some(key) = chat.project_key().filter(|key| {
+            self.chat
+                .store
+                .rail
+                .projects
+                .get(key)
+                .is_some_and(|p| p.removed)
+        }) {
+            menu = menu.child(
+                context_option("restore-group", "folder", "Restore project").on_click(cx.listener(
+                    move |b, _, _, cx| {
+                        if let Some(style) = b.chat.store.rail.projects.get_mut(&key) {
+                            style.removed = false;
+                        }
+                        b.chat.draft.menu = "";
+                        b.save_chat();
+                        cx.notify();
+                    },
+                )),
+            );
+        }
         if let Some(tree) = &chat.tree {
             let name = tree.project.name.clone();
             menu = menu.child(
@@ -378,7 +637,7 @@ impl Board {
 
 #[test]
 #[ignore = "requires a desktop graphics session"]
-fn chat_rail_search_archive_and_new_chat() {
+fn chat_rail_archive_and_new_chat() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("rail.json");
     let finished = Arc::new(AtomicBool::new(false));
@@ -399,11 +658,6 @@ fn chat_rail_search_archive_and_new_chat() {
                     ..Default::default()
                 })
                 .collect();
-            b.chat.get_mut(64).unwrap().turns.push(Turn::request(
-                "Find this message".into(),
-                &[],
-                &[],
-            ));
             b.open_chat(64, TabMode::Foreground, cx);
             b
         });
@@ -451,12 +705,14 @@ fn chat_rail_search_archive_and_new_chat() {
                     });
                     draw(window, cx);
                     board.update(cx, |b, _| {
-                        b.chat.rail.query = "this message".into();
-                        b.reset_rail_scroll();
-                        assert!(!b.chat.rail_collapsed("general", false));
-                        let groups = b.chat.chat_groups(&b.chat.rail.query);
-                        assert_eq!(groups[0].threads.len(), 1);
-                        assert_eq!(groups[0].threads[0].id, 64);
+                        b.chat.rail.project_key = "path:demo".into();
+                        b.chat.rail.project_name = " Studio ".into();
+                        b.chat.draft.menu = "rail-project";
+                    });
+                    draw(window, cx);
+                    board.update(cx, |b, cx| {
+                        b.save_project_name(cx);
+                        assert_eq!(b.chat.store.rail.projects["path:demo"].name, "Studio");
                         b.chat.target_id = 64;
                         b.chat.draft.menu = "recent";
                         b.chat.menu_position = gpui::point(px(50.), px(150.));
@@ -464,10 +720,14 @@ fn chat_rail_search_archive_and_new_chat() {
                     draw(window, cx);
                     board.update(cx, |b, cx| {
                         assert!(b.dismiss_chat_popup(cx));
+                        b.chat.draft.menu = "rail-move";
+                    });
+                    draw(window, cx);
+                    board.update(cx, |b, cx| {
+                        assert!(b.dismiss_chat_popup(cx));
                         b.archive_chat(64, true, cx);
                         assert_ne!(b.tabs.chat_id(), Some(64));
-                        assert!(b.chat.chat_groups(&b.chat.rail.query)[0].archive);
-                        assert!(!b.chat.rail_collapsed("archive", true));
+                        assert!(b.chat.chat_groups().last().unwrap().archive);
                     });
                     draw(window, cx);
                     board.update(cx, |b, cx| {
@@ -475,7 +735,6 @@ fn chat_rail_search_archive_and_new_chat() {
                         b.new_chat(cx);
                         assert!(b.chat.rail_collapsed("archive", true));
                         assert!(b.chat.rail_collapsed("general", false));
-                        assert!(b.chat.rail.query.is_empty());
                         assert_eq!(b.tabs.chat_id(), Some(0));
                         assert_eq!(b.conversation().prompt, "Unsent");
                     });
@@ -485,6 +744,12 @@ fn chat_rail_search_archive_and_new_chat() {
                         b.chat_mut().prompt = "B".into();
                         b.open_chat(1, TabMode::Foreground, cx);
                         b.chat_mut().prompt = "A".into();
+                    });
+                    draw(window, cx);
+                    board.update(cx, |b, cx| {
+                        b.visit_section(5, cx);
+                        assert!(b.docked_chat_width(window) > 0.);
+                        b.visit_section(4, cx);
                         b.toggle_chat_rail(cx);
                         assert_eq!(b.docked_chat_width(window), 0.);
                     });
@@ -497,9 +762,9 @@ fn chat_rail_search_archive_and_new_chat() {
                         assert_eq!(b.tabs.chat_id(), Some(1));
                         assert_eq!(b.conversation().prompt, "A");
                         assert!(b.docked_chat_width(window) > 0.);
-                        b.dedicated_chat(2, cx);
+                        b.open_chat(2, TabMode::Foreground, cx);
                         assert_eq!(b.conversation().prompt, "B");
-                        assert_eq!(b.tabs.shared_chat_id(), Some(1));
+                        assert_eq!(b.tabs.shared_chat_id(), Some(2));
                     });
                     draw(window, cx);
                     window.resize(size(px(620.), px(560.)));

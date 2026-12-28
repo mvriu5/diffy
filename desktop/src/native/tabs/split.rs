@@ -14,46 +14,6 @@ impl Preview {
         id == self.source || (self.grouping() && id == self.target)
     }
 }
-pub(super) struct Slide {
-    from: f32,
-    to: f32,
-    start: Instant,
-}
-impl Slide {
-    pub(super) fn at(value: f32, now: Instant) -> Self {
-        Self {
-            from: value,
-            to: value,
-            start: now,
-        }
-    }
-    pub(super) fn progress(
-        &mut self,
-        dest: f32,
-        now: Instant,
-        ms: u64,
-        window: &mut Window,
-        cx: &App,
-    ) -> f32 {
-        if cx.reduce_motion() {
-            *self = Self::at(dest, now);
-            return dest;
-        }
-        let t = (now.duration_since(self.start).as_secs_f32() * 1000. / ms as f32).min(1.);
-        let value = self.to + (self.from - self.to) * (1. - t).powi(3);
-        if self.to != dest {
-            *self = Self {
-                from: value,
-                to: dest,
-                start: now,
-            };
-        }
-        if value != dest {
-            window.request_animation_frame()
-        }
-        value
-    }
-}
 pub(super) struct TabMotion {
     position: Slide,
     hover: Slide,
@@ -163,6 +123,11 @@ impl Tabs {
         self.pages.sort_by_key(|page| ranks[&page.id]);
         self.dirty = true
     }
+    pub(super) fn strip_pair(&self, id: usize) -> Option<[usize; 2]> {
+        self.pair(id)
+            .filter(|pair| self.strip_pages().filter(|p| pair.contains(&p.id)).count() == 2)
+    }
+
     pub(super) fn preview(&mut self, source: usize, x: f32, width: f32, gap: f32) {
         self.drag = None;
         let step = width + gap;
@@ -170,14 +135,14 @@ impl Tabs {
             return;
         }
         let slot = ((x + gap / 2.) / step) as usize;
-        let Some(page) = self.pages.get(slot) else {
+        let visible: Vec<_> = self.strip_pages().map(|p| p.id).collect();
+        let Some(&target) = visible.get(slot) else {
             return;
         };
-        let Some(origin) = self.pages.iter().position(|p| p.id == source) else {
+        let Some(origin) = visible.iter().position(|id| *id == source) else {
             return;
         };
-        let target = page.id;
-        let pair = self.pair(target);
+        let pair = self.strip_pair(target);
         if source == target || pair.is_some_and(|p| p.contains(&source)) {
             return;
         }
@@ -192,13 +157,13 @@ impl Tabs {
         let crossed = if forward { x > middle } else { x < middle };
         let group = !crossed
             && (left..=right).contains(&x)
-            && pair.is_none()
+            && self.pair(target).is_none()
             && self.pair(source).is_none();
         let target = if crossed || group {
             target
         } else {
             // Keep the last crossed position while approaching the next midpoint.
-            self.pages[if forward { first - 1 } else { last + 1 }].id
+            visible[if forward { first - 1 } else { last + 1 }]
         };
         self.drag = Some(Preview {
             source,
@@ -225,15 +190,18 @@ impl Tabs {
             self.drag = None
         }
         let now = Instant::now();
-        let ids = if let Some(d) = &self.drag {
+        let mut ids = if let Some(d) = &self.drag {
             if d.grouping() {
                 self.group_order(d.source, d.target)
             } else {
                 self.order(d.source, d.target)
             }
         } else {
-            self.pages.iter().map(|p| p.id).collect()
+            self.strip_pages().map(|p| p.id).collect()
         };
+        if self.drag.is_some() {
+            ids.retain(|id| self.strip_pages().any(|p| p.id == *id));
+        }
         ids.into_iter()
             .enumerate()
             .map(|(i, id)| {

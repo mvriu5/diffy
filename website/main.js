@@ -60,7 +60,7 @@ const features = [
     [
         Bot,
         "Agent chat",
-        "Ask Codex or Claude Code to explain a failure, draft a fix or summarize a PR. Follow parallel tasks in chat.",
+        "Group chats by project and drag them into order. Switch between Codex and Claude Code conversations while your review tabs stay open.",
         "chat-and-local-agents",
     ],
     [Container, "Docker", "Start Compose services, inspect logs, build images and see how much space your volumes use.", "docker"],

@@ -865,6 +865,10 @@ impl Board {
                             MUTED,
                             12.,
                         )
+                        // Keep the model trigger and its anchored popup stationary while dragging.
+                        .flex_none()
+                        .w(px(64.))
+                        .truncate()
                         .opacity(0.8),
                     )
                 })
@@ -2480,66 +2484,90 @@ struct EffortTrack {
 }
 impl RenderOnce for EffortTrack {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui::{PathBuilder, canvas, fill, point, rgba};
         use std::{cell::Cell, time::Instant};
         let target = self.selected as f32 / (self.count - 1).max(1) as f32;
         let now = Instant::now();
-        let state = window.use_state(cx, |_, _| Cell::new((target, target, now)));
+        let animate = window.is_window_active() && !cx.reduce_motion();
+        let state = window.use_state(cx, |_, _| Cell::new((target, target, now, now, 0_f32)));
         let state = state.read(cx);
-        let (from, to, start) = state.get();
-        let t = (now.duration_since(start).as_secs_f32() / 0.15).min(1.);
-        let progress = if cx.reduce_motion() {
-            target
-        } else {
+        let (from, to, start, last, phase) = state.get();
+        let t = (now.duration_since(start).as_secs_f32() / 0.21).min(1.);
+        let progress = if animate {
             to + (from - to) * (1. - t).powi(3)
+        } else {
+            target
         };
-        if to != target {
-            state.set((progress, target, now));
-        }
-        if progress != target {
+        // Integrate speed so changing levels never jumps the wave forward.
+        let phase = if animate {
             window.request_animation_frame();
+            let dt = now.duration_since(last).as_secs_f32().min(0.05);
+            (phase + dt * (1.6 + 3.8 * progress)) % (2. * std::f32::consts::TAU)
+        } else {
+            phase
+        };
+        if to != target || !animate {
+            state.set((progress, target, now, now, phase));
+        } else {
+            state.set((from, to, start, now, phase));
         }
-        let color = motion::blend(MUTED, self.accent.light, progress);
-        let inset = gpui::relative(0.5 / self.count as f32);
-        let radius = 6. + 2. * progress;
-        let mut track = div()
-            .absolute()
-            .left(inset)
-            .right(inset)
-            .top(px(13.))
-            .h(px(4.))
-            .rounded_full()
-            .bg(rgb(CONTROL_LINE))
-            .child(
-                div()
-                    .h_full()
-                    .w(gpui::relative(progress))
-                    .rounded_full()
-                    .bg(color),
-            );
-        for i in 0..self.count {
-            let pos = i as f32 / (self.count - 1).max(1) as f32;
-            track = track.child(
-                div()
-                    .absolute()
-                    .left(gpui::relative(pos))
-                    .ml(px(-4.))
-                    .top(px(-2.))
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(if pos <= progress { color } else { rgb(DIM) }),
-            );
-        }
-        track.child(
-            div()
-                .absolute()
-                .left(gpui::relative(progress))
-                .ml(px(-radius))
-                .top(px(2. - radius))
-                .size(px(2. * radius))
-                .rounded_full()
-                .border_2()
-                .border_color(rgb(FG))
-                .bg(color),
+
+        let tint = move |alpha: u32| rgba((self.accent.light << 8) | alpha);
+        // Ramp up the extra wave and halo only over the final interval.
+        let boost = (1. - (1. - progress) * (self.count - 1) as f32).clamp(0., 1.);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let width = f32::from(bounds.size.width);
+                if width < 2. {
+                    return;
+                }
+                let pos = |x: f32, y: f32| bounds.center() + point(px(x - width * 0.5), px(y));
+                let radius = 7. + boost;
+                let head = radius + (width - 2. * radius) * progress;
+                let amplitude = 3. + 8. * progress + 2. * boost;
+                let frequency = 0.078 + 0.055 * progress;
+                let tail = if progress >= 1. { width } else { head };
+                let highlight = rgba(0xffffff00 | (168. * boost) as u32);
+                for (left, right, gain, shift, weight, color) in [
+                    (tail, width, 0.22, -phase, 1.25, rgb(DIM)),
+                    (0., head, 1., -phase, 5., tint((48. * boost) as u32)),
+                    (0., head, 0.85, 2.1 - phase, 1., tint(85)),
+                    (0., head, 0.65, 4.2 - phase, 1.25, tint(145)),
+                    (0., head, 0.9, phase * 1.5, 1.5, highlight),
+                    (0., head, 1., -phase, 2., tint(255)),
+                ] {
+                    if color.a == 0. || right <= left {
+                        continue;
+                    }
+                    let mut path = PathBuilder::stroke(px(weight));
+                    path.move_to(pos(left, 0.));
+                    let steps = ((right - left) / 2.).ceil() as usize;
+                    for i in 1..=steps {
+                        let x = left + (right - left) * i as f32 / steps as f32;
+                        let taper = ((x - left).min(right - x) / 18.).min(1.);
+                        let envelope = 0.75 + 0.25 * (x * 0.045 + shift + phase * 0.5).cos();
+                        let wave = (x * frequency + shift).sin();
+                        path.line_to(pos(x, amplitude * gain * taper * envelope * wave));
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+                let pulse = 0.5 + 0.5 * phase.sin();
+                for (r, color) in [
+                    (radius + 4. + pulse * (1. + 2. * boost), tint(25)),
+                    (radius + 2., tint(65)),
+                    (radius, rgb(FG)),
+                    (radius - 2., tint(255)),
+                    (2.5, rgba(0xffffff00 | (255. * boost) as u32)),
+                ] {
+                    let rect = Bounds::new(pos(head - r, -r), size(px(2. * r), px(2. * r)));
+                    window.paint_quad(fill(rect, color).corner_radii(px(r)));
+                }
+            },
         )
+        .absolute()
+        .inset_0()
     }
 }

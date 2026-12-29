@@ -72,6 +72,7 @@ impl State {
             target_pr: source.target_pr.clone(),
             links: source.links.clone(),
             model: source.model.clone(),
+            auto_model: source.auto_model,
             provider: source.provider.clone(),
             mode: source.mode,
             ..Default::default()
@@ -186,7 +187,11 @@ impl Board {
     }
 
     fn open_branch(&mut self, mut branch: Thread, send: bool, cx: &mut Context<Self>) {
-        let (provider, model) = self.chat_model(&branch);
+        let (provider, model) = if self.uses_auto(&branch) {
+            self.route_model(branch.mode, &branch.prompt, !branch.files.is_empty())
+        } else {
+            self.chat_model(&branch)
+        };
         let (provider, model) = (provider.to_owned(), model.to_owned());
         let request = if send && !branch.prompt.is_empty() && branch.notice.is_empty() {
             match (self.api.clone(), self.validate_run(&branch, &provider)) {
@@ -269,6 +274,7 @@ impl Board {
                 Thread {
                     temporary: true,
                     title: "Temporary chat".into(),
+                    auto_model: self.uses_auto(source),
                     mode: Mode::Ask,
                     provider: provider.to_owned(),
                     model: model.to_owned(),

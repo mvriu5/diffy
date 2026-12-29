@@ -1150,6 +1150,7 @@ dependencies = [
  "pulldown-cmark",
  "raw-window-handle",
  "reqwest",
+ "resvg",
  "roxmltree",
  "rusqlite",
  "serde",

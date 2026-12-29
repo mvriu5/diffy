@@ -377,7 +377,14 @@ and cached image downloads. Authenticated downloads stay in memory.
    rules recognize German and English requests for explanations, plans and
    changes. For edits, select a trusted folder or repository. A message that
    needs different access from the running task waits for a new turn.
-   Each chat keeps its provider and model. Changing the provider in
+   Pick a specific model to keep using it, or choose **Auto** in the model
+   menu to let Diffy route each new request locally. Auto favors Codex for
+   edits, Claude for plans and your active provider for questions. It takes
+   reported usage limits into account and can use a smaller model for short
+   questions without attachments. Routing itself makes no model call.
+   **Auto can share conversation history, attachments and project notes with
+   either connected provider.** Choose a specific model to keep the chat
+   with one provider. Changing the provider in
    a conversation shares its context with the new provider on the next send.
    Chat-specific permissions reset. Check global full access separately.
 5. Send with **Ctrl+Enter**. Chats share one **Chat** tab. Select another
@@ -402,6 +409,15 @@ and cached image downloads. Authenticated downloads stay in memory.
    partial edits before retrying. Active runs have no fixed duration limit.
    Diffy stops at 1 MB of streamed answer text. For CLI failures, Diffy
    shows troubleshooting hints without copying raw diagnostic logs into chat.
+
+### Temporary questions
+
+Turn on **Temporary chat** on the welcome screen before sending the first
+message. The switch is also available for new project chats. Temporary chats
+stay out of the sidebar and the saved conversation history. Diffy keeps
+them in memory until exit or a profile change. Drafts are excluded from
+restore. Temporary chats are read-only and skip shared notes. The selected
+provider still receives your question and any attached sources.
 
 ### Chat commands
 
@@ -458,6 +474,28 @@ another scope to clear it.
 Notes are stored unencrypted in the chat database and sent to the selected
 provider on matching requests. Keep credentials out of them. Scheduled and
 temporary chats skip shared notes. Temporary chat notes stay in memory.
+
+**Project facts.** Tell Diffy in a regular project chat what to remember.
+For example, write “Remember that tests use SQLite” or “Bitte merk dir,
+dass wir pnpm nutzen.” Diffy saves the fact locally and includes it in
+future chats for the same repository or folder. Short declarations such
+as “We use pnpm” and “Entscheidung: Wir nutzen SQLite” also work. Local
+rules recognize English and German phrases in user messages only.
+
+Use `/memory facts` to review saved facts, `/memory facts edit 1` to edit
+the first fact by ID or `/memory facts remove 1` to remove it.
+Each project holds 24 single-line notes of up to 320 characters each.
+At capacity, remove a note before adding another.
+
+On editing runs, Diffy also checks the current workspace root for familiar
+manifests, lockfiles, packages and scripts. It sends recognized names such
+as `Cargo.toml`, `react` or `test` as temporary context. This check never
+runs scripts or copies their contents.
+
+Project facts use the same unencrypted local storage and sharing rules as
+saved notes. Keep secrets out of messages. Temporary and scheduled chats
+skip it. Use `/memory facts clear` to erase the notes. Earlier messages and provider
+transcripts remain intact. New declarations can still become notes.
 
 **Native sessions.** By default Diffy rebuilds context locally. Use
 `/session on` to let a supported CLI retain a separate transcript for this
@@ -670,11 +708,45 @@ Diffy stops them. Already running servers stay under their original owner's cont
 {"type":"steps","items":[{"label":"Build","state":"done"},{"label":"Tests","state":"running"}]}
 ```
 
+### Schedule recurring edits
+
+Select **Codex**, **Claude** or **Auto** in a regular repository or folder chat.
+Use `/schedule agent`, the maximum number of starts, the cadence, comma-separated
+relative file paths and your task. For up to 20 mornings, for example, send
+
+```text
+/schedule agent 20 daily 09:00 src/parser.rs,tests/parser.rs Add missing parser edge cases to the tests.
+```
+
+The same `in`, `every`, `daily` and `weekly` formats and schedule controls
+below apply. Keep Diffy open. Use `/schedule list` to see the remaining starts.
+Manual runs, interruptions and failures count toward the limit. Recreate
+any old dollar-based edit schedules to choose a run limit and an account.
+
+Diffy uses the existing signed-in CLI subscriptions. Each run sends the task
+and listed files to the selected provider. With **Auto**, either connected
+provider can receive them. Keep secrets out of the selected files. Diffy
+skips chat history and project facts for scheduled edits. No API key is
+required. Each run consumes subscription usage. Diffy waits when the
+account reports an exhausted quota. Usage reports can be delayed or
+unavailable. The run limit cannot enforce a billing cap. Check your account
+settings if you have enabled paid overages.
+
+A repository gets a separate worktree reused on later runs. Local folders
+are edited directly. Use up to 12 UTF-8 files (100 KB each, 200 KB total)
+with slash-separated paths without spaces. A file can be created if its
+parent exists. Diffy checks for concurrent changes and applies exact
+single-match replacements. Each file is replaced separately. Inspect
+the diff after errors as some files may already have been saved.
+The model cannot run shell commands, run tests, push or deploy.
+
 ### Schedule a read-only chat
 
 Choose a model and, if needed, a folder or GitHub sources. Send a command
 in a regular chat to create a separate read-only conversation for the results.
 Each run uses the selected provider and counts toward its usage limits.
+With **Auto**, Diffy chooses among connected accounts at each start.
+A specific model keeps the schedule with that provider.
 
 | Command | When it runs |
 | --- | --- |
@@ -707,7 +779,10 @@ Hold **Shift** and click Pip in the upper left to open the Software Factory tab.
 Pip wears a hard hat while agents are active. The badge includes agents waiting
 for input. A regular click still makes Pip jump.
 
-Hover over a character to see up to six recent steps. Dotted lines connect
+Each active agent has a desk and a colored Pip mascot. The office switches
+between daylight and evening lighting at 7 am and 7 pm local time. Finished
+agents can walk to the coffee machine. Hover over a character to see up to
+six recent steps. Dotted lines connect
 subagents to their coordinator. Double-click to open the chat. For a provider
 subagent, this opens the chat that started it. Finished chats stay visible for
 90 seconds. The wall display reflects the latest run in the Actions feed.

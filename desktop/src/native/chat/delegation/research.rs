@@ -358,7 +358,7 @@ impl Board {
         let turn = batch.turn;
         let request = batch.request.clone();
         self.chat.get_mut(id).unwrap().batch.as_mut().unwrap().auto = false;
-        self.run_turn(id, api, request, Some((turn, reports)), cx);
+        self.run_turn(id, api, request, Some((turn, reports)), None, cx);
     }
 
     pub(in crate::chat) fn batch_controls(&self, t: &Thread, cx: &mut Context<Self>) -> Div {

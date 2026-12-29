@@ -618,6 +618,10 @@ impl Tabs {
             self.close(page.id);
         }
     }
+    pub(super) fn unmark_temporary(&mut self, id: u64) {
+        self.temporary_chats.remove(&id);
+        self.dirty = true;
+    }
     pub(super) fn mark_temporary(&mut self, id: u64) {
         self.temporary_chats.insert(id);
         self.dirty = true;

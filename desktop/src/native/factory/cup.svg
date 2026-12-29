@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="17">
+  <defs>
+    <linearGradient id="cup">
+      <stop stop-color="#fff5df"/><stop offset="1" stop-color="#c99f83"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="7" cy="15" rx="7" ry="1.6" fill="#65391c" opacity=".48"/>
+  <circle cx="11" cy="11" r="3" stroke="#ead4b9" stroke-width="1.5" fill="none"/>
+  <path d="M2 7h9l-1 7q-3 2-7 0Z" fill="url(#cup)"/>
+  <ellipse cx="6.5" cy="7" rx="4" ry="1" fill="#664634" stroke="#fff4e2"/>
+  <path d="M6 5q2-1 0-2t0-3" stroke="#fff" opacity=".45" fill="none"/>
+</svg>

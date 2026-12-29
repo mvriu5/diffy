@@ -62,12 +62,59 @@ fn agent_popover(a: &Agent, title: String, color: u32, demo: bool) -> Div {
     })
 }
 
-struct Canvas(image::RgbaImage);
-impl Canvas {
+// A logical unit is two pixels at the default zoom. Keep rasterized artwork
+// between animation frames, independently of the changing agent positions.
+type RoomKey = (i32, i32, bool, Option<bool>);
+
+#[derive(Default)]
+struct Artwork {
+    room: Option<(RoomKey, image::RgbaImage)>,
+    sprites: HashMap<String, image::RgbaImage>,
+}
+
+fn rasterize(svg: &str) -> image::RgbaImage {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).expect("factory artwork");
+    let size = tree.size().to_int_size();
+    let mut pixels = tiny_skia::Pixmap::new(2 * size.width(), 2 * size.height()).unwrap();
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(2., 2.),
+        &mut pixels.as_mut(),
+    );
+    // resvg uses premultiplied alpha, image::overlay expects straight RGBA.
+    for pixel in pixels.data_mut().as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        if alpha != 0 && alpha != 255 {
+            for value in &mut pixel[..3] {
+                *value = (*value as u16 * 255 / alpha as u16) as u8;
+            }
+        }
+    }
+    image::RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.take()).unwrap()
+}
+
+struct Canvas<'a>(image::RgbaImage, &'a mut HashMap<String, image::RgbaImage>);
+impl Canvas<'_> {
+    fn blit(&mut self, x: i32, y: i32, texture: &image::RgbaImage) {
+        image::imageops::overlay(&mut self.0, texture, i64::from(x * 2), i64::from(y * 2));
+    }
+    fn sprite(&mut self, x: i32, y: i32, svg: &str) {
+        if !self.1.contains_key(svg) {
+            self.1.insert(svg.into(), rasterize(svg));
+        }
+        image::imageops::overlay(
+            &mut self.0,
+            &self.1[svg],
+            i64::from(x * 2),
+            i64::from(y * 2),
+        );
+    }
     fn pixel(&mut self, x: i32, y: i32, color: u32) {
         self.rect(x, y, 1, 1, color)
     }
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        let (x, y, w, h) = (2 * x, 2 * y, 2 * w, 2 * h);
         let width = self.0.width() as i32;
         let x0 = x.max(0);
         let x1 = (x + w).min(width);
@@ -96,7 +143,7 @@ struct Seat {
     person: (i32, i32),
 }
 struct Scene {
-    canvas: Canvas,
+    canvas: image::RgbaImage,
     seats: Vec<Seat>,
 }
 fn kind(agent: &Agent) -> usize {
@@ -139,19 +186,28 @@ impl Cast {
     }
 }
 
+// Keep a full keyboard and monitor between neighbors. At a typical laptop
+// width this fits the eight demo desks in two rows, including their labels.
+fn desk_columns(width: i32) -> usize {
+    ((width - 12) / 122).max(1) as usize
+}
+
 fn scene(
     agents: &[Agent],
-    w: i32,
-    h: i32,
+    (w, h): (i32, i32),
     tick: u64,
     night: bool,
     ci: Option<bool>,
     cast: &Cast,
+    art: &mut Artwork,
 ) -> Scene {
     let finished = &cast.finished;
-    let mut c = Canvas(image::RgbaImage::new(w as u32, h as u32));
-    office::room(&mut c, w, h, tick, night, ci);
-    let columns = (w / 145).max(1) as usize;
+    let key = (w, h, night, ci);
+    if art.room.as_ref().is_none_or(|(k, _)| *k != key) {
+        art.room = Some((key, office::room(w, h, night, ci)));
+    }
+    let mut c = Canvas(art.room.as_ref().unwrap().1.clone(), &mut art.sprites);
+    let columns = desk_columns(w);
     let rows = agents.len().div_ceil(columns).max(2);
     let mut seats = Vec::new();
     for (index, a) in agents.iter().enumerate() {
@@ -159,7 +215,7 @@ fn scene(
         let start = index / columns * columns;
         let count = (agents.len() - start).min(columns) as i32;
         let x =
-            w / 2 + ((index % columns) as i32 * 2 + 1 - count) * (w - 36) / (2 * columns as i32);
+            w / 2 + ((index % columns) as i32 * 2 + 1 - count) * (w - 12) / (2 * columns as i32);
         let y = 72 + (2 * (index / columns) as i32 + 1) * (h - 72) / (2 * rows as i32) - 3;
         seats.push(Seat {
             index,
@@ -202,6 +258,7 @@ fn scene(
             .map(|t| tick.saturating_sub(*t))
             .unwrap_or(0);
         let leave = a.action == Action::Done && elapsed > 12;
+        office::chair(&mut c, x, y);
         if !leave {
             avatars::draw(&mut c, x, y, k, a.action, phase, false);
         }
@@ -213,7 +270,9 @@ fn scene(
             phase,
             !matches!(a.action, Action::Done | Action::Error | Action::Idle),
         );
-        if leave {
+        if !leave {
+            avatars::draw_paws(&mut c, x, y, k, a.action, phase);
+        } else {
             let dest = (w - 52 - (coffee % 4) * 32, 83 + (coffee / 4) * 24);
             coffee += 1;
             let t = (elapsed - 12).min(42) as i32;
@@ -240,7 +299,7 @@ fn scene(
             );
         }
     }
-    Scene { canvas: c, seats }
+    Scene { canvas: c.0, seats }
 }
 
 fn demo_agents() -> Vec<Agent> {
@@ -334,6 +393,7 @@ pub(super) struct State {
     latest: HashMap<String, String>,
     feed: std::collections::VecDeque<String>,
     frame: Option<CachedFrame>,
+    art: Artwork,
 }
 
 type CachedFrame = (u64, i32, i32, Arc<gpui::RenderImage>, Vec<Seat>);
@@ -357,6 +417,24 @@ fn grouped(mut agents: Vec<Agent>) -> Vec<Agent> {
 }
 
 #[test]
+fn factory_refreshes_the_wall_display_without_moving_agents() {
+    let mut agents = demo_agents();
+    agents[0].action = Action::Error;
+    let mut cast = Cast::default();
+    cast.update(&agents, 0);
+    let mut art = Artwork::default();
+    let mut frame = |ci| scene(&agents, (460, 426), 0, true, Some(ci), &cast, &mut art);
+    let passing = frame(true);
+    let failing = frame(false);
+    assert_eq!(passing.canvas.dimensions(), (920, 852));
+    assert_eq!(passing.seats.len(), agents.len());
+    assert!(passing.canvas != failing.canvas);
+    // At 2x, the first 156 pixels contain the windows, build display and cabinetry.
+    let floor = 156 * 920 * 4;
+    assert!(passing.canvas.as_raw()[floor..] == failing.canvas.as_raw()[floor..]);
+}
+
+#[test]
 fn factory_keeps_characters_and_walks_finished_agents_to_coffee() {
     let mut agents = demo_agents();
     agents[1].id = "8".into();
@@ -367,8 +445,9 @@ fn factory_keeps_characters_and_walks_finished_agents_to_coffee() {
     agents.remove(0);
     cast.update(&agents, 20);
     assert_eq!(cast.kinds["8"], original);
-    let position = |tick| {
-        let frame = scene(&agents, 460, 426, tick, false, None, &cast);
+    let mut art = Artwork::default();
+    let mut position = |tick| {
+        let frame = scene(&agents, (460, 426), tick, false, None, &cast, &mut art);
         frame.seats.last().unwrap().person
     };
     assert_ne!(position(10), position(38));
@@ -396,7 +475,8 @@ impl Board {
         let zoom = 100 + self.factory.zoom * 10;
         let scale = zoom as f32 / 50.;
         let w = (((width - 4.) / scale) as i32).clamp(460, 1400);
-        let rows = agents.len().div_ceil((w / 145) as usize).max(2);
+        let columns = desk_columns(w);
+        let rows = agents.len().div_ceil(columns).max(2);
         let height = f32::from(content_size(window).height) - self.tabs.height() - 116.;
         let h = ((height / scale) as i32)
             .min(660)
@@ -448,11 +528,19 @@ impl Board {
             .as_ref()
             .is_some_and(|f| (f.0, f.1, f.2) == (key, w, h))
         {
-            let Scene { mut canvas, seats } = scene(&agents, w, h, tick, night, ci, &state.cast);
-            for p in canvas.0.as_mut().as_chunks_mut::<4>().0 {
+            let Scene { mut canvas, seats } = scene(
+                &agents,
+                (w, h),
+                tick,
+                night,
+                ci,
+                &state.cast,
+                &mut state.art,
+            );
+            for p in canvas.as_mut().as_chunks_mut::<4>().0 {
                 p.swap(0, 2)
             }
-            let image = Arc::new(gpui::RenderImage::new([image::Frame::new(canvas.0)]));
+            let image = Arc::new(gpui::RenderImage::new([image::Frame::new(canvas)]));
             if let Some(old) = state.frame.replace((key, w, h, image, seats)) {
                 cx.drop_image(old.3, Some(window));
             }
@@ -495,7 +583,7 @@ impl Board {
             let step = a.steps.last().cloned().unwrap_or_default();
             let x = s.x as f32 * scale;
             let y = s.y as f32 * scale;
-            let plate_width = 236f32.min(133. * scale);
+            let plate_width = 236f32.min(((w - 12) / columns as i32 - 6) as f32 * scale);
             let plate = col()
                 .absolute()
                 .left(px(x - plate_width / 2.))
@@ -537,17 +625,17 @@ impl Board {
                 if j == 1 && s.person == (s.x, s.y) {
                     continue;
                 }
-                let bw = if j == 0 { plate_width } else { 34. * scale };
+                let bw = if j == 0 { plate_width } else { 42. * scale };
                 let target = div()
                     .absolute()
                     .id(("factory-agent", s.index * 2 + j))
                     .left(px(ax as f32 * scale - bw / 2.))
-                    .top(px(ay as f32 * scale - 42. * scale))
+                    .top(px(ay as f32 * scale - 46. * scale))
                     .w(px(bw))
                     .h(px(if j == 0 {
-                        61. * scale + 70.
+                        65. * scale + 70.
                     } else {
-                        44. * scale
+                        48. * scale
                     }))
                     .rounded(px(10.))
                     .hover(|s| s.bg(tinted(color, 0x12)))
@@ -583,8 +671,20 @@ impl Board {
                     .inset_0()
                     .items_center()
                     .justify_center()
-                    .child(label("The office is quiet", FG, 18.).font_weight(FontWeight::SEMIBOLD))
-                    .child(label("Start a chat or open the demo above.", MUTED, 13.)),
+                    .child(
+                        col()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(20.))
+                            .py(px(14.))
+                            .bg(rgb(SURFACE))
+                            .rounded(px(CARD_RADIUS))
+                            .child(
+                                label("The office is quiet", FG, 18.)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(label("Start a chat or open the demo above.", MUTED, 13.)),
+                    ),
             );
         }
         let count = |action| agents.iter().filter(|a| a.action == action).count();

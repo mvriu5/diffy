@@ -11,7 +11,7 @@ pub(super) struct Preferences {
     pub(super) width: u16,
     pub(super) order: Vec<String>,
     pub(super) projects: HashMap<String, ProjectStyle>,
-    last: Option<u64>,
+    pub(super) last: Option<u64>,
     hidden: bool,
     // Regular groups start open, the archive starts closed.
     pub(super) toggled: BTreeSet<String>,
@@ -57,11 +57,14 @@ impl State {
     }
 
     pub(crate) fn has_unread_chats(&self) -> bool {
-        self.store.threads.iter().any(|t| t.unread && !t.archived)
+        self.store
+            .threads
+            .iter()
+            .any(|t| !t.temporary && t.unread && !t.archived)
     }
 
     fn resumable(&self, id: u64) -> bool {
-        id == 0 || self.get(id).is_some_and(|t| !t.archived)
+        id == 0 || self.get(id).is_some_and(|t| !t.temporary && !t.archived)
     }
 }
 

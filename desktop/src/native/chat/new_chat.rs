@@ -194,7 +194,53 @@ impl State {
     }
 }
 
+impl Thread {
+    pub(super) fn can_choose_temporary(&self) -> bool {
+        (self.id == 0 || self.title == EMPTY_TITLE)
+            && self.turns.is_empty()
+            && !self.busy
+            && self.schedule.is_none()
+            && self.tree.is_none()
+            && self.parent.is_none()
+            && !self.agent_review
+            && self.target_pr.is_empty()
+            && self.origin_issue.is_empty()
+    }
+}
+
 impl Board {
+    pub(super) fn toggle_temporary_chat(&mut self, cx: &mut Context<Self>) {
+        let t = self.chat_mut();
+        if !t.can_choose_temporary() {
+            return;
+        }
+        t.temporary = !t.temporary;
+        t.notice.clear();
+        t.menu = "";
+        if t.temporary {
+            t.use_plain_chat();
+            t.native_sessions = false;
+            t.keep_output = false;
+            t.capabilities = Default::default();
+            t.tools.recall = None;
+        }
+        let (id, temporary) = (t.id, t.temporary);
+        if id != 0 {
+            if temporary {
+                self.tabs.mark_temporary(id);
+                if self.chat.store.rail.last == Some(id) {
+                    self.chat.store.rail.last = None;
+                }
+            } else {
+                self.tabs.unmark_temporary(id);
+                self.chat.rail.reveal.set(Some(id));
+            }
+        }
+        self.autofocus = Some(Field::Prompt);
+        self.save_chat_now();
+        cx.notify();
+    }
+
     pub(super) fn create_chat(&mut self, project: Option<&str>, cx: &mut Context<Self>) {
         self.create_requested_chat(project, None, cx);
     }
@@ -214,6 +260,7 @@ impl Board {
             }
         };
         let (provider, model) = self.chat_model(self.conversation());
+        chat.auto_model = self.uses_auto(self.conversation());
         chat.provider = provider.to_owned();
         chat.model = model.to_owned();
         if let Some(request) = request {

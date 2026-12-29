@@ -281,6 +281,74 @@ fn draw(board: &gpui::Entity<Board>, window: &mut Window, cx: &mut App) {
 
 #[test]
 #[ignore = "requires a desktop graphics session"]
+fn temporary_switch_hides_project_chats_and_never_restores_drafts() {
+    with_page(0, |board, window, cx| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("temporary-test.json");
+        board.update(cx, |b, cx| {
+            b.chat = State::load(path.clone());
+            let mut t = conversation(0);
+            t.title = new_chat::EMPTY_TITLE.into();
+            t.folder = Some(dir.path().into());
+            b.chat.store.threads.push(t);
+            b.save_chat_now();
+            assert!(b.chat.chat_groups().iter().any(|g| !g.threads.is_empty()));
+            b.toggle_temporary_chat(cx);
+            assert!(b.conversation().temporary);
+            assert!(b.chat.chat_groups().is_empty());
+            assert!(b.conversation().notice.is_empty());
+            assert!(b.chat.last_chat_id().is_none());
+            b.toggle_temporary_chat(cx);
+            assert!(!b.conversation().temporary);
+            b.toggle_temporary_chat(cx);
+        });
+        draw(board, window, cx);
+        board.update(cx, |b, cx| {
+            b.chat_mut().turns.push(prompt("short question"));
+            b.toggle_temporary_chat(cx);
+            assert!(b.conversation().temporary);
+            b.new_chat(cx);
+            b.chat_mut().prompt = "previously saved draft".into();
+            b.save_chat_now();
+            b.toggle_temporary_chat(cx);
+            b.chat_mut().prompt = "do not save".into();
+            b.save_chat_now();
+            b.chat = State::default();
+            let state = State::load(path);
+            assert!(state.store.threads.is_empty());
+            assert!(state.draft.prompt.is_empty());
+            assert!(!state.draft.temporary);
+        });
+    });
+}
+
+#[test]
+#[ignore = "requires a desktop graphics session"]
+fn project_facts_need_no_picker_or_save_notice() {
+    with_page(0, |board, _, cx| {
+        let dir = tempfile::tempdir().unwrap();
+        board.update(cx, |b, cx| {
+            b.chat = State::load(dir.path().join("facts.json"));
+            b.chat.store.threads.push(conversation(0));
+            b.chat_mut().folder = Some(dir.path().into());
+            b.capture_brain("Bitte merk dir, dass wir pnpm nutzen.");
+            for input in [
+                "/memory facts edit 1",
+                "/memory facts update 1 knowledge Wir nutzen pnpm.",
+                "/memory project",
+                "/memory project Use pnpm",
+            ] {
+                b.chat_mut().prompt = input.into();
+                b.send_chat(cx);
+                assert!(b.conversation().menu.is_empty());
+                assert!(b.conversation().notice.is_empty());
+            }
+        });
+    });
+}
+
+#[test]
+#[ignore = "requires a desktop graphics session"]
 fn local_commands_round_trip_without_contacting_a_provider() {
     with_page(2, |board, window, cx| {
         let dir = tempfile::tempdir().unwrap();

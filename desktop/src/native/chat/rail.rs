@@ -302,8 +302,6 @@ impl Board {
                 || chat.turns.last().is_some_and(|t| t.interrupted)
             {
                 ("alert", GOLD)
-            } else if chat.temporary {
-                ("clock", MUTED)
             } else if chat.mode == Mode::Agent && (rank == 2 || status != "Idle") {
                 ("check", GREEN)
             } else {

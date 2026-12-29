@@ -24,12 +24,21 @@ fn render(mut pixels: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([Frame::new(pixels)]))
 }
 
-fn tint(accent: Accent) -> RgbaImage {
-    let mut fur = image::load_from_memory(include_bytes!("../../assets/pip-fur.png"))
+pub(super) fn fur_mask() -> RgbaImage {
+    image::load_from_memory(include_bytes!("../../assets/pip-fur.png"))
         .unwrap()
-        .into_rgba8();
+        .into_rgba8()
+}
+
+pub(super) fn face_mask() -> RgbaImage {
+    image::load_from_memory(include_bytes!("../../assets/pip-face.png"))
+        .unwrap()
+        .into_rgba8()
+}
+
+pub(super) fn tint(mut fur: RgbaImage, base: u32, light: u32) -> RgbaImage {
     // The mask encodes four lighting stops: shadow, base, highlight, white.
-    let stops = [0, accent.base, accent.light, 0xffffff].map(u32::to_be_bytes);
+    let stops = [0, base, light, 0xffffff].map(u32::to_be_bytes);
     for p in fur.pixels_mut() {
         let v = p[0] as usize;
         let i = (v / 85).min(2);
@@ -44,10 +53,8 @@ fn tint(accent: Accent) -> RgbaImage {
 
 impl Portrait {
     fn new(accent: Accent) -> Self {
-        let fur = tint(accent);
-        let face = image::load_from_memory(include_bytes!("../../assets/pip-face.png"))
-            .unwrap()
-            .into_rgba8();
+        let fur = tint(fur_mask(), accent.base, accent.light);
+        let face = face_mask();
         let png = {
             let mut merged = fur.clone();
             image::imageops::overlay(&mut merged, &face, 0, 0);

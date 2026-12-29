@@ -1,240 +1,79 @@
-use super::{Action, Canvas};
+use super::{Action, COLORS, Canvas};
+use crate::pip;
+use image::{RgbaImage, imageops};
+use std::sync::LazyLock;
 
 pub(super) const NAMES: [&str; 8] = [
-    "Felix", "Byte", "Otto", "Mochi", "Quack", "Luna", "Chip", "Boo",
+    "Felix", "Byte", "Otto", "Mochi", "Sunny", "Pip", "Chip", "Boo",
 ];
 
-const INK: u32 = 0x19172c;
-const MILK: u32 = 0xfff5dc;
-const MINT: u32 = 0x71ffd0;
-const GOLD: u32 = 0xffcb58;
-const CORAL: u32 = 0xff6782;
+// The nameplate color is also the lit side of the fur. Pip wears Diffy's blue.
+const BASE: [u32; 8] = [
+    0xd95317, 0x27854b, 0x8042c5, 0xda477c, 0xd38613, 0x1b62c5, 0x0b8d86, 0x5e54ca,
+];
 
-// Each scanline goes from the outside of the left ear to the center of the face.
-// s = shadow, f = fur, h = highlight, a/d = accessory and its darker edge.
-struct Portrait {
-    colors: [u32; 5],
-    rows: [&'static str; 22],
+struct CastArt {
+    fur: [RgbaImage; 8],
+    face: RgbaImage,
+    paws: [String; 8],
 }
 
-const FACES: [Portrait; 8] = [
-    Portrait {
-        colors: [0xb74936, 0xff863b, 0xffb856, 0x6fdcff, 0x4156a7],
-        rows: [
-            "   ###",
-            "  #hhf#    ####",
-            "  #hfff####aaaa",
-            "  #hfssff#ddddd",
-            "  #hspksff#hhhh",
-            "  #hspkshhhhhff",
-            "  #fspfhfffffff",
-            "  #ffhfffffffff",
-            "  #sfhfffffffff",
-            "  ##sffhhhfffff",
-            " ##d#ffwwfffffh",
-            "#aad#ffffffffff",
-            "#ahd#ffkkkfffff",
-            "#aad#fw*kkwffff",
-            "#aad#wwkkkwwffw",
-            "#add#wwkkkwwwww",
-            " #dd#wpppwwwwkk",
-            "  ##swwwwwwwwwk",
-            "   #stwwwwwwkkw",
-            "    ##ttwwwwwww",
-            "      ##ttttttt",
-            "        #######",
-        ],
-    },
-    Portrait {
-        colors: [0x22917a, 0x7bdc72, 0xc3fa82, 0x8ddcfe, 0x245480],
-        rows: [
-            "",
-            "",
-            "",
-            "     #####",
-            "    #hhhhh#",
-            "   #hhfffff#",
-            "  #hhfffffff###",
-            "  #hfffffffffhh",
-            "  #fffsffffffff",
-            "  #ffffffffffff",
-            "  #f#######ffff",
-            "  ##dwwwwww#fff",
-            "  ##wwwkkkw#fff",
-            " ##kw*w*kkw####",
-            " #f#wwwkkkw#ffk",
-            " #f#dwwkkkw#fff",
-            " #ff#######ffff",
-            " #fsppppffwwkww",
-            "  #sffffwwwwwkk",
-            "   ##sswwwwwwww",
-            "     ##sttttttt",
-            "       ########",
-        ],
-    },
-    Portrait {
-        colors: [0xad3f88, 0xf777a7, 0xffb4bd, 0xffca61, 0xaf598c],
-        rows: [
-            "             ##",
-            "          ###aa",
-            "         #aaaaa",
-            "         #adddd",
-            "       ####hhhh",
-            "     ##hhhhhhff",
-            "    #hhhhhfffff",
-            "   #hhhffffffff",
-            "   #hhfffffffff",
-            "  #hhffhhffffff",
-            "  #hfffffffffff",
-            "  #hfffffffffff",
-            "  #ffffkkkfffff",
-            "  #ffff*kkfffff",
-            "  #ffffkkkfffff",
-            "  #ffffkkkfffss",
-            "  #fspppffffshh",
-            "   #sffffffshff",
-            "   #sffffffshkk",
-            "  #ffsffffffsff",
-            " #fhffssfffffss",
-            " #ffhhffssfffff",
-        ],
-    },
-    Portrait {
-        colors: [0x9ca5c5, 0xf5ebdf, 0xfffff8, 0x57cfa2, 0x337880],
-        rows: [
-            "",
-            "    #####",
-            "   #ddkkk#",
-            "  #dkkkkkk#",
-            "  #dkddkkk#####",
-            "  #kkkk##hhhhhh",
-            "  #kk##hhhhhhhh",
-            "   ##hhhfffffff",
-            "   #hhfffffffff",
-            "  #hhffkkkkffff",
-            "  #hffkkkkkkfff",
-            "  #ffkkkkkkkfff",
-            " #hffkkddkkkfff",
-            " #hffkk*kkkkfff",
-            " #fffkkkkkkffff",
-            " #fffkkkkkfffkk",
-            " #ffspppkffffff",
-            "  #sffffffffffk",
-            "   #sffffffffkf",
-            "    ##sffffffff",
-            "      ##sssssss",
-            "        #######",
-        ],
-    },
-    Portrait {
-        colors: [0xe89130, 0xffdc50, 0xfff892, 0x55befa, 0x2d5da4],
-        rows: [
-            "             ##",
-            "            #dd",
-            "          ####a",
-            "        ##aaaaa",
-            "       #aaahhaa",
-            "      #daaaaaaa",
-            "     #ddddddddd",
-            "    #f###aaaaaa",
-            "   #fhfff######",
-            "   #hffffffffff",
-            "  #hhffffffffff",
-            "  #hfffffffffff",
-            "  #ffffkkkfffff",
-            "  #ffff*kkfffff",
-            "  #ffffkkkff###",
-            "  #ffffkkk##ooo",
-            "  #ffpppp#ooooo",
-            "  #sfffff#sskkk",
-            "   #sfffff#oooo",
-            "    ##sffff####",
-            "      ##ssfffff",
-            "        #######",
-        ],
-    },
-    Portrait {
-        colors: [0x463979, 0x9384de, 0xc8bcff, 0x44dedb, 0x2c7daa],
-        rows: [
-            "    ##",
-            "   #hh#",
-            "   #hff#     ##",
-            "  #hfsff#  ##aa",
-            "  #hfppff##aadd",
-            "  #hfpprff#dshh",
-            "  #hfpppffhhffs",
-            "  #hfpffhfffffs",
-            "  #fhfffffffffs",
-            "  #fffsffffffff",
-            "  #ffffhhffffff",
-            "  #ffffffffffhf",
-            "  #ffffkkkfffff",
-            "  #ffff*kkfffff",
-            "  #ssffkkkfffff",
-            " ##ffffkkkffffp",
-            "   #ffpppfwwwww",
-            " ###sfwwwwwwwkk",
-            "   #sswwwwwwkww",
-            "  #aa#swwwwwwww",
-            "  #dad##swwwwww",
-            "   #daad#######",
-        ],
-    },
-    Portrait {
-        colors: [0x4470a6, 0x91c4df, 0xe2f8fc, 0x63ffe4, 0x2a415e],
-        rows: [
-            "             ##",
-            "            #oo",
-            "            #oo",
-            "             ##",
-            "              #",
-            "    ###########",
-            "   #hhhhhhhhhhh",
-            "  #hhffffffffff",
-            "  #hfssssssssss",
-            "  #fs##########",
-            " ##f#dddddddddd",
-            "#ssf#dkkkkkkkkk",
-            "#ffs#dkaaakkkkk",
-            "#hfs#dka*akkkkk",
-            "#ffs#dkaaakkkkk",
-            "#sss#dkaaakkkka",
-            " ##f#dkkkkkkaak",
-            "  #fs##########",
-            "  #ffssssssssss",
-            "  #sffffffffffd",
-            "   #sssssssssss",
-            "    ###########",
-        ],
-    },
-    Portrait {
-        colors: [0x8479d8, 0xcac6ff, 0xfbf9ff, 0xffb7e5, 0x9b61a6],
-        rows: [
-            "",
-            "            ###",
-            "          ##hhh",
-            "        ##hhhhh",
-            "       #hhhhhhh",
-            "      #hhhhhhhh",
-            "     #hhhhhhfff",
-            "    #hhhhffffff",
-            "    #hhhfffffff",
-            "   #hhfffffffff",
-            "   #hhfffffffff",
-            "   #hffffffffff",
-            "   #hffkkkfffff",
-            "   #fff*kkfffff",
-            "   #fffkkkfffff",
-            "   #fffkkkffkkk",
-            "   #fppppfffkwk",
-            "   #fffffffffka",
-            "   #fffffffffkk",
-            "  #hfffffffffff",
-            "  #hffffffffffd",
-            "  #ffffffffffda",
-        ],
-    },
-];
+// Use the same fur, lighting and facial features as Pip in the sidebar. Resize
+// the two masks just once, at the factory canvas's double resolution.
+static ART: LazyLock<CastArt> = LazyLock::new(|| {
+    let resize = |mask: RgbaImage| imageops::resize(&mask, 80, 80, imageops::FilterType::Triangle);
+    let mask = resize(pip::fur_mask());
+    CastArt {
+        fur: std::array::from_fn(|i| pip::tint(mask.clone(), BASE[i], COLORS[i])),
+        face: resize(pip::face_mask()),
+        paws: std::array::from_fn(|i| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+            <radialGradient id="fur" cx="38%" cy="28%" r="70%">
+            <stop stop-color="#{light:06x}"/><stop offset="1" stop-color="#{base:06x}"/></radialGradient>
+            <ellipse cx="5" cy="7" rx="4.7" ry="2.4" fill="#121019" opacity=".34"/>
+            <ellipse cx="5" cy="4.6" rx="4.2" ry="3.9" fill="url(#fur)"/>
+            <path d="M3.3 2.7Q5 1.4 6 2" stroke="white" opacity=".36" stroke-linecap="round" fill="none"/></svg>"##,
+                base = BASE[i],
+                light = COLORS[i]
+            )
+        }),
+    }
+});
+
+// These ornaments are positioned in the same 40 x 40 space as the portrait.
+const HEADSET: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+    <path d="M3 22C1 0 39 0 37 22" fill="none" stroke="#1b2032" stroke-width="3"/>
+    <path d="M3 21C1 -1 39 -1 37 21" fill="none" stroke="#838ba1"/>
+    <g fill="#282d43" stroke="#141828">
+        <rect x=".6" y="16" width="6" height="12" rx="3"/>
+        <rect x="33.4" y="16" width="6" height="12" rx="3"/>
+    </g><path d="M2.5 20v4M37.5 20v4" stroke="#8cffff" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>"##;
+const GLASSES: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+    <g fill="none" stroke="#252437" stroke-width="1.5">
+    <circle cx="13.7" cy="22" r="5.6"/><circle cx="26.3" cy="22" r="5.6"/>
+    <path d="M19 21q1-1 2 0M8 21l-4-1M32 21l4-1"/>
+    </g><path d="M10 21l2-2M23 21l2-2" stroke="#fff" opacity=".8" stroke-linecap="round"/>
+    </svg>"##;
+const BOW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+    <g transform="rotate(18 28 9)" stroke="#ab2854" stroke-width=".6">
+    <path d="M28 9Q18 -1 21 13Q23 15 28 10Q38 18 35 5Q33 4 28 9" fill="#f34173"/>
+    <path d="M23 7l4 2M33 7l-4 2" stroke="#ffbad3" stroke-width="1.6"/>
+    <circle cx="28" cy="9.5" r="2.2" fill="#ffb132"/></g></svg>"##;
+const SPROUT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+    <path d="M20 10Q19 2 10 2Q11 9 20 8Q28 9 30 0Q20 0 20 8" fill="#a2e567" stroke="#338040"/>
+    <path d="M20 11V8L26 3M20 8L14 5" stroke="#338040" fill="none"/></svg>"##;
+const STAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+    <path d="M11 5l1.8 3.7 4.2.6-3 3 .7 4-3.7-2-3.7 2 .7-4-3-3 4.2-.6Z" fill="#ffe575" stroke="#d58325" stroke-linejoin="round"/>
+    <path d="M8 10l2-.5 1-2" stroke="white" fill="none" stroke-linecap="round"/></svg>"##;
+const BLINK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+    <path d="M11 22q3 2 5 0M24 22q3 2 5 0M18.5 24.7q1.5 1.4 3 0" fill="none" stroke="#21152a" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
+const HAPPY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+    <path d="M11 22q3-5 5 0M24 22q3-5 5 0M18 24q2 3 4 0" fill="none" stroke="#21152a" stroke-width="1.6" stroke-linecap="round"/></svg>"##;
+const WORRIED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+    <path d="M11 18l4-2M25 16l4 2M18.5 25q1.5-2 3 0" fill="none" stroke="#21152a" stroke-width="1.5" stroke-linecap="round"/>
+    <g fill="#21152a"><ellipse cx="14" cy="21" rx="2" ry="3"/><ellipse cx="26" cy="21" rx="2" ry="3"/></g></svg>"##;
 
 pub(super) fn draw(
     c: &mut Canvas,
@@ -245,203 +84,87 @@ pub(super) fn draw(
     tick: u64,
     walking: bool,
 ) {
-    let kind = kind % NAMES.len();
-    let face = &FACES[kind];
-    let [shade, fur, light, accent, dark] = face.colors;
-    let frame = (tick as i32 & 255) + kind as i32 * 3;
-    let wave = [0, 1, 2, 1][(frame / 2 % 4) as usize];
+    let stride = (tick % 2) as i32;
     let lift = if walking {
-        frame % 2
-    } else if kind == 7 {
-        2 - wave
-    } else if matches!(action, Action::Write | Action::Run) {
-        frame / 2 % 2
+        stride * 2
     } else {
-        wave / 2
+        i32::from(tick % 22 < 9)
     };
-    let top = y - 32 - lift;
-    let blink = frame % 33 == 13;
+    let top = y - 45 - lift;
+    let left = x - 20;
+    // At a workstation the tabletop hides the feet.
     for side in [-1, 1] {
-        let offset = if side == 1 { 0 } else { -1 };
-        let stride = if walking && (frame % 4 - 1) * side > 0 {
-            2
+        let step = if walking && side == 2 * stride - 1 {
+            3
         } else {
             0
         };
-        let foot = x + side * 5 - 3;
-        c.rect(foot, y - 6 - stride - lift, 6, 6 + lift, INK);
-        c.rect(
-            foot + 1,
-            y - 4 - stride - lift,
-            4,
-            3,
-            if kind == 4 { 0xff8138 } else { shade },
-        );
-        for (row, line) in face.rows.iter().enumerate() {
-            for (col, mark) in line.bytes().enumerate() {
-                let color = match mark {
-                    b'#' | b'k' => INK,
-                    b'f' => fur,
-                    b's' => shade,
-                    b'h' => light,
-                    b'd' => dark,
-                    b'a' => accent,
-                    b'o' => 0xff8138,
-                    b'w' => MILK,
-                    b't' => 0xf3c9a8,
-                    b'p' => 0xff9297,
-                    b'r' => 0xdd7199,
-                    b'*' => 0xffffff,
-                    _ => continue,
-                };
-                c.pixel(
-                    x + offset + side * (14 - col as i32),
-                    top + row as i32,
-                    color,
-                );
-            }
-        }
-        if blink && kind != 3 {
-            let eye = x + offset + side * 6 - 1;
-            c.rect(
-                eye,
-                top + 12,
-                3,
-                4,
-                match kind {
-                    1 => MILK,
-                    6 => INK,
-                    _ => fur,
-                },
-            );
-            c.rect(eye, top + 14, 3, 1, if kind == 6 { MINT } else { INK });
-        }
+        c.sprite(x - 5 + side * 6, y - 10 - step, &ART.paws[kind]);
     }
-
-    // Jackets, collars and tentacles.
-    let jacket = if matches!(kind, 2 | 7) { fur } else { accent };
-    c.rect(x - 9, top + 22, 18, 7, INK);
-    c.rect(x - 8, top + 22, 16, 6, dark);
-    c.rect(x - 7, top + 22, 14, 5, jacket);
-    c.rect(x - 2, top + 22, 4, 2, MILK);
-    if matches!(kind, 2 | 7) {
-        for i in 0..5 {
-            let left = x - 12 + 5 * i;
-            let height = 6 + (frame / 2 + i) % 3;
-            c.rect(left, top + 23, 5, height, INK);
-            c.rect(left + 1, top + 23, 3, height - 1, shade);
-            c.rect(left + 1, top + 23, 3, height - 2, fur);
-        }
-    }
-    for side in [-1, 1] {
-        let up = if walking {
-            2 - side * (frame % 3 - 1)
-        } else {
-            match action {
-                Action::Wait if side == 1 => 8 + wave,
-                Action::Spawn => 5 + wave,
-                Action::Write => 2 + side * (frame % 3 - 1),
-                Action::Error => 4,
-                Action::Idle | Action::Done if side == 1 => 3 + wave,
-                _ => 1,
-            }
-        };
-        let arm = x + side * 10 - 3;
-        c.rect(arm, top + 21 - up, 6, 6 + up, INK);
-        c.rect(arm + 1, top + 22 - up, 4, 4 + up, shade);
-        c.rect(arm + 1, top + 22 - up, 4, 3, light);
-    }
-    if walking {
-        return;
-    }
-    let h = top - 8;
+    c.blit(left, top, &ART.fur[kind]);
+    let (dx, dy) = match action {
+        Action::Think => (1, -2),
+        Action::Read => ((tick / 3 % 3) as i32 - 2, 1),
+        Action::Write | Action::Run | Action::Test => (-1, 1),
+        Action::Wait | Action::Spawn => (1, -1),
+        _ => (0, 0),
+    };
+    let (fx, fy) = (left + dx, top + dy);
     match action {
-        Action::Wait => {
-            c.rect(x + 11, h - wave, 3, 5, GOLD);
-            c.rect(x + 11, h + 6 - wave, 3, 2, GOLD);
-        }
-        Action::Think => {
-            for i in 0..3 {
-                c.rect(
-                    x + 3 + i * 4,
-                    h + 2 - i32::from(frame / 2 % 3 == i),
-                    2,
-                    2,
-                    MILK,
-                );
-            }
-        }
-        Action::Read => {
-            c.rect(x - 9, top + 18, 18, 9, INK);
-            for left in [x - 8, x + 1] {
-                c.rect(left, top + 19, 7, 7, MILK);
-                for i in 0..3 {
-                    c.rect(
-                        left + 1,
-                        top + 20 + i * 2,
-                        5,
-                        1,
-                        if i == frame / 2 % 3 { CORAL } else { 0x9ca5c5 },
-                    );
-                }
-            }
-        }
-        Action::Run => {
-            for i in 0..5_i32 {
-                c.rect(x - 3 - (2 - i).abs(), h + i, 2, 1, MINT);
-            }
-            if frame % 8 < 5 {
-                c.rect(x, h + 4, 5, 1, MINT);
-            }
-        }
-        Action::Test => {
-            for i in 0..5 {
-                c.rect(
-                    x - 7 + i * 3,
-                    h + 3,
-                    2,
-                    3,
-                    if i <= frame / 2 % 5 { MINT } else { 0x435477 },
-                );
-            }
-        }
-        Action::Error => {
-            for i in 0..3 {
-                let stage = (i * 3 + frame) % 8;
-                c.rect(
-                    x + 7 + stage / 2,
-                    top - stage,
-                    3 + stage / 3,
-                    3,
-                    if i == 0 { CORAL } else { 0xa39baa },
-                );
-            }
-        }
-        Action::Spawn => {
-            c.rect(x - 1, h + 3, 2, 4, MINT);
-            c.rect(x - 6, h + 2, 12, 1, MINT);
-            for side in [-1, 1] {
-                c.rect(x + side * 6 - 2, h - wave, 4, 4, MILK);
-            }
-        }
-        Action::Done => {
-            for i in 0..6 {
-                c.rect(
-                    x - 13 + 5 * i,
-                    h + (frame + i * 5) % 7,
-                    2,
-                    2,
-                    [MINT, GOLD, CORAL][i as usize % 3],
-                );
-            }
-        }
-        Action::Idle | Action::Write => {}
+        Action::Done => c.sprite(fx, fy, HAPPY),
+        Action::Error => c.sprite(fx, fy, WORRIED),
+        _ if tick % 37 == 23 => c.sprite(fx, fy, BLINK),
+        _ => c.blit(fx, fy, &ART.face),
     }
-    if matches!(action, Action::Idle | Action::Done) {
-        c.rect(x + 11, top + 18 - wave, 5, 4, MILK);
-        c.rect(x + 12, top + 19 - wave, 3, 2, INK);
-        c.rect(x + 6, top + 17 - wave, 7, 6, MILK);
-        c.rect(x + 7, top + 17 - wave, 5, 1, 0x904635);
-        c.rect(x + 9 + wave, top + 13 - wave, 1, 3, MILK);
+    match kind {
+        0 | 7 => c.sprite(left, top, HEADSET),
+        2 => c.sprite(left, top, SPROUT),
+        3 => c.sprite(left, top, BOW),
+        6 => c.sprite(left, top, STAR),
+        _ => (),
+    }
+    if kind == 1 || action == Action::Read {
+        c.sprite(fx, fy, GLASSES);
+    }
+    let (bg, path) = match action {
+        Action::Wait => ("ffd15b", "M6 3v3.5M6 9h.01"),
+        Action::Think => ("fffaf3", "M3 6h.01M6 6h.01M9 6h.01"),
+        Action::Error => ("ff7979", "M4 4l4 4M8 4L4 8"),
+        Action::Spawn => ("87eacd", "M6 3v3M3 9V6h6v3"),
+        Action::Test => ("87eacd", "M3 8V6M6 8V3M9 8V5"),
+        Action::Run => ("87eacd", "M3 4l2 2-2 2M7 8h2"),
+        Action::Done => ("87eacd", "M3 6l2 2 4-4"),
+        Action::Idle | Action::Write | Action::Read => return,
+    };
+    let badge = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12">
+        <circle cx="6" cy="6" r="5.6" fill="#{bg}" stroke="#293140" stroke-width=".6"/>
+        <path d="{path}" fill="none" stroke="#202234" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+    );
+    c.sprite(x + 15, top + 1, &badge);
+}
+
+// Draw after the desk, so the paws rest on the keyboard.
+pub(super) fn draw_paws(c: &mut Canvas, x: i32, y: i32, kind: usize, action: Action, tick: u64) {
+    for side in [-1, 1] {
+        let lift = match action {
+            Action::Write | Action::Run => 1 + side * (2 * (tick % 2) as i32 - 1),
+            Action::Wait if side == 1 => 8 + (tick % 3) as i32,
+            Action::Done | Action::Spawn => 4 + (tick % 2) as i32,
+            _ => 0,
+        };
+        c.sprite(x - 5 + side * 8, y - 12 - lift, &ART.paws[kind]);
+    }
+}
+
+#[test]
+fn pip_variants_share_a_silhouette_but_have_distinct_colors() {
+    let mut colors = std::collections::HashSet::new();
+    for fur in &ART.fur {
+        assert_eq!(fur.dimensions(), ART.face.dimensions());
+        assert_eq!(fur.get_pixel(0, 0)[3], 0);
+        let center = fur.get_pixel(40, 40);
+        assert_eq!(center[3], 255);
+        assert!(colors.insert(center));
     }
 }

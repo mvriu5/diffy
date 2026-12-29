@@ -221,6 +221,8 @@ pub(super) struct Thread {
     shake: Option<std::time::Instant>,
     #[serde(skip)]
     studio: studio::Scene,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto_model: bool,
     provider: String,
     model: String,
     pushed: String,
@@ -949,6 +951,9 @@ impl Board {
         cx.notify();
     }
     fn validate_run(&self, t: &Thread, provider: &str) -> Result<()> {
+        if t.schedule.as_ref().is_some_and(schedule::Job::editing) {
+            return Err("Use /schedule run for scheduled edits, or open a separate chat.");
+        }
         if (t.researcher || t.schedule.is_some()) && t.mode == Mode::Agent {
             return Err(
                 "This chat is read-only. Start a separate Agent chat to implement changes.",
@@ -1049,14 +1054,27 @@ impl Board {
             return;
         }
         let t = self.chat_mut();
+        if t.schedule.as_ref().is_some_and(schedule::Job::editing) {
+            t.notice = "Use /schedule run for scheduled edits, or open a separate chat.".into();
+            cx.notify();
+            return;
+        }
         if source != MessageSource::Command && !t.busy {
             t.mode = t.message_mode(&prompt);
         }
         t.prepare_chat_mode();
         let t = self.conversation();
-        let (provider, model) = self.chat_model(t);
+        let auto = self.uses_auto(t);
+        let (provider, model) = if auto && t.followups.is_none() {
+            self.route_model(t.mode, &prompt, !t.files.is_empty())
+        } else {
+            self.chat_model(t)
+        };
         let effort = self.chat_effort(provider, model).to_owned();
         if t.followups.is_some() {
+            if source == MessageSource::Draft && !t.stopping() {
+                self.capture_brain(&prompt);
+            }
             self.chat_mut().send_followup(prompt, effort);
             self.save_chat();
             self.scroll_chat_end();
@@ -1073,11 +1091,15 @@ impl Board {
             return;
         }
         let (provider, model) = (provider.to_owned(), model.to_owned());
-        if t.id == 0 && t.compare_model.is_some() {
+        let compare = t.id == 0 && t.compare_model.is_some();
+        if source == MessageSource::Draft {
+            self.capture_brain(&prompt);
+        }
+        if compare {
             self.start_comparison(provider, model, api, cx);
             return;
         }
-        if t.id == 0 {
+        if self.conversation().id == 0 {
             let mut t = std::mem::take(&mut self.chat.draft);
             t.title = title(&prompt);
             self.start_thread(t);
@@ -1090,8 +1112,8 @@ impl Board {
         }
         let t = self.chat_mut();
         let id = t.id;
-        t.provider = provider.clone();
-        t.model = model.clone();
+        t.auto_model = auto;
+        t.set_route(&provider, &model);
         let reply_to = if source == MessageSource::Option {
             None
         } else {

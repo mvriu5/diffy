@@ -213,7 +213,12 @@ impl Written {
                 },
             );
         }
-        let text = unsent(draft, Some(serde_json::to_value(&*draft)?))?;
+        // The new-chat draft has its own unsent row, outside the thread filter above.
+        let text = if draft.temporary {
+            None
+        } else {
+            unsent(draft, Some(serde_json::to_value(&*draft)?))?
+        };
         let next = hash(&text);
         if std::mem::replace(&mut self.draft, next) != next {
             out.push(Change::Unsent(0, text));

@@ -105,7 +105,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/tasks", "Manage plan steps"),
     ("/goal", "Set a goal for this chat"),
     ("/workspace", "Add reference folders and select files"),
-    ("/schedule", "Schedule a read-only task while Diffy runs"),
+    (
+        "/schedule",
+        "Schedule a question or /schedule agent with a run limit",
+    ),
     ("/web", "Search the web · on or off"),
     ("/approvals", "Interactive tool permissions · on or off"),
     ("/subagents", "Native agents · on or off"),

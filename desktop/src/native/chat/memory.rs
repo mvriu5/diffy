@@ -1,7 +1,10 @@
 //! User-managed context. Memory commands never start a provider request.
 use super::*;
 
+mod brain;
 mod history;
+mod stack;
+pub(super) use brain::Entry;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -15,6 +18,7 @@ pub(super) struct Library {
 struct ProjectNotes {
     project: String,
     knowledge: String,
+    brain: brain::Brain,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -42,6 +46,10 @@ pub(super) struct Snapshot {
     project: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     knowledge: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    project_brain: Vec<Entry>,
+    #[serde(skip)]
+    pub(super) brain_enabled: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     chat: String,
     #[serde(skip)]
@@ -75,9 +83,12 @@ impl State {
         if !t.temporary && t.schedule.is_none() {
             let library = &self.store.memory;
             snapshot.personal.clone_from(&library.personal);
-            if let Some(notes) = t.memory_key().and_then(|k| library.projects.get(&k)) {
+            let key = t.memory_key();
+            snapshot.brain_enabled = key.is_some();
+            if let Some(notes) = key.and_then(|k| library.projects.get(&k)) {
                 snapshot.project.clone_from(&notes.project);
                 snapshot.knowledge.clone_from(&notes.knowledge);
+                snapshot.project_brain.clone_from(&notes.brain.entries);
             }
         }
         snapshot
@@ -99,7 +110,12 @@ impl State {
         ]
         .into_iter()
         .map(|s| s.chars().count())
-        .sum::<usize>();
+        .sum::<usize>()
+            + snapshot
+                .project_brain
+                .iter()
+                .map(|e| e.text.chars().count())
+                .sum::<usize>();
         let sources = t.links.len() + t.files.len() + t.deferred_files.len();
         let session = if t.native_sessions && t.native_session.is_some() {
             "Native session available. This is the fallback context."
@@ -136,7 +152,9 @@ impl Board {
             .trim()
             .strip_prefix('/')
             .map(words)
-            .filter(|(cmd, _)| matches!(*cmd, "memory" | "context" | "compact" | "session"))
+            .filter(|(cmd, _)| {
+                matches!(*cmd, "brain" | "memory" | "context" | "compact" | "session")
+            })
         else {
             return false;
         };
@@ -166,6 +184,14 @@ impl Board {
         }
         if t.busy {
             return Err("Wait for the current run to finish before changing context.");
+        }
+        // Old drafts may still contain /brain. Keep those commands local.
+        if command == "brain" || (command == "memory" && words(args).0 == "facts") {
+            return self.edit_brain(if command == "brain" {
+                args
+            } else {
+                words(args).1
+            });
         }
         let notice = match command {
             "session" => {
@@ -249,12 +275,7 @@ impl Board {
                 "knowledge" => snapshot.knowledge,
                 _ => snapshot.chat,
             };
-            return Ok((
-                format!(
-                    "Editing {scope} memory. Send to save locally. It will be included in future matching requests. /memory clear {scope} removes it."
-                ),
-                format!("/memory {scope} {existing}"),
-            ));
+            return Ok((String::new(), format!("/memory {scope} {existing}")));
         }
         if scope == "knowledge" {
             if value.chars().count() > 12000 {
@@ -268,28 +289,12 @@ impl Board {
             t.memory.note = value.into();
             t.native_session = None;
         } else {
-            // A resumed CLI could still see removed information. Make the next
-            // request start fresh in every affected chat, including inactive tabs.
-            let applies = |thread: &Thread| {
-                !thread.temporary
-                    && thread.schedule.is_none()
-                    && (scope == "personal" || thread.memory_key() == key)
-            };
+            self.reset_shared_sessions(if scope == "personal" {
+                None
+            } else {
+                key.as_deref()
+            })?;
             let store = &mut self.chat.store;
-            if store
-                .threads
-                .iter()
-                .any(|thread| thread.busy && thread.native_sessions && applies(thread))
-            {
-                return Err(
-                    "Wait for affected native sessions to finish before editing shared notes.",
-                );
-            }
-            for thread in &mut store.threads {
-                if applies(thread) {
-                    thread.native_session = None;
-                }
-            }
             if scope == "personal" {
                 store.memory.personal = value.into();
             } else {
@@ -301,19 +306,33 @@ impl Board {
                 } else {
                     notes.knowledge = value.into();
                 }
-                if notes.project.is_empty() && notes.knowledge.is_empty() {
+                if notes.project.is_empty() && notes.knowledge.is_empty() && notes.brain.is_empty()
+                {
                     projects.remove(&key);
                 }
             }
         }
-        let message = if clear {
-            format!(
-                "Cleared {scope} memory for future requests. Earlier transcripts remain unchanged."
-            )
-        } else {
-            format!("Saved {scope} memory. Future matching requests include this text.")
+        Ok((String::new(), String::new()))
+    }
+
+    // Resuming an affected CLI session could reintroduce removed information.
+    fn reset_shared_sessions(&mut self, project: Option<&str>) -> Result<()> {
+        let applies = |thread: &Thread| {
+            !thread.temporary
+                && thread.schedule.is_none()
+                && project.is_none_or(|key| thread.memory_key().as_deref() == Some(key))
         };
-        Ok((message, String::new()))
+        let threads = &mut self.chat.store.threads;
+        if threads
+            .iter()
+            .any(|t| t.busy && t.native_sessions && applies(t))
+        {
+            return Err("Wait for affected native sessions to finish before editing shared notes.");
+        }
+        for thread in threads.iter_mut().filter(|t| applies(t)) {
+            thread.native_session = None;
+        }
+        Ok(())
     }
 }
 

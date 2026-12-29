@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="54">
+  <defs>
+    <radialGradient id="shadow">
+      <stop stop-color="#0a0914" stop-opacity=".8"/>
+      <stop offset=".68" stop-color="#0a0914" stop-opacity=".49"/>
+      <stop offset="1" stop-color="#0a0914" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="chair" x2="0" y2="1">
+      <stop stop-color="#697489"/><stop offset=".1" stop-color="#383f51"/><stop offset="1" stop-color="#191d2c"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="64" cy="44" rx="64" ry="10" fill="url(#shadow)"/>
+  <g stroke="#191d29" stroke-linecap="round">
+    <path d="M64 31V45M51 47l13-3 13 3" fill="none" stroke-width="3"/>
+    <path d="M44 26l-2-18q0-7 7-7h30q7 0 7 7l-2 18" fill="url(#chair)"/>
+    <path d="M45 18l-1-11q0-4 5-4h30q5 0 5 4l-1 11" fill="none" stroke="#70798e" stroke-width=".75"/>
+    <rect x="40" y="19" width="48" height="15" rx="5" fill="url(#chair)"/>
+  </g>
+</svg>

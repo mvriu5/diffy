@@ -13,6 +13,7 @@ impl Recall {
         // Once a conversation has started, stay in that conversation.
         let others = threads.iter().filter(|t| {
             current.id == 0
+                && !current.temporary
                 && !t.temporary
                 && t.folder == current.folder
                 && t.project == current.project

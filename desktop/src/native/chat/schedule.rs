@@ -1,12 +1,14 @@
-//! Local, opt-in Ask schedules. The schedule and its history belong to one
+//! Local, opt-in Ask and run-limited edit schedules. The schedule and its history belong to one
 //! dedicated chat. Deleting it also removes the timer from the SQLite store.
 use super::*;
+mod edit;
+pub(super) use edit::{Edit, execute as execute_edit};
 use jiff::{Timestamp, Zoned};
 
 const USAGE: &str = "Use /schedule in 30m, every 2h, daily 09:00 or weekly mon 09:00 followed by your question. Manage with /schedule list, open, pause, resume, run or cancel and the schedule number.";
 const MISSING: &str = "Open a scheduled chat or specify its number from /schedule list.";
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-const CHANGED: &str = "Schedule blocked. Restore Ask, the original model, workspace, sources and default tools. Clear tasks, goals and extra folders, or create a new schedule.";
+const CHANGED: &str = "Schedule blocked. Restore the original mode, model, workspace, sources and default tools. Clear tasks, goals and extra folders, or create a new schedule.";
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
 enum Cadence {
@@ -115,6 +117,10 @@ impl Cadence {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edit: Option<edit::Edit>,
+    #[serde(default)]
+    auto: bool,
     number: u64,
     cadence: Cadence,
     next: Option<i64>,
@@ -138,8 +144,57 @@ fn local(at: i64) -> String {
 }
 
 impl Job {
+    pub(super) fn editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| self.runs >= e.max_runs)
+    }
+
+    fn route<'a>(&'a self, b: &'a Board, t: &Thread) -> Result<(&'a str, &'a str)> {
+        if self.exhausted() {
+            return Err("Schedule run limit reached.");
+        }
+        let (provider, model) = if self.auto {
+            b.route_model(t.mode, &self.request.prompt, false)
+        } else {
+            (self.request.provider.as_str(), self.request.model.as_str())
+        };
+        if !matches!(provider, "codex" | "claude") || !b.connected(provider) {
+            return Err("Connect a subscription account to run this schedule.");
+        }
+        let now = Timestamp::now();
+        if b.limits(provider)
+            .into_iter()
+            .flatten()
+            .any(|w| w.used >= 100. && w.reset.is_none_or(|reset| reset > now))
+        {
+            return Err("Account limit reached. Waiting for reset.");
+        }
+        if self.editing() {
+            t.validate_workspace(&b.chat.store.projects)?;
+        } else {
+            b.validate_run(t, provider)?;
+        }
+        Ok((provider, model))
+    }
+
     fn unchanged(&self, t: &Thread) -> bool {
-        t.mode == Mode::Ask
+        let scope = if let Some(edit) = &self.edit {
+            t.mode == Mode::Agent
+                && t.links.is_empty()
+                && t.target_pr.is_empty()
+                && t.origin_issue.is_empty()
+                && !t.delegated
+                && !t.researcher
+                && !t.resolve_conflicts
+                && edit.matches(t)
+        } else {
+            t.mode == Mode::Ask && t.tree.is_none()
+        };
+        scope
+            && t.auto_model == self.auto
             && !t.temporary
             && !t.full_access
             && !t.agent_review
@@ -147,7 +202,6 @@ impl Job {
             && !t.native_sessions
             && t.workplan.is_empty()
             && t.capabilities == Default::default()
-            && t.tree.is_none()
             && t.parent.is_none()
             && t.comparison.is_none()
             && t.project == self.project
@@ -171,7 +225,8 @@ impl Job {
     }
 
     fn ready(&self, t: &Thread, now: i64) -> bool {
-        !self.paused
+        !self.exhausted()
+            && !self.paused
             && self.next.is_some_and(|next| next <= now)
             && t.prompt.is_empty()
             && !Self::waiting(t)
@@ -181,6 +236,8 @@ impl Job {
     pub(super) fn summary(&self, t: &Thread) -> String {
         let state = if t.busy {
             "Running".to_owned()
+        } else if self.exhausted() {
+            "Run limit reached".into()
         } else if self.paused {
             "Paused".into()
         } else if let Some(next) = self.next {
@@ -198,8 +255,19 @@ impl Job {
             .last
             .map(|at| format!(" · Last start {}", local(at)))
             .unwrap_or_default();
+        let remaining = self
+            .edit
+            .as_ref()
+            .map(|edit| {
+                if edit.max_runs == 0 {
+                    " · Legacy schedule disabled. Recreate with a run limit.".into()
+                } else {
+                    format!(" · {} runs left", edit.max_runs.saturating_sub(self.runs))
+                }
+            })
+            .unwrap_or_default();
         format!(
-            "Schedule {} · {state}{last} · {} runs · /schedule list",
+            "Schedule {} · {state}{remaining}{last} · {} runs · /schedule list",
             self.number, self.runs
         )
     }
@@ -215,7 +283,8 @@ impl Job {
         self.runs = self.runs.saturating_add(1);
         let mut request = self.request.clone();
         request.prompt = format!(
-            "Scheduled Ask · {}\n{}",
+            "Scheduled {} · {}\n{}",
+            if self.editing() { "Agent" } else { "Ask" },
             now.strftime("%Y-%m-%d %H:%M %z"),
             request.prompt
         );
@@ -251,8 +320,7 @@ impl Board {
             .iter()
             .filter_map(|t| {
                 let job = t.schedule.as_ref()?;
-                (job.ready(t, now) && self.validate_run(t, &job.request.provider).is_ok())
-                    .then_some((job.next?, t.id))
+                (job.ready(t, now) && job.route(self, t).is_ok()).then_some((job.next?, t.id))
             })
             .min();
         if let Some((_, id)) = due {
@@ -275,24 +343,65 @@ impl Board {
                 "Finish the pending chat, draft or attachments before running this schedule.",
             );
         }
-        self.validate_run(t, &job.request.provider)?;
+        let (provider, model) = job.route(self, t)?;
+        let effort = self.chat_effort(provider, model).to_owned();
+        let (provider, model) = (provider.to_owned(), model.to_owned());
         let previous = job.clone();
-        let job = self.chat.get_mut(id).unwrap().schedule.as_mut().unwrap();
+        let thread = self.chat.get_mut(id).unwrap();
+        let job = thread.schedule.as_mut().unwrap();
+        if job.auto {
+            thread.provider.clone_from(&provider);
+            thread.model.clone_from(&model);
+            job.request.provider = provider;
+            job.request.model = model;
+            job.request.effort = effort;
+        }
         let request = job.claim(&Zoned::now(), manual);
         // Commit the occurrence before launching the CLI. An interrupted run
         // must never replay automatically when the process comes back up.
         if self.chat.save().is_err() {
-            self.chat.get_mut(id).unwrap().schedule = Some(previous);
+            let thread = self.chat.get_mut(id).unwrap();
+            thread.provider.clone_from(&previous.request.provider);
+            thread.model.clone_from(&previous.request.model);
+            thread.schedule = Some(previous);
             self.error = Some(SAVE_FAILED);
             cx.notify();
             return Err(SAVE_FAILED);
         }
-        self.start_run(id, api, request, cx);
+        if let Some(edit) = previous.edit {
+            let run = self.chat.get(id).unwrap().schedule.as_ref().unwrap().runs;
+            if let Err(e) = edit.reserve(&self.chat.file, run) {
+                let t = self.chat.get_mut(id).unwrap();
+                t.schedule.as_mut().unwrap().paused = true;
+                t.notice = e.into();
+                self.save_chat();
+                return Err(e);
+            }
+            self.run_turn(id, api, request, None, Some(edit), cx);
+        } else {
+            self.start_run(id, api, request, cx);
+        }
         Ok(())
     }
 
     fn add_schedule(&mut self, input: &str) -> Result<u64> {
-        let (cadence, prompt) = Cadence::parse(input).ok_or(USAGE)?;
+        let source = self.conversation();
+        let (edit, cadence, prompt) = if let ("agent", args) = take(input) {
+            if !source.links.is_empty() || source.schedule.is_some() {
+                return Err("Use a regular project chat without links for scheduled edits.");
+            }
+            let root = source
+                .project
+                .as_ref()
+                .map(|p| &p.path)
+                .or(source.folder.as_ref())
+                .ok_or("Select a repository or local folder first.")?;
+            let (edit, cadence, prompt) = edit::Edit::parse(args, root)?;
+            (Some(edit), cadence, prompt)
+        } else {
+            let (cadence, prompt) = Cadence::parse(input).ok_or(USAGE)?;
+            (None, cadence, prompt)
+        };
         let next = cadence.next(&Zoned::now(), None).ok_or(USAGE)?;
         let number = self
             .chat
@@ -322,7 +431,20 @@ impl Board {
                 "Remove local file attachments before scheduling. Choose a folder or GitHub sources instead.",
             );
         }
-        let (provider, model) = self.chat_model(source);
+        let auto = self.uses_auto(source);
+        let (provider, model) = if auto {
+            self.route_model(
+                if edit.is_some() {
+                    Mode::Agent
+                } else {
+                    Mode::Ask
+                },
+                prompt,
+                false,
+            )
+        } else {
+            self.chat_model(source)
+        };
         let request = QueuedPrompt {
             reply_to: None,
             provider: provider.into(),
@@ -334,6 +456,7 @@ impl Board {
         // ownership. An existing worktree can only be read as a plain folder.
         let mut t = Thread {
             id: self.chat.next_id(),
+            auto_model: auto,
             title: format!("Scheduled · {}", title(prompt)),
             mode: Mode::Ask,
             provider: request.provider.clone(),
@@ -347,8 +470,15 @@ impl Board {
             project: source.project.clone().filter(|_| source.tree.is_none()),
             ..Default::default()
         };
+        if edit.is_some() {
+            t.mode = Mode::Agent;
+            t.folder = source.folder.clone();
+            t.project = source.project.clone();
+        }
         self.validate_run(&t, provider)?;
         t.schedule = Some(Job {
+            auto,
+            edit,
             number,
             cadence,
             next: Some(next),
@@ -377,25 +507,32 @@ impl Board {
     ) -> Result<(Option<u64>, String)> {
         let (action, arg) = take(input);
         if matches!(action, "" | "list" | "help") {
-            let mut lines = vec![USAGE.to_owned()];
+            let mut lines = vec![USAGE.to_owned(), edit::HELP.to_owned()];
             for t in &self.chat.store.threads {
                 if let Some(job) = &t.schedule {
-                    let status = self
-                        .validate_run(t, &job.request.provider)
-                        .err()
-                        .unwrap_or("");
+                    let status = job.route(self, t).err().unwrap_or("");
                     lines.push(format!(
                         "{} · {} · {} {status}",
                         job.summary(t),
-                        job.request.provider,
+                        if job.auto {
+                            "Auto"
+                        } else {
+                            &job.request.provider
+                        },
                         title(&job.request.prompt)
                     ));
+                    if let Some(edit) = &job.edit {
+                        lines.push(format!("Files · {}", edit.paths.join(", ")));
+                    }
                 }
             }
             return Ok((None, lines.join("\n")));
         }
-        if matches!(action, "in" | "every" | "daily" | "weekly") {
+        if matches!(action, "agent" | "in" | "every" | "daily" | "weekly") {
             let id = self.add_schedule(input)?;
+            if action == "agent" {
+                return Ok((Some(id),"Uses your connected account or Auto. Each start counts once and sends the listed files. Repositories use a worktree. Local folders are edited directly.".into()));
+            }
             return Ok((Some(id), "Read-only Ask runs locally while Diffy is open. Missed runs are combined into one. Use /schedule cancel to stop future runs.".into()));
         }
         let id = if arg.is_empty() {
@@ -428,6 +565,9 @@ impl Board {
                 "Future scheduled runs paused."
             }
             "resume" => {
+                if job.exhausted() {
+                    return Err("Schedule run limit reached.");
+                }
                 if job.next.is_none() {
                     return Err(
                         "One-time schedule already dispatched. Use /schedule run to repeat it.",
@@ -439,7 +579,10 @@ impl Board {
             _ => return Err(USAGE),
         };
         if self.chat.save().is_err() {
-            self.chat.get_mut(id).unwrap().schedule = Some(previous);
+            let thread = self.chat.get_mut(id).unwrap();
+            thread.provider.clone_from(&previous.request.provider);
+            thread.model.clone_from(&previous.request.model);
+            thread.schedule = Some(previous);
             return Err(SAVE_FAILED);
         }
         Ok((None, notice.into()))
@@ -518,6 +661,47 @@ mod tests {
             .unwrap()
             .to_zoned(jiff::tz::TimeZone::fixed(jiff::tz::offset(2)));
         assert_eq!(daily.next(&east, None), Some(7 * 3600));
+    }
+
+    #[test]
+    fn subscription_schedule_routes_on_each_start_and_honors_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Board {
+            settings: json!({"active":"codex","connected":["codex","claude"],"models":{"codex":"a","claude":"b"}}),
+            chat: State::load(dir.path().join("jobs.json")),
+            ..Default::default()
+        };
+        b.chat.draft.folder = Some(dir.path().into());
+        b.chat.draft.auto_model = true;
+        let id = b
+            .add_schedule("agent 10 daily 12:00 file.rs Refactor")
+            .unwrap();
+        let t = b.chat.get(id).unwrap();
+        let job = t.schedule.as_ref().unwrap();
+        assert_eq!(job.route(&b, t).unwrap(), ("codex", "a"));
+        b.usage.insert(
+            "codex".into(),
+            Ok([
+                Some(ai::usage::WindowUsage {
+                    used: 100.,
+                    reset: None,
+                }),
+                None,
+            ]),
+        );
+        assert_eq!(job.route(&b, t).unwrap(), ("claude", "b"));
+        b.settings["connected"] = json!(["codex"]);
+        assert!(job.route(&b, t).is_err());
+        b.settings["connected"] = json!(["claude"]);
+        b.chat.draft.auto_model = false;
+        b.chat.draft.provider = "claude".into();
+        let id = b.add_schedule("agent 2 every 2h file.rs Refactor").unwrap();
+        let t = b.chat.get(id).unwrap();
+        let job = t.schedule.as_ref().unwrap();
+        assert_eq!(job.route(&b, t).unwrap().0, "claude");
+        b.settings["connected"] = json!(["codex"]);
+        b.usage.clear();
+        assert!(job.route(&b, t).is_err());
     }
 
     #[test]

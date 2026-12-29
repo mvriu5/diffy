@@ -846,7 +846,9 @@ impl Board {
         }
         if name == "model" {
             let (provider, _) = self.chat_model(self.conversation());
-            if !provider.is_empty() {
+            if self.uses_auto(self.conversation()) && self.conversation().provider.is_empty() {
+                face = face.child(icon("spark", self.accent.light).size(px(14.)));
+            } else if !provider.is_empty() {
                 face = face.child(settings::provider_mark(provider));
             }
         }
@@ -856,23 +858,26 @@ impl Board {
                     .max_w(px(if self.compact { 108. } else { 170. }))
                     .truncate(),
             )
-            .when(name == "model", |el| {
-                let (provider, model) = self.chat_model(self.conversation());
-                el.when(!self.effort_levels(provider, model).is_empty(), |el| {
-                    el.child(
-                        label(
-                            Self::effort_label(self.chat_effort(provider, model)),
-                            MUTED,
-                            12.,
+            .when(
+                name == "model" && !self.uses_auto(self.conversation()),
+                |el| {
+                    let (provider, model) = self.chat_model(self.conversation());
+                    el.when(!self.effort_levels(provider, model).is_empty(), |el| {
+                        el.child(
+                            label(
+                                Self::effort_label(self.chat_effort(provider, model)),
+                                MUTED,
+                                12.,
+                            )
+                            // Keep the model trigger and its anchored popup stationary while dragging.
+                            .flex_none()
+                            .w(px(64.))
+                            .truncate()
+                            .opacity(0.8),
                         )
-                        // Keep the model trigger and its anchored popup stationary while dragging.
-                        .flex_none()
-                        .w(px(64.))
-                        .truncate()
-                        .opacity(0.8),
-                    )
-                })
-            })
+                    })
+                },
+            )
             .child(motion::dropdown(open))
             .on_click(cx.listener(move |b, _, _, cx| {
                 if b.just_closed(name) {
@@ -960,7 +965,12 @@ impl Board {
         }
         col().child(list)
     }
-    pub(super) fn chat_popup(&self, name: &'static str, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn chat_popup(
+        &self,
+        name: &'static str,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         self.begin_chat_picker();
         let width = match name {
             "chat-access" => 242.,
@@ -1385,28 +1395,30 @@ impl Board {
     pub(super) fn select_chat_model(&mut self, provider: &str, model: &str) {
         self.chat.store.last_model = Some((provider.into(), model.into()));
         let t = self.chat_mut();
+        t.menu = "";
+        t.auto_model = provider == "auto";
+        if t.auto_model {
+            t.compare_model = None;
+            return;
+        }
         if t.compare_model
             .as_ref()
             .is_some_and(|(p, m)| p == provider && m == model)
         {
             t.compare_model = None;
         }
-        if !t.provider.is_empty() && t.provider != provider {
-            t.full_access = false;
-            t.grants = Default::default();
-            t.native_session = None;
-            t.capabilities = Default::default();
+        if t.set_route(provider, model) {
             t.notice = format!(
                 "Switched to {provider}. Your next message shares this chat’s context and selected sources. Chat-specific permissions reset."
             );
         }
-        t.provider = provider.into();
-        t.model = model.into();
-        t.menu = "";
     }
 
     pub(super) fn chat_model<'a>(&'a self, t: &'a Thread) -> (&'a str, &'a str) {
         // Live follow-ups and queued messages belong to the running thread.
+        if t.provider.is_empty() && self.uses_auto(t) {
+            return self.route_model(t.mode, &t.prompt, !t.files.is_empty());
+        }
         if t.provider.is_empty()
             && !t.busy
             && let Some((provider, model)) = &self.chat.store.last_model
@@ -1726,7 +1738,15 @@ impl Board {
             ));
         }
         let (provider, model) = self.chat_model(t);
-        let title = self.model_label(provider, model);
+        let title = if self.uses_auto(t) {
+            if t.provider.is_empty() {
+                "Auto".to_owned()
+            } else {
+                format!("Auto · {}", self.model_label(provider, model))
+            }
+        } else {
+            self.model_label(provider, model)
+        };
         let mut controls = row().flex_1().min_w_0().flex_wrap().gap(px(2.));
         if !t.busy || t.followups.is_some() {
             controls = controls.child(
@@ -1945,11 +1965,6 @@ impl Board {
                 t.queued.len(),
                 Self::effort_label(&next.effort)
             )));
-        }
-        if t.temporary {
-            area = area.child(muted(
-                "Temporary · kept in Diffy until exit or profile change",
-            ));
         }
         if let Some(job) = &t.schedule {
             area = area.child(muted(job.summary(t)));
@@ -2253,7 +2268,26 @@ impl Board {
                             .line_height(px(32.))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(muted("Type / for commands")),
+                    .child(muted("Type / for commands"))
+                    .when(t.can_choose_temporary(), |el| {
+                        el.child(
+                            row()
+                                .id("new-chat-temporary")
+                                .gap(px(8.))
+                                .py(px(6.))
+                                .px(px(10.))
+                                .rounded(px(BUTTON_RADIUS))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(SURFACE)))
+                                .child(label(
+                                    "Temporary chat",
+                                    if t.temporary { FG } else { MUTED },
+                                    CONTROL,
+                                ))
+                                .child(motion::toggle(t.temporary, None, self.accent))
+                                .on_click(cx.listener(|b, _, _, cx| b.toggle_temporary_chat(cx))),
+                        )
+                    }),
             );
             let mut examples = row().gap(px(8.)).flex_wrap().justify_center();
             for (i, (caption, prompt)) in [
@@ -2270,6 +2304,9 @@ impl Board {
             .into_iter()
             .enumerate()
             {
+                if t.temporary && i == 1 {
+                    continue;
+                }
                 let symbol = ["review-tab", "pencil", "shield"][i];
                 examples = examples.child(motion::section(
                     div().child(

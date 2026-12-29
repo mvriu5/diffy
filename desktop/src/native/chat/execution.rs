@@ -50,7 +50,7 @@ impl Board {
             self.begin_research(id, request, api, cx);
             return;
         }
-        self.run_turn(id, api, request, None, cx);
+        self.run_turn(id, api, request, None, None, cx);
     }
 
     pub(super) fn run_turn(
@@ -59,6 +59,7 @@ impl Board {
         api: Arc<api::Backend>,
         request: QueuedPrompt,
         synthesis: Option<(usize, String)>,
+        edit: Option<schedule::Edit>,
         cx: &mut Context<Self>,
     ) {
         let summarizing = synthesis.is_some();
@@ -72,7 +73,7 @@ impl Board {
         let lookup = self
             .chat
             .get(id)
-            .filter(|_| !summarizing && !api.is_local())
+            .filter(|_| edit.is_none() && !summarizing && !api.is_local())
             .and_then(|thread| {
                 github::Lookup::detect(
                     &prompt,
@@ -98,7 +99,8 @@ impl Board {
         };
         let coordinate =
             summarizing || t.researcher || delegation.as_ref().is_some_and(|s| s.pulls.len() > 1);
-        let full = !coordinate && t.has_full_access(self.preferences.agent_full_access);
+        let full =
+            edit.is_none() && !coordinate && t.has_full_access(self.preferences.agent_full_access);
         let write = t.mode == Mode::Agent && !coordinate;
         t.started = Some(std::time::Instant::now());
         t.touch();
@@ -220,7 +222,7 @@ impl Board {
         }
         let grants = self.chat.get(id).unwrap().grants.clone();
         let followups = ai::chat_cli::Followups::default();
-        self.chat.get_mut(id).unwrap().followups = Some(LiveInput {
+        self.chat.get_mut(id).unwrap().followups = edit.is_none().then(|| LiveInput {
             effort: effort.clone(),
             provider: provider.clone(),
             model: model.clone(),
@@ -235,6 +237,22 @@ impl Board {
             let run = || -> Result<ai::chat_cli::Progress> {
                 if let Some(path) = &folder {
                     repositories::check_folder(path)?;
+                }
+                if let Some(edit) = &edit {
+                    if let Some(project)=&project {
+                        project.check()?;
+                        if tree.is_none() {
+                            let new=project.create(&client,id,generation,"",None,None)?;
+                            tx.send_blocking(Event::Tree(new.clone())).map_err(|_|"Session closed.")?;
+                            tree=Some(new);
+                        }
+                    }
+                    if let Some(tree)=&tree {
+                        tree.check()?;
+                        if let Ok(before)=worktree::baseline(tree) { let _=tx.try_send(Event::Baseline(before)); }
+                    }
+                    let root=tree.as_ref().map(|w|&w.path).or(folder.as_ref()).ok_or("Missing scheduled workspace.")?;
+                    return schedule::execute_edit(edit,root,&turns.last().ok_or("Missing scheduled task.")?.text,&provider,&model,&effort,&cancel);
                 }
                 let verified = ai::chat_cli::verify(&provider, &model)?;
                 if draft_review {
@@ -312,6 +330,9 @@ impl Board {
                 } else {
                     project.map(|p| p.path).or(folder)
                 };
+                if write && let Some(root) = cwd.as_deref() {
+                    memory.add_stack(root, &mut input, &mut resumed_input);
+                }
                 if write
                     && let Some(w) = &tree
                     && let Ok(before) = worktree::baseline(w)

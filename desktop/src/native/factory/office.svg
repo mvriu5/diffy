@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="$width" height="$height">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#$sky"/><stop offset=".68" stop-color="#$horizon"/><stop offset="1" stop-color="#ffce96"/>
+    </linearGradient>
+    <linearGradient id="floor" x2="0" y2="1">
+      <stop stop-color="#171825"/><stop offset=".14" stop-color="#$floor"/><stop offset="1" stop-color="#252632"/>
+    </linearGradient>
+    <linearGradient id="reflection" x2="0" y2="1">
+      <stop stop-color="#$light" stop-opacity=".13"/><stop offset="1" stop-color="#$light" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="walnut" x2="0" y2="1">
+      <stop stop-color="#463134"/><stop offset=".4" stop-color="#926047"/><stop offset="1" stop-color="#523735"/>
+    </linearGradient>
+    <linearGradient id="clay">
+      <stop stop-color="#c1a99a"/><stop offset=".3" stop-color="#f9e2c6"/><stop offset="1" stop-color="#856859"/>
+    </linearGradient>
+    <linearGradient id="leaf" x2=".85" y2=".6">
+      <stop stop-color="#92bf87"/><stop offset=".6" stop-color="#478763"/><stop offset="1" stop-color="#234939"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#fff5c3"/><stop offset=".32" stop-color="#ffc376" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#fda056" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shadow">
+      <stop stop-color="#0d0f18"/><stop offset=".6" stop-color="#161423" stop-opacity=".72"/>
+      <stop offset="1" stop-color="#191526" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="slats" width="4" height="70" patternUnits="userSpaceOnUse">
+      <path d="M1 0v70" stroke="#291f24" stroke-width="1.25"/>
+      <path d="M2 0v70" stroke="#de9e6d" stroke-width=".6"/>
+    </pattern>
+    <g id="plant">
+      <ellipse cx="0" cy="0" rx="19" ry="3" fill="url(#shadow)"/>
+      <path d="M0-9Q-3-24 0-44M0-12Q4-31 13-38M0-15Q-7-28-14-31" fill="none" stroke="#314937"/>
+      <g fill="url(#leaf)">
+        <path d="M0-33Q-9-44-1-51Q5-47 0-33M-1-29Q-3-43-13-41Q-12-30-1-29"/>
+        <path d="M3-24Q2-40 15-42Q15-29 3-24M3-21Q8-32 19-28Q16-18 3-21"/>
+        <path d="M-5-23Q-19-23-18-34Q-8-35-5-23M-1-16Q-15-13-17-24Q-7-26-1-16"/>
+        <path d="M1-13Q5-25 16-20Q14-11 1-13M0-13Q-9-24-5-30Q5-27 0-13"/>
+      </g>
+      <path d="M-10-15H10L8-1Q0 2-8-1Z" fill="url(#clay)"/>
+      <ellipse cy="-15" rx="10" ry="1.6" fill="#604139" stroke="#f7dec5"/>
+      <path d="M0-14q-1-8 9-9q-1 7-9 9" fill="#548354"/>
+    </g>
+    <g id="pendant">
+      <path d="M0 0v18" stroke="#161c27"/>
+      <ellipse cy="23" rx="16" ry="17" fill="url(#glow)"/>
+      <path d="M-8 21Q-7 14 0 14T8 21Z" fill="#252532"/>
+      <ellipse cy="21" rx="7.5" ry="1.4" fill="#fff1bc"/>
+      <path d="M-6 18q2-3 6-3" stroke="#636378" stroke-width=".6" fill="none"/>
+    </g>
+    <g id="stage">
+      <circle r="6" fill="#152630" stroke="#$led" stroke-width="1.3"/>
+      <path d="$icon" stroke="#$led" stroke-linecap="round" fill="none" stroke-width="1.6"/>
+    </g>
+  </defs>
+
+  <!-- Loft windows overlooking the city -->
+  <rect width="100%" height="100%" fill="url(#floor)"/>
+  <rect width="100%" height="67" fill="url(#sky)"/>
+  <circle cx="139" cy="17" r="20" fill="url(#glow)"/>
+  <circle cx="139" cy="17" r="6" fill="#fff5cf"/>
+  $city
+  <path d="M0 59H$width" stroke="#202534" stroke-width="2"/>
+  <path d="M0 68H$width" stroke="#151b29" stroke-width="5"/>
+  $architecture
+  <rect width="100%" height="4" fill="#1e2432"/>
+
+  <!-- Central slatted partition, suspended lights and build display -->
+  <g transform="translate($center)">
+    <ellipse cy="70" rx="76" ry="7" fill="url(#shadow)"/>
+    <path d="M-68 0H68V70H-68Z" fill="url(#walnut)"/>
+    <path d="M-68 0H68V70H-68Z" fill="url(#slats)" opacity=".8"/>
+    <path d="M-68 68H68" stroke="#382832" stroke-width="3"/>
+    <use xlink:href="#pendant" x="-54"/>
+    <use xlink:href="#pendant" x="54"/>
+    <rect x="-42" y="13" width="86" height="40" rx="2" fill="#180e1c" opacity=".54"/>
+    <rect x="-43" y="11" width="86" height="40" rx="2" fill="#10131e" stroke="#76777f" stroke-width=".8"/>
+    <rect x="-41" y="13" width="82" height="35" rx="1" fill="#162435"/>
+    <path d="M-41 13H7L-29 48H-41Z" fill="#879ab5" opacity=".065"/>
+    <path d="M-28 25h-4a5 5 0 0 0 0 10h4M-25 25h6m-3 0v10m-3 0h6" stroke="#e6effc" stroke-width="2" fill="none"/>
+    <path d="M-14 19v22M-3 30H32" stroke="#3b5162"/>
+    <use xlink:href="#stage" x="-3" y="30"/>
+    <use xlink:href="#stage" x="15" y="30"/>
+    <use xlink:href="#stage" x="33" y="30"/>
+    <circle cx="38" cy="49.5" r=".65" fill="#$led"/>
+  </g>
+
+  <!-- Books and built-in shelving -->
+  <ellipse cx="27" cy="71" rx="45" ry="8" fill="url(#shadow)"/>
+  <rect width="57" height="71" fill="url(#walnut)"/>
+  <path d="M3 5H53V48H3Z" fill="#392934"/>
+  <path d="M3 6H53M3 28H53" stroke="#f2bc80" stroke-width="1.2"/>
+  <g stroke-width="3.7">
+    <path d="M9 10V25M19 11V25M39 32V47M44 34V47" stroke="#90a5bb"/>
+    <path d="M14 13V25M28 11L24 25M49 32V47" stroke="#d48b68"/>
+    <path d="M34 35V47M40 23H50M37 19H50M9 45H23" stroke="#ddd1b8"/>
+    <path d="M11 41H25M44 15H50" stroke="#638682"/>
+  </g>
+  <path d="M3 26H53M3 48H53" stroke="#b37c56" stroke-width="2"/>
+  <path d="M27 50V70" stroke="#372831"/>
+  <path d="M18 54H23M31 54H36" stroke="#dfba8a"/>
+  <use xlink:href="#plant" x="68" y="78"/>
+
+  <!-- Espresso bar -->
+  <g transform="translate($right)">
+    <path d="M23 0H90V67H23Z" fill="#444152"/>
+    <path d="M26 0H90V67H26Z" fill="url(#slats)" opacity=".5"/>
+    <ellipse cx="58" cy="73" rx="54" ry="7" fill="url(#shadow)"/>
+    <path d="M19 47H90V73H19Z" fill="url(#walnut)"/>
+    <path d="M19 52H90M43 52V73M66 52V73" stroke="#372831"/>
+    <path d="M26 55H36M49 55H59M73 55H83" stroke="#e7c196" stroke-linecap="round"/>
+    <rect x="16" y="46" width="74" height="4" rx="1" fill="url(#clay)"/>
+    <rect x="28" y="20" width="31" height="26" rx="3" fill="#212431"/>
+    <rect x="28" y="20" width="31" height="9" rx="2" fill="url(#clay)"/>
+    <circle cx="34" cy="24" r="2" fill="#373241"/>
+    <circle cx="52" cy="24" r="1" fill="#3ec394"/>
+    <path d="M42 29v4M33 44H54" stroke="#c6b8ad" stroke-width="2"/>
+    <path d="M38 36H47L46 42H39Z" fill="#fff6e3"/>
+    <circle cx="48" cy="39" r="2" stroke="#fff6e3" fill="none"/>
+    <path d="M66 45h13M66 42h13M67 39h11" stroke="#e6d3c4" stroke-width="2"/>
+    <use xlink:href="#pendant" x="72"/>
+    <use xlink:href="#plant" x="10" y="76"/>
+  </g>
+</svg>

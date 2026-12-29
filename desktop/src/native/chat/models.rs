@@ -1,5 +1,21 @@
 use super::*;
 
+impl Thread {
+    // Keep real provider IDs in requests and saved sessions, including in Auto.
+    pub(super) fn set_route(&mut self, provider: &str, model: &str) -> bool {
+        let switched = !self.provider.is_empty() && self.provider != provider;
+        if switched {
+            self.full_access = false;
+            self.grants = Default::default();
+            self.native_session = None;
+            self.capabilities = Default::default();
+        }
+        self.provider = provider.into();
+        self.model = model.into();
+        switched
+    }
+}
+
 fn friendly_id(id: &str) -> String {
     id.split(['-', '_'])
         .filter(|s| !s.is_empty())
@@ -18,6 +34,81 @@ fn friendly_id(id: &str) -> String {
 }
 
 impl Board {
+    pub(super) fn uses_auto(&self, t: &Thread) -> bool {
+        t.auto_model
+            || (t.provider.is_empty()
+                && !t.busy
+                && self
+                    .chat
+                    .store
+                    .last_model
+                    .as_ref()
+                    .is_some_and(|(p, _)| p == "auto"))
+    }
+
+    // Local routing only. Never send a classification prompt to either provider.
+    pub(super) fn route_model(&self, mode: Mode, prompt: &str, attached: bool) -> (&str, &str) {
+        let preferred = match mode {
+            Mode::Agent => "codex",
+            Mode::Plan => "claude",
+            Mode::Ask => text(&self.settings, "active"),
+        };
+        let now = jiff::Timestamp::now();
+        let Some(provider) = ["codex", "claude"]
+            .into_iter()
+            .filter(|p| self.connected(p))
+            .min_by_key(|p| {
+                let pressure = self
+                    .limits(p)
+                    .into_iter()
+                    .flatten()
+                    .filter(|w| w.reset.is_none_or(|reset| reset > now))
+                    .map(|w| {
+                        if w.used >= 100. {
+                            2
+                        } else if w.used >= 95. {
+                            1
+                        } else {
+                            0
+                        }
+                    })
+                    .max()
+                    .unwrap_or(0);
+                (pressure, *p != preferred)
+            })
+        else {
+            return ("", "");
+        };
+        let models = nodes(&self.settings["options"][provider]);
+        let configured = text(&self.settings["models"], provider);
+        if mode == Mode::Ask
+            && !attached
+            && !prompt.is_empty()
+            && prompt.chars().count() <= 180
+            && let Some(small) = models
+                .iter()
+                .map(|m| text(m, "id"))
+                .find(|id| id.split('-').any(|part| matches!(part, "mini" | "haiku")))
+        {
+            return (provider, small);
+        }
+        let model = if !configured.is_empty()
+            && (models.is_empty()
+                || models
+                    .iter()
+                    .any(|m| m["id"] == configured || m["alias"] == configured))
+        {
+            configured
+        } else {
+            models
+                .iter()
+                .find(|m| m["is_default"] == true)
+                .map(|m| text(m, "id"))
+                .unwrap_or_default()
+        };
+        (provider, model)
+    }
+
     // The catalog normally loads when opening AI settings. Chat must work on its own.
     pub(super) fn load_chat_models(&mut self, cx: &mut Context<Self>) {
         if self.chat.loading_models
@@ -72,7 +163,8 @@ impl Board {
     pub(super) fn model_menu(&self, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let (current, selected) = self.chat_model(t);
-        let compare = t.id == 0 && t.project.is_some() && t.can_edit();
+        let automatic = self.uses_auto(t);
+        let compare = !automatic && t.id == 0 && t.project.is_some() && t.can_edit();
         let peer = compare && t.choosing_peer;
         let Some(active) = [t.model_tab, current, "codex", "claude"]
             .into_iter()
@@ -84,18 +176,39 @@ impl Board {
                 13.,
             ));
         };
+        let show_auto = automatic && t.model_tab.is_empty();
         let mut tabs = row().gap(px(6.)).flex_none();
-        for (provider, caption) in [("codex", "ChatGPT"), ("claude", "Claude")] {
+        if !peer {
+            let auto = row()
+                .id("auto-model")
+                .gap(px(5.))
+                .py(px(8.))
+                .px(px(9.))
+                .rounded(px(BUTTON_RADIUS))
+                .border_1()
+                .bg(rgb(if show_auto { self.accent.dark } else { BG }))
+                .border_color(rgb(if show_auto { self.accent.base } else { LINE }))
+                .child(icon("spark", self.accent.light).size(px(15.)))
+                .child(label("Auto", FG, 13.).font_weight(FontWeight::SEMIBOLD))
+                .cursor_pointer()
+                .hover(|s| s.border_color(rgb(DIM)));
+            tabs = tabs.child(self.picker_choice(auto, None, cx, |b, cx| {
+                b.select_chat_model("auto", "");
+                b.save_chat();
+                cx.notify()
+            }));
+        }
+        for (provider, caption) in [("codex", "Codex"), ("claude", "Claude")] {
             if !self.connected(provider) {
                 continue;
             }
-            let on = provider == active;
+            let on = !show_auto && provider == active;
             tabs = tabs.child(
                 col()
                     .id(provider)
                     .flex_1()
                     .gap(px(3.))
-                    .p(px(9.))
+                    .p(px(7.))
                     .rounded(px(BUTTON_RADIUS))
                     .border_1()
                     .bg(rgb(if on { self.accent.dark } else { BG }))
@@ -122,6 +235,15 @@ impl Board {
             );
         }
         let mut menu = col().p(px(4.)).gap(px(6.));
+        if !peer {
+            menu = menu.child(
+                label("Auto may share this chat and its sources with either connected provider. It considers task type and usage limits.", MUTED, 12.)
+                    .whitespace_normal().px(px(4.))
+            );
+        }
+        if show_auto {
+            return menu.child(tabs);
+        }
         if compare {
             let switch = ghost()
                 .id("toggle-compare")
@@ -178,7 +300,7 @@ impl Board {
             .max_h(px(160.))
             .overflow_y_scroll();
         for (i, id) in ids.into_iter().enumerate() {
-            let primary = current == provider && id == selected;
+            let primary = !automatic && current == provider && id == selected;
             let secondary = t
                 .compare_model
                 .as_ref()
@@ -234,10 +356,89 @@ impl Board {
                 motion::page(content, index).into_any_element()
             })
             .when(
-                !peer && active == current && !self.effort_levels(current, selected).is_empty(),
+                !automatic
+                    && !peer
+                    && active == current
+                    && !self.effort_levels(current, selected).is_empty(),
                 |el| el.child(self.effort_menu(cx)),
             )
     }
+}
+
+#[test]
+fn auto_routes_connected_catalogs_and_avoids_exhausted_providers() {
+    let mut b = Board {
+        settings: json!({
+            "connected": ["claude", "codex"], "active": "codex",
+            "models": {"claude":"sonnet"},
+            "options": {"codex": [{"id":"gpt-main","is_default":true},{"id":"gpt-mini"}]}
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        b.route_model(Mode::Ask, "Explain this", false),
+        ("codex", "gpt-mini")
+    );
+    assert_eq!(
+        b.route_model(Mode::Ask, "Analyze", true),
+        ("codex", "gpt-main")
+    );
+    assert_eq!(
+        b.route_model(Mode::Agent, "Build", false),
+        ("codex", "gpt-main")
+    );
+    assert_eq!(
+        b.route_model(Mode::Plan, "Plan", false),
+        ("claude", "sonnet")
+    );
+    b.usage.insert(
+        "codex".into(),
+        Ok([
+            None,
+            Some(ai::usage::WindowUsage {
+                used: 100.,
+                reset: None,
+            }),
+        ]),
+    );
+    assert_eq!(
+        b.route_model(Mode::Agent, "Build", false),
+        ("claude", "sonnet")
+    );
+    b.settings["connected"] = json!(["codex"]);
+    assert_eq!(
+        b.route_model(Mode::Plan, "Plan", false),
+        ("codex", "gpt-main")
+    );
+    b.settings["connected"] = json!([]);
+    assert_eq!(b.route_model(Mode::Plan, "Plan", false), ("", ""));
+}
+
+#[test]
+fn auto_persists_without_becoming_a_cli_provider() {
+    let mut b = Board {
+        settings: json!({"active":"claude", "connected":["claude"]}),
+        ..Default::default()
+    };
+    b.select_chat_model("auto", "");
+    let saved = serde_json::to_vec(&b.chat.store).unwrap();
+    b.chat = State::default();
+    b.chat.store = serde_json::from_slice(&saved).unwrap();
+    assert!(b.uses_auto(&b.chat.draft));
+    assert_eq!(b.chat_model(&b.chat.draft), ("claude", ""));
+    let mut t = Thread {
+        auto_model: true,
+        provider: "codex".into(),
+        full_access: true,
+        ..Default::default()
+    };
+    assert!(t.set_route("claude", "sonnet"));
+    assert!(!t.full_access);
+    b.select_chat_model("codex", "a");
+    assert!(!b.uses_auto(&b.chat.draft));
+    let restored: Thread = serde_json::from_value(json!(t)).unwrap();
+    assert!(b.uses_auto(&restored));
+    assert_eq!(b.chat_model(&restored), ("claude", "sonnet"));
 }
 
 #[test]

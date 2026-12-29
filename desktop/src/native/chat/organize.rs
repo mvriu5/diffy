@@ -57,7 +57,7 @@ impl State {
         self.store
             .threads
             .iter()
-            .filter(|t| !t.archived)
+            .filter(|t| !t.temporary && !t.archived)
             .min_by_key(|t| Reverse(t.activity_at))
             .map(|t| t.id)
     }
@@ -111,7 +111,7 @@ impl State {
     }
 
     fn groups(&self, include_original_folders: bool) -> Vec<Group<'_>> {
-        let mut chats: Vec<_> = self.store.threads.iter().collect();
+        let mut chats: Vec<_> = self.store.threads.iter().filter(|t| !t.temporary).collect();
         // Stable ordering preserves the saved list for chats that predate
         // timestamps. The first chat in each group also sets the group order.
         chats.sort_by_key(|t| Reverse(t.activity_at));
@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn temporary_and_active_chats_remain_visible() {
+    fn temporary_and_active_chats_cannot_be_archived() {
         let mut t = chat(1, None, None);
         t.temporary = true;
         t.set_archived(true);

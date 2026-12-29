@@ -1611,22 +1611,6 @@ impl Board {
         }
         bar
     }
-    pub(super) fn prompt_area(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let input = div().w_full().child(self.input(Field::Prompt));
-        #[cfg(windows)]
-        if let Some(wave) = self.dictation_wave(window, cx) {
-            // Keep the draft in layout so even a multi-line message retains its height.
-            return div()
-                .relative()
-                .w_full()
-                .child(input.invisible())
-                .child(wave);
-        }
-        #[cfg(not(windows))]
-        let _ = (window, cx);
-        input
-    }
-
     fn composer(&self, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = self.conversation();
         let mut area = col().gap(px(6.)).children(self.chat_tools(t, cx));
@@ -1883,7 +1867,7 @@ impl Board {
                         cx.listener(|b, _: &textfield::Down, _, cx| b.recall_key(true, cx)),
                     )
                     .capture_action(cx.listener(Self::paste_files))
-                    .child(self.prompt_area(window, cx)),
+                    .child(div().w_full().child(self.input(Field::Prompt))),
             );
         let mut footer = row().gap(px(5.)).child(controls);
         if let Some(live) = &t.followups {

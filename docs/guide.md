@@ -350,7 +350,7 @@ and cached image downloads. Authenticated downloads stay in memory.
    unencrypted chat database (5 MiB per conversation). Use **Attach** to
    include it again. Files dropped during a run wait for manual attachment.
    On Windows, click the microphone to dictate into the current draft. Diffy
-   uses local Whisper for German dictation and shows live input levels.
+   uses local TinyASR for German dictation and shows live input levels.
    Click the stop square in place of the microphone to finish. Diffy appends
    the full transcript to your draft once processing completes. Switching chats
    or opening a dialog cancels dictation. Review the draft before sending.
@@ -1008,19 +1008,22 @@ previous messages with another provider. Sources are read again on each
 turn. Filtering cannot guarantee that secrets are removed. Check files
 and prompts before attaching or sending them.
 
-## Local Whisper dictation on Windows
+## Local TinyASR dictation on Windows
 
-Run `desktop/windows/setup-whisper.ps1` from PowerShell with 64-bit Python 3.12
-on PATH. The script installs dependencies and verifies the multilingual Whisper
-Small model (488 MB) beside the release executable. For another portable build,
-pass `-AppDirectory` pointing to its folder. Copy the entire `whisper` folder
-to reuse it on another Windows x64 PC with the same Python version.
+Run `desktop/windows/setup-tinyasr.ps1` from PowerShell. It verifies and installs
+the [TinyASR](https://github.com/dkaraush/tinyasr) German/French model, Silero
+voice activity detector and license beside the release executable (about 33 MiB).
+For another build, pass `-AppDirectory` pointing to its folder. Copy the entire
+`tinyasr` folder alongside Diffy for portable use. Python is no longer required.
 
-Audio is processed in memory on the device. Only text enters the draft.
-Whisper processes phrases during pauses and holds the text until you stop
-recording. Transcription time depends on model loading and CPU speed.
-If the model is missing, Diffy shows a setup hint. Dictation has no
-cloud or system speech fallback.
+Click the microphone to start. Diffy uses the default Windows input device and
+shows German speech directly in the draft. Words may change as more context
+arrives. Click Stop to finalize the text without sending it. Editing the live
+dictation stops recording and keeps your edit.
+
+Diffy loads the model on demand and releases it after each recording. Recognition
+runs inside Diffy with no separate server or cloud fallback. Audio stays in
+memory. Sending the draft shares its text with the selected chat provider.
 The model is separate from the settings file and is removed by a Cargo clean
 when installed under the build directory.
 

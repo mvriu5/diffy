@@ -118,7 +118,7 @@ const faq = [
     ],
     [
         "What stays on my computer?",
-        "Diffy stores notes, chat history and preferences locally. Notes and chat history are unencrypted. GitHub changes sync with GitHub. On Windows, optional German voice dictation runs locally with Whisper.",
+        "Diffy stores notes, chat history and preferences locally. Notes and chat history are unencrypted. GitHub changes sync with GitHub. On Windows, optional German voice dictation runs locally with TinyASR.",
     ],
     [
         "Which systems are supported?",

@@ -1940,7 +1940,7 @@ impl Board {
         }
         self.sync_tabs(cx);
         #[cfg(windows)]
-        self.sync_dictation();
+        self.sync_dictation(cx);
         self.sync_worktree(cx);
         self.sync_fields(window, cx);
         self.sync_note(window, cx);

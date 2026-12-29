@@ -84,6 +84,7 @@ pub struct TextField {
     caret_hidden: bool,
     content: String,
     dictated: Vec<(Range<usize>, Instant)>,
+    pub(super) meter: Option<([f32; 5], u32)>,
     placeholder: SharedString,
     multiline: bool,
     selected: Range<usize>,
@@ -151,6 +152,7 @@ impl TextField {
             image_error: None,
             image_drag: None,
             dictated: Vec::new(),
+            meter: None,
             offsets: Default::default(),
             popup_bounds: None,
         }
@@ -186,9 +188,21 @@ impl TextField {
     }
 
     #[cfg(windows)]
+    pub(super) fn set_meter(&mut self, meter: Option<([f32; 5], u32)>, cx: &mut Context<Self>) {
+        if self.meter.is_some() != meter.is_some() {
+            self.last_cursor = usize::MAX;
+            self.reset_blink();
+        }
+        self.meter = meter;
+        cx.notify();
+    }
+
+    #[cfg(windows)]
     pub(super) fn set_dictated(&mut self, text: &str, animate: bool, cx: &mut Context<Self>) {
         if !animate || self.content == text {
-            return self.set_text(text, cx);
+            self.set_text(text, cx);
+            self.last_cursor = usize::MAX;
+            return;
         }
         let now = Instant::now();
         let mut words = std::mem::take(&mut self.dictated);
@@ -206,7 +220,7 @@ impl TextField {
             let end = offset + token.trim_end().len();
             if end > shared && end > offset {
                 words.push((offset..end, now + std::time::Duration::from_millis(delay)));
-                delay = (delay + 36).min(180);
+                delay = (delay + 12).min(48);
             }
             offset += token.len();
         }
@@ -765,7 +779,11 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
         if self.chat_prompt {
-            if !focused || !self.selected.is_empty() || self.marked.is_some() {
+            if self.meter.is_some()
+                || !focused
+                || !self.selected.is_empty()
+                || self.marked.is_some()
+            {
                 self.reset_blink();
             } else if self.blink.is_none() {
                 let timer = cx
@@ -883,6 +901,7 @@ struct Prepaint {
     lines: Lines,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
+    meter: Option<Point<Pixels>>,
 }
 
 /// (byte offset of the paragraph, its wrapped line, top in the element)
@@ -1135,6 +1154,57 @@ fn shape(
     (lines, height, offsets)
 }
 
+const METER_BAR: f32 = 3.5;
+const METER_STEP: f32 = METER_BAR + 2.;
+const METER_WIDTH: f32 = 4. * METER_STEP + METER_BAR;
+
+fn meter_height(level: f32, line_height: Pixels) -> Pixels {
+    // Lift quiet speech while keeping headroom for louder syllables.
+    let peak = (line_height - px(1.)).min(px(20.));
+    px(4.) + (peak - px(4.)) * level.powf(0.75)
+}
+
+// The meter is painted after the final glyph, never inserted into the draft.
+fn meter_position(end: Point<Pixels>, width: Pixels, line_height: Pixels) -> Point<Pixels> {
+    let x = if end.x > px(0.) {
+        end.x + px(5.)
+    } else {
+        px(0.)
+    };
+    if x + px(METER_WIDTH) > width && x > px(0.) {
+        point(px(0.), end.y + line_height)
+    } else {
+        point(x, end.y)
+    }
+}
+
+fn meter_origin(lines: &Lines, width: Pixels, line_height: Pixels) -> Point<Pixels> {
+    let end = lines
+        .last()
+        .and_then(|(_, line, top)| {
+            line.position_for_index(line.len(), line_height)
+                .map(|p| point(p.x, p.y + *top))
+        })
+        .unwrap_or_default();
+    meter_position(end, width, line_height)
+}
+
+#[test]
+fn meter_starts_at_left_and_wraps_only_if_needed() {
+    let position = |x| meter_position(point(px(x), px(20.)), px(100.), px(20.));
+    assert_eq!(position(0.), point(px(0.), px(20.)));
+    assert_eq!(position(69.5), point(px(74.5), px(20.)));
+    assert_eq!(position(70.), point(px(0.), px(40.)));
+}
+
+#[test]
+fn meter_lifts_speech_and_keeps_peaks_inside_the_line() {
+    let height = |level| meter_height(level, px(20.));
+    assert_eq!(height(0.), px(4.));
+    assert!(height(0.5) > px(12.));
+    assert_eq!(height(1.), px(19.));
+}
+
 impl Element for FieldText {
     type RequestLayoutState = ();
     type PrepaintState = Prepaint;
@@ -1158,12 +1228,13 @@ impl Element for FieldText {
             style.size.height = window.line_height().into();
             return (window.request_layout(style, [], cx), ());
         }
-        let text = if input.content.is_empty() {
+        let metering = input.meter.is_some();
+        let text = if input.content.is_empty() && !metering {
             input.placeholder.to_string()
         } else {
             input.content.clone()
         };
-        let placeholder = input.content.is_empty();
+        let placeholder = input.content.is_empty() && input.meter.is_none();
         let markdown_caret = input.markdown.then(|| input.cursor());
         let chat_prompt = input.chat_prompt;
         let marked = input.marked.clone();
@@ -1176,7 +1247,7 @@ impl Element for FieldText {
                 gpui::AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
-            let (_, height, _) = shape(
+            let (lines, mut height, _) = shape(
                 &cache,
                 &text_style,
                 &text,
@@ -1189,6 +1260,10 @@ impl Element for FieldText {
                 &images,
                 &[],
             );
+            if metering && let Some(width) = width {
+                let lh = text_style.line_height_in_pixels(window.rem_size());
+                height = height.max(meter_origin(&lines, width, lh).y + lh);
+            }
             size(width.unwrap_or(px(0.)), height)
         });
         (layout, ())
@@ -1203,7 +1278,7 @@ impl Element for FieldText {
         cx: &mut App,
     ) -> Prepaint {
         let input = self.input.read(cx);
-        let placeholder = input.content.is_empty();
+        let placeholder = input.content.is_empty() && input.meter.is_none();
         let text = if placeholder {
             input.placeholder.to_string()
         } else {
@@ -1287,7 +1362,10 @@ impl Element for FieldText {
         } else {
             pos(cursor, scroll)
         };
-        let caret = (selected.is_empty() && !input.caret_hidden).then(|| {
+        let meter = input
+            .meter
+            .map(|_| meter_origin(&lines, bounds.size.width, line_height));
+        let caret = (meter.is_none() && selected.is_empty() && !input.caret_hidden).then(|| {
             fill(
                 Bounds::new(
                     bounds.origin + point(c.x, c.y + px(2.)),
@@ -1296,6 +1374,7 @@ impl Element for FieldText {
                 rgb(FG),
             )
         });
+        let c = meter.unwrap_or(c);
         self.input.update(cx, |f, cx| {
             f.scroll_x = scroll;
             if f.max_height.is_some() && cursor != f.last_cursor {
@@ -1319,6 +1398,7 @@ impl Element for FieldText {
             lines,
             selection,
             caret,
+            meter,
         }
     }
     fn paint(
@@ -1405,6 +1485,19 @@ impl Element for FieldText {
                     window.paint_quad(fill(grip.inset(px(2.)), rgb(FOCUS)));
                     if grip.contains(&window.mouse_position()) || input.image_drag.is_some() {
                         window.set_window_cursor_style(CursorStyle::ResizeUpLeftDownRight);
+                    }
+                }
+                if let Some(origin) = prepaint.meter
+                    && let Some((levels, color)) = self.input.read(cx).meter
+                {
+                    let center = bounds.origin + origin + point(px(0.), line_height * 0.5);
+                    for (i, level) in levels.into_iter().enumerate() {
+                        let height = meter_height(level, line_height);
+                        let bar = Bounds::new(
+                            center + point(px(i as f32 * METER_STEP), -height * 0.5),
+                            size(px(METER_BAR), height),
+                        );
+                        window.paint_quad(fill(bar, rgb(color)).corner_radii(px(METER_BAR * 0.5)));
                     }
                 }
                 if focus.is_focused(window)

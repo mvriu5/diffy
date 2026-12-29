@@ -175,15 +175,29 @@ impl State {
             ..Default::default()
         };
         if let Some(key) = key {
+            let explicit = self
+                .store
+                .rail
+                .projects
+                .get(key)
+                .is_some_and(|p| p.explicit && !p.removed);
+            if explicit && key.starts_with("project:") {
+                thread.sidebar_group = Some(key.to_owned());
+                return Ok(thread);
+            }
             let path = Path::new(key.strip_prefix("path:").ok_or("Unknown project.")?);
+            if explicit {
+                repositories::check_folder(path)?;
+            }
             if let Some(project) = self.store.projects.iter().find(|p| p.path == path) {
                 thread.project = Some(project.clone());
-            } else if self
-                .store
-                .threads
-                .iter()
-                .chain([&self.draft])
-                .any(|t| t.folder.as_deref() == Some(path))
+            } else if explicit
+                || self
+                    .store
+                    .threads
+                    .iter()
+                    .chain([&self.draft])
+                    .any(|t| t.folder.as_deref() == Some(path))
             {
                 thread.folder = Some(path.to_owned());
             } else {
@@ -298,8 +312,13 @@ impl Board {
             .unwrap_or(source);
         let key = project_source
             .group_path()
-            .filter(|_| !request.general)
-            .map(|p| format!("path:{}", p.display()));
+            .map(|p| format!("path:{}", p.display()))
+            .or_else(|| {
+                project_source
+                    .project_key()
+                    .filter(|k| k.starts_with("project:"))
+            })
+            .filter(|_| !request.general);
         self.create_requested_chat(key.as_deref(), Some(request), cx);
         true
     }
@@ -330,4 +349,46 @@ fn explicit_chat_requests_preserve_scope_title_and_draft() {
     assert!(request("Erstelle einen Test im Chat").is_none());
     assert!(request("Wie kann ich einen neuen Chat erstellen?").is_none());
     assert!(request("Erstelle einen Button für einen neuen Chat").is_none());
+}
+
+#[test]
+fn first_project_can_stay_empty_and_start_plain_chats_after_reload() {
+    let mut state = State::default();
+    assert!(state.add_sidebar_project("   ", None).is_err());
+    assert!(state.chat_groups().is_empty());
+    state.add_sidebar_project("  Ideas  ", None).unwrap();
+    let saved = serde_json::to_string(&state.store).unwrap();
+    let mut state = State::default();
+    state.store = serde_json::from_str(&saved).unwrap();
+    let groups = state.chat_groups();
+    assert_eq!(groups[0].title, "Ideas");
+    assert!(groups[0].threads.is_empty());
+    let key = groups[0].key.clone();
+    let chat = state.blank_chat(Some(&key)).unwrap();
+    assert_eq!(chat.project_key().as_deref(), Some(key.as_str()));
+    assert!(chat.group_path().is_none());
+    state.store.threads.push(chat);
+    assert_eq!(state.chat_groups()[0].threads.len(), 1);
+    state.add_sidebar_project("More", None).unwrap();
+    assert!(state.reorder_projects(&key, "project:1"));
+    assert_eq!(state.chat_groups()[0].title, "Ideas");
+    state.store.rail.projects.get_mut(&key).unwrap().removed = true;
+    assert!(!state.chat_groups().iter().any(|g| g.key == key));
+}
+
+#[test]
+fn first_project_with_folder_supplies_chat_scope_without_repository() {
+    let mut state = State::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    state.add_sidebar_project("Studio", Some(path)).unwrap();
+    assert!(state.add_sidebar_project("Duplicate", Some(path)).is_err());
+    let groups = state.chat_groups();
+    assert_eq!(groups[0].title, "Studio");
+    let key = groups[0].key.clone();
+    let chat = state.blank_chat(Some(&key)).unwrap();
+    assert_eq!(chat.folder.as_deref(), Some(path));
+    assert_eq!(chat.project_key(), Some(key.clone()));
+    drop(dir);
+    assert!(state.blank_chat(Some(&key)).is_err());
 }

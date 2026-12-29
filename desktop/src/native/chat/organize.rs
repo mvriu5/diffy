@@ -52,7 +52,50 @@ impl Thread {
     }
 }
 
+pub(super) fn is_project(key: &str) -> bool {
+    key.starts_with("path:") || key.starts_with("project:")
+}
+
 impl State {
+    pub(super) fn add_sidebar_project(&mut self, name: &str, folder: Option<&Path>) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter a project name.");
+        }
+        let key = if let Some(path) = folder {
+            repositories::check_folder(path)?;
+            let key = format!(
+                "path:{}",
+                path.to_str()
+                    .ok_or("Choose a folder with a valid Unicode path.")?
+            );
+            if self.chat_groups().iter().any(|g| g.key == key) {
+                return Err("This folder already has a project.");
+            }
+            key
+        } else {
+            let mut id = self.store.rail.projects.len();
+            while self
+                .store
+                .rail
+                .projects
+                .contains_key(&format!("project:{id}"))
+            {
+                id += 1;
+            }
+            format!("project:{id}")
+        };
+        let prefs = &mut self.store.rail;
+        let style = prefs.projects.entry(key.clone()).or_default();
+        style.name = name.to_owned();
+        style.explicit = true;
+        style.removed = false;
+        prefs.toggled.remove(&key);
+        prefs.order.retain(|k| k != &key);
+        prefs.order.insert(0, key);
+        Ok(())
+    }
+
     pub(crate) fn last_chat_id(&self) -> Option<u64> {
         self.store
             .threads
@@ -84,7 +127,7 @@ impl State {
         let mut order: Vec<_> = self
             .chat_groups()
             .into_iter()
-            .filter(|g| g.key.starts_with("path:"))
+            .filter(|g| is_project(&g.key))
             .map(|g| g.key)
             .collect();
         let (Some(from), Some(to)) = (
@@ -179,6 +222,11 @@ impl State {
                 general.extend(family);
             }
         }
+        for (key, style) in &prefs.projects {
+            if style.explicit && !style.removed && !buckets.contains_key(key) {
+                keys.push(key.clone());
+            }
+        }
         // Repository registration alone must never create a chat project.
         for (name, path) in self.local_projects() {
             let key = format!("path:{}", path.display());
@@ -198,9 +246,10 @@ impl State {
             if style.is_some_and(|s| s.removed) {
                 continue;
             }
-            let Some(path) = key.strip_prefix("path:") else {
+            if !is_project(&key) {
                 continue;
-            };
+            }
+            let path = key.strip_prefix("path:").unwrap_or("Project");
             let title = style
                 .filter(|s| !s.name.is_empty())
                 .map(|s| s.name.as_str())

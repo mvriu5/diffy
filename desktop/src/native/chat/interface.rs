@@ -267,7 +267,7 @@ impl Board {
     pub(crate) fn dismiss_chat_popup(&mut self, cx: &mut Context<Self>) -> bool {
         if matches!(
             self.chat.draft.menu,
-            "recent" | "rail-move" | "rail-project" | "rail-remove"
+            "recent" | "rail-move" | "rail-project" | "rail-remove" | "rail-create"
         ) {
             self.chat.draft.menu = "";
             cx.notify();

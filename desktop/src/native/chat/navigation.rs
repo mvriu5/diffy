@@ -36,12 +36,15 @@ pub(super) struct ProjectStyle {
     pub(super) name: String,
     pub(super) icon: String,
     pub(super) removed: bool,
+    pub(super) explicit: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Rail {
     pub(crate) project_name: String,
     pub(super) project_key: String,
+    pub(super) project_folder: Option<PathBuf>,
+    pub(super) project_error: Option<&'static str>,
     pub(super) scroll: gpui::UniformListScrollHandle,
     pub(super) reveal: Cell<Option<u64>>,
     pub(crate) drawer: bool,
@@ -216,7 +219,7 @@ impl Board {
             "escape"
                 if matches!(
                     self.chat.draft.menu,
-                    "recent" | "rail-move" | "rail-project" | "rail-remove"
+                    "recent" | "rail-move" | "rail-project" | "rail-remove" | "rail-create"
                 ) =>
             {
                 self.chat.draft.menu = ""
@@ -224,7 +227,7 @@ impl Board {
             "escape" if self.chat.rail.drawer => self.chat.rail.drawer = false,
             "enter"
                 if typing == Some(Field::RailProjectName)
-                    && self.chat.draft.menu == "rail-project" =>
+                    && matches!(self.chat.draft.menu, "rail-project" | "rail-create") =>
             {
                 self.save_project_name(cx)
             }
@@ -247,7 +250,7 @@ impl Board {
         if (!self.rail_available() || (narrow && !self.chat.rail.drawer))
             && matches!(
                 self.chat.draft.menu,
-                "recent" | "rail-move" | "rail-project" | "rail-remove"
+                "recent" | "rail-move" | "rail-project" | "rail-remove" | "rail-create"
             )
         {
             self.chat.draft.menu = "";

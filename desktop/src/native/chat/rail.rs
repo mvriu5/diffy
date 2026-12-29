@@ -89,6 +89,25 @@ impl Board {
             .child(heading("Chats").pl(px(4.)).flex_1())
             .child(
                 ghost()
+                    .id("new-rail-project")
+                    .size(px(26.))
+                    .px_0()
+                    .child(icon("folder", FG).size(px(15.)))
+                    .side_tip("new-rail-project", self, cx, || {
+                        tooltip_label("New project", FG)
+                    })
+                    .on_click(cx.listener(|b, _, window, cx| {
+                        b.chat.rail.project_name.clear();
+                        b.chat.rail.project_folder = None;
+                        b.chat.rail.project_error = None;
+                        b.chat.menu_position = window.mouse_position();
+                        b.chat.draft.menu = "rail-create";
+                        b.autofocus = Some(Field::RailProjectName);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                ghost()
                     .id("new-rail-chat")
                     .size(px(26.))
                     .px_0()
@@ -136,7 +155,10 @@ impl Board {
         {
             sidebar = sidebar.child(self.rail_menu(chat, cx));
         }
-        if matches!(self.chat.draft.menu, "rail-project" | "rail-remove") {
+        if matches!(
+            self.chat.draft.menu,
+            "rail-project" | "rail-remove" | "rail-create"
+        ) {
             sidebar = sidebar.child(self.rail_project_menu(cx));
         }
         sidebar
@@ -208,7 +230,7 @@ impl Board {
                     )
                     .when(*waiting, |el| el.child(icon("alert", GOLD).size(px(13.))))
                     .when(*unread, |el| el.child(dot(self.accent.light).size(px(6.))))
-                    .when(key.starts_with("path:"), |el| {
+                    .when(organize::is_project(key), |el| {
                         let group = key.clone();
                         let button = format!("new-chat-{group}");
                         el.child(
@@ -227,7 +249,8 @@ impl Board {
                         )
                     })
                     .child(motion::chevron(!folded, MUTED))
-                    .when_some(key.strip_prefix("path:"), |el, path| {
+                    .when(organize::is_project(key), |el| {
+                        let path = key.strip_prefix("path:").unwrap_or(title);
                         let key = key.clone();
                         let title = title.clone();
                         let target = key.clone();
@@ -401,15 +424,54 @@ impl Board {
             .on_click(cx.listener(move |b, _, _, cx| b.open_chat(id, TabMode::Foreground, cx)))
     }
 
+    fn pick_project_folder(&mut self, cx: &mut Context<Self>) {
+        let owner = self.chat.file.clone();
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picker.await else {
+                return;
+            };
+            let _ = this.update(cx, |b, cx| {
+                if b.chat.file == owner && b.chat.draft.menu == "rail-create" {
+                    b.chat.rail.project_folder = paths.into_iter().next();
+                    b.chat.rail.project_error = None;
+                    b.autofocus = Some(Field::RailProjectName);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn save_project_name(&mut self, cx: &mut Context<Self>) {
         let rail = &self.chat.rail;
-        self.chat
-            .store
-            .rail
-            .projects
-            .entry(rail.project_key.clone())
-            .or_default()
-            .name = rail.project_name.trim().to_owned();
+        if self.chat.draft.menu == "rail-create" {
+            let name = rail.project_name.clone();
+            let folder = rail.project_folder.clone();
+            if let Err(message) = self.chat.add_sidebar_project(&name, folder.as_deref()) {
+                self.chat.rail.project_error = Some(message);
+                self.autofocus = Some(Field::RailProjectName);
+                cx.notify();
+                return;
+            }
+            self.chat
+                .rail
+                .scroll
+                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        } else {
+            self.chat
+                .store
+                .rail
+                .projects
+                .entry(rail.project_key.clone())
+                .or_default()
+                .name = rail.project_name.trim().to_owned();
+        }
         self.chat.draft.menu = "";
         self.save_chat();
         cx.notify();
@@ -420,12 +482,76 @@ impl Board {
         let mut menu = select_list("rail-project-menu", 238.)
             .gap(px(4.))
             .on_mouse_down_out(cx.listener(|b, _, _, cx| {
-                if matches!(b.chat.draft.menu, "rail-project" | "rail-remove") {
+                if matches!(
+                    b.chat.draft.menu,
+                    "rail-project" | "rail-remove" | "rail-create"
+                ) {
                     b.chat.draft.menu = "";
                     cx.notify();
                 }
             }));
-        if self.chat.draft.menu == "rail-remove" {
+        if self.chat.draft.menu == "rail-create" {
+            let folder = self.chat.rail.project_folder.as_ref();
+            menu = menu
+                .w(px(292.))
+                .p(px(10.))
+                .gap(px(8.))
+                .child(heading("New project"))
+                .child(self.input(Field::RailProjectName))
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(
+                            context_option(
+                                "choose-project-folder",
+                                "folder",
+                                if folder.is_some() {
+                                    "Change folder"
+                                } else {
+                                    "Choose folder (optional)"
+                                },
+                            )
+                            .flex_1()
+                            .on_click(cx.listener(|b, _, _, cx| b.pick_project_folder(cx))),
+                        )
+                        .when(folder.is_some(), |el| {
+                            el.child(
+                                ghost()
+                                    .id("clear-project-folder")
+                                    .size(px(26.))
+                                    .px_0()
+                                    .child(icon("close", MUTED))
+                                    .on_click(cx.listener(|b, _, _, cx| {
+                                        b.chat.rail.project_folder = None;
+                                        b.chat.rail.project_error = None;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+                .when_some(folder, |el, path| {
+                    el.child(label(path.display().to_string(), MUTED, 12.).truncate())
+                })
+                .when_some(self.chat.rail.project_error, |el, msg| {
+                    el.child(label(msg, RED, 12.).whitespace_normal())
+                })
+                .child(
+                    row()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(button("Cancel").id("cancel-project").on_click(cx.listener(
+                            |b, _, _, cx| {
+                                b.chat.draft.menu = "";
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            primary(self.accent, button_base().child("Create project"))
+                                .id("create-project")
+                                .on_click(cx.listener(|b, _, _, cx| b.save_project_name(cx))),
+                        ),
+                );
+        } else if self.chat.draft.menu == "rail-remove" {
             menu = menu
                 .child(
                     label(
@@ -521,7 +647,7 @@ impl Board {
                 .chat
                 .chat_groups()
                 .into_iter()
-                .filter(|g| g.key.starts_with("path:"))
+                .filter(|g| organize::is_project(&g.key))
                 .map(|g| g.key)
                 .collect();
             if let Some(i) = projects.iter().position(|k| k == key) {
@@ -816,6 +942,17 @@ fn chat_rail_archive_and_new_chat() {
                         );
                         b.toggle_chat_group("general", cx);
                         assert!(b.chat.rail_collapsed("general", false));
+                    });
+                    draw(window, cx);
+                    board.update(cx, |b, _| {
+                        b.chat.draft.menu = "rail-create";
+                        b.chat.rail.project_name = " Ideas ".into();
+                    });
+                    draw(window, cx);
+                    board.update(cx, |b, cx| {
+                        b.save_project_name(cx);
+                        assert_eq!(b.chat.chat_groups()[0].title, "Ideas");
+                        assert!(b.chat.chat_groups()[0].threads.is_empty());
                     });
                     draw(window, cx);
                     board.update(cx, |b, _| {

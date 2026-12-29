@@ -550,8 +550,12 @@ Shift+Tab and the arrow keys move through the choices. Escape closes the list.
 Child chats appear under their parent with their own task titles.
 Archiving a parent keeps its active children visible.
 
-The chat sidebar stays available across tabs. Only projects with unarchived
-conversations appear in the sidebar. Projects appear
+The chat sidebar stays available across tabs. Click the folder icon next to **+**
+in **Chats**, enter a project name and optionally choose a working folder.
+Click **Create project** or press Enter. The project stays visible even when empty.
+Use **+** on its heading to start a chat in the selected folder or a plain chat
+if you skipped folder selection. Automatically grouped folders appear only
+while they have unarchived conversations. Projects appear
 in order of recent activity until you drag a project heading onto another
 to set a custom order. **Chats** and **Archived** stay at the bottom.
 

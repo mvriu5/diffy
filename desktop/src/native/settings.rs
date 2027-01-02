@@ -204,11 +204,16 @@ pub(crate) fn limit_color(used: f64, base: u32) -> u32 {
     }
 }
 pub(crate) fn percent(used: f64) -> String {
+    if used > 0. && used < 1. {
+        return "<1%".into();
+    }
     format!("{:.0}%", used.clamp(0., 100.).floor())
 }
 pub(super) fn provider_mark(id: &str) -> gpui::Svg {
     let claude = id == "claude";
-    let paths = if claude {
+    let paths = if id == "grok" {
+        r#"<path d="M20 3 4 21M19 11a7.5 7.5 0 1 1-6-6" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round"/>"#.to_string()
+    } else if claude {
         (0..12)
             .map(|i| {
                 format!(
@@ -238,7 +243,9 @@ impl UsageTooltip {
             .child(
                 row().gap(px(7.)).child(provider_mark(self.id)).child(
                     label(
-                        if self.id == "claude" {
+                        if self.id == "grok" {
+                            "Grok Build"
+                        } else if self.id == "claude" {
                             "Claude"
                         } else {
                             "OpenAI · Codex"
@@ -836,7 +843,7 @@ impl Board {
         self.usage_request += 1;
         let seq = self.usage_request;
         self.usage_loading.clear();
-        for id in ["codex", "claude"] {
+        for id in ["codex", "claude", "grok"] {
             if !self.connected(id) {
                 self.usage.remove(id);
                 continue;
@@ -888,6 +895,7 @@ impl Board {
         for (id, title, agent) in [
             ("codex", "ChatGPT", "Codex"),
             ("claude", "Claude", "Claude Code"),
+            ("grok", "Grok", "Grok Build"),
         ] {
             let selected = self.provider == id;
             let connected = self.connected(id);
@@ -915,16 +923,7 @@ impl Board {
                         .gap(px(10.))
                         .child(provider_mark(id).size(px(26.)).flex_none())
                         .child(col().flex_1().child(caption(title)).child(hint(agent)))
-                        .when(default, |el| {
-                            el.child(
-                                label("Default", accent.light, 11.)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .px(px(7.))
-                                    .bg(rgb(if selected { BG } else { accent.dark }))
-                                    .rounded_full(),
-                            )
-                        })
-                        .child(radio(accent, selected)),
+                        .child(radio(accent, selected).flex_none()),
                 )
                 .child(signal(id, selected, accent, cx.reduce_motion()))
                 .child(
@@ -934,8 +933,32 @@ impl Board {
                         .child(dot(if connected { GREEN } else { DIM }))
                         .child(label(status, if selected { FG } else { MUTED }, 12.))
                         .child(div().flex_1())
-                        .when(connected, |el| el.child(self.usage_summary(id))),
+                        .when(default, |el| {
+                            el.child(
+                                label("Default", accent.light, 11.)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .px(px(5.))
+                                    .bg(rgb(if selected { BG } else { accent.dark }))
+                                    .rounded_full()
+                                    .flex_none(),
+                            )
+                        }),
                 )
+                .child(row().h(px(16.)).when(connected, |el| {
+                    if self.limits(id).iter().any(Option::is_some) {
+                        el.child(self.usage_summary(id))
+                    } else {
+                        el.child(label(
+                            if self.usage_loading.contains(id) {
+                                "Loading usage…"
+                            } else {
+                                "Usage unavailable"
+                            },
+                            MUTED,
+                            11.,
+                        ))
+                    }
+                }))
                 .when(!self.settings_pending && !selected, |el| {
                     el.cursor_pointer()
                         .hover(|style| style.border_color(rgb(accent.light)).bg(rgb(HOVER)))
@@ -1043,51 +1066,68 @@ impl Board {
             .child(model_field)
     }
 
-    fn claude_setup(&self, cx: &mut Context<Self>) -> Div {
+    fn cli_setup(&self, grok: bool, cx: &mut Context<Self>) -> Div {
+        let (guide, action, install, hint_text) = if grok {
+            (
+                "https://github.com/xai-org/grok-build",
+                "install-grok",
+                "Install Grok Build",
+                "Install Grok Build for Diffy using npm. This requires Node.js and leaves global packages unchanged.",
+            )
+        } else {
+            (
+                "https://code.claude.com/docs/en/setup",
+                "install-claude",
+                "Install Claude Code",
+                if cfg!(windows) {
+                    "Claude Code is missing. Install it with WinGet or follow the guide and check again."
+                } else {
+                    "Claude Code is missing. Follow the installation guide, then check again."
+                },
+            )
+        };
         let busy = self.settings_pending;
         let controls = row()
             .flex_wrap()
             .gap(px(8.))
             .child(
                 button("Installation guide")
-                    .id("claude-guide")
-                    .on_click(|_, _, cx| cx.open_url("https://code.claude.com/docs/en/setup")),
+                    .id("cli-guide")
+                    .on_click(move |_, _, cx| cx.open_url(guide)),
             )
             .child(div().flex_1())
             .child(
                 pending_button("Check again", busy)
-                    .id("check-claude")
+                    .id("check-cli")
                     .when(!busy, |el| {
                         el.on_click(cx.listener(|b, _, _, cx| {
                             b.setting_request(json!({"action":"settings"}), cx)
                         }))
                     }),
             );
-        #[cfg(windows)]
-        let controls = controls.child(
-            submit("Install Claude Code", self.accent, busy)
-                .id("install-claude")
-                .when(!busy, |el| {
-                    el.on_click(cx.listener(|b, _, _, cx| {
-                        b.setting_request(json!({"action":"install-claude"}), cx)
-                    }))
-                }),
-        );
-        col()
-            .gap(px(8.))
-            .child(hint(if cfg!(windows) {
-                "Claude Code is missing. Install it with WinGet or follow the guide and check again."
-            } else {
-                "Claude Code is missing. Follow the installation guide, then check again."
-            }))
-            .child(controls)
+        let controls = controls.when(grok || cfg!(windows), |el| {
+            el.child(
+                submit(install, self.accent, busy)
+                    .id(action)
+                    .when(!busy, |el| {
+                        el.on_click(cx.listener(move |b, _, _, cx| {
+                            b.setting_request(json!({"action":action}), cx)
+                        }))
+                    }),
+            )
+        });
+        col().gap(px(8.)).child(hint(hint_text)).child(controls)
     }
 
     fn ai_settings(&self, cx: &mut Context<Self>) -> Div {
         let pending = self.settings_pending;
         let claude = self.provider == "claude";
-        let missing = claude && self.settings["claudeInstalled"] == false;
-        let (service, title) = if claude {
+        let grok = self.provider == "grok";
+        let missing = (claude && self.settings["claudeInstalled"] == false)
+            || (grok && self.settings["grokInstalled"] == false);
+        let (service, title) = if grok {
+            ("Grok Build", "Grok")
+        } else if claude {
             ("Claude Code", "Claude")
         } else {
             ("Codex", "ChatGPT")
@@ -1201,7 +1241,7 @@ impl Board {
             .child(self.setting("providers", self.provider_choices(cx), cx))
             .child(reveal(
                 details,
-                ("provider-details", claude as usize),
+                ("provider-details", claude as usize + 2 * grok as usize),
                 cx.reduce_motion(),
             ))
             .child(self.setting("agent-access", access, cx));
@@ -1254,7 +1294,7 @@ impl Board {
             .px(px(22.))
             .py(px(14.))
             .when_some(self.error, |el, e| el.child(error_notice(e)))
-            .when(missing, |el| el.child(self.claude_setup(cx)))
+            .when(missing, |el| el.child(self.cli_setup(grok, cx)))
             .when(!missing, |el| {
                 el.child(
                     controls

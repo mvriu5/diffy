@@ -1029,7 +1029,11 @@ when installed under the build directory.
 
 ## Optional AI features
 
-Connect ChatGPT (Codex CLI), Claude (Claude Code) or both under **Settings → AI**.
+Connect ChatGPT (Codex CLI), Claude (Claude Code) or Grok (Grok Build) under **Settings → AI**.
+For Grok, choose **Install Grok Build**. Diffy uses npm (included with Node.js) to install a private copy. You can also [install the CLI separately](https://github.com/xai-org/grok-build) and select **Check again**.
+Choose **Sign in with Grok** to use OAuth. Diffy checks the login and model list with `grok models`.
+Grok streams responses and queues follow-ups for the next turn. Grok Build versions with `grok usage --json` show weekly usage and reset time. Interactive tool approvals are unavailable.
+In Agent mode, Grok can edit files. Shell commands require Full access.
 If Claude Code is missing on Windows, choose **Install Claude Code** to install
 it for your account with WinGet. On macOS or if WinGet fails, open the
 [installation guide](https://code.claude.com/docs/en/setup) and select
@@ -1041,7 +1045,7 @@ actions. Existing conversations keep their provider. Disconnecting leaves the
 CLI signed in. If the default is disconnected, the remaining provider becomes
 the default. Diffy stores the connection choices, default provider and
 per-provider model selections in the OS credential store. The portable file also carries the default provider and model names.
-Choose the CLI default or a visible model from the local Codex catalog or a specific version reported by Claude Code. Legacy credentials under
+Choose the CLI default or a visible model from the local Codex catalog or a specific version reported by Claude Code or Grok Build. Legacy credentials under
 Diffy.AI / providers remain unused and can be removed manually.
 
 - **Generate description** uses the title and current notes for an issue, or the

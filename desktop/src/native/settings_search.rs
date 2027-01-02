@@ -155,13 +155,13 @@ const SETTINGS: [Setting; 27] = {
             "providers",
             "AI providers",
             Ai,
-            "chatgpt openai codex claude anthropic default connect sign in login account",
+            "chatgpt openai codex grok xai claude anthropic default connect sign in login account",
         ),
         at(
             "model",
             "Model",
             Ai,
-            "ai gpt opus sonnet codex claude default chatgpt",
+            "ai gpt opus sonnet grok codex claude default chatgpt",
         ),
         at(
             "usage",

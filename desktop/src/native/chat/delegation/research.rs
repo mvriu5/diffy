@@ -238,20 +238,17 @@ impl Board {
                 return;
             }
         };
-        let peer = if request.provider == "codex" {
-            "claude"
-        } else {
-            "codex"
-        };
+        let peer = ["codex", "claude", "grok"]
+            .into_iter()
+            .find(|p| *p != request.provider && self.connected(p))
+            .unwrap_or("");
         let Some(t) = self.chat.get(id) else { return };
         let error = if t.delegated || t.comparison.is_some() || t.batch.is_some() {
             Some("Start research from an independent chat.")
         } else if task.is_empty() {
-            Some("Use /research <question> or /research mixed <question> for both providers.")
+            Some("Use /research <question> or /research mixed <question> for two providers.")
         } else if mixed && !self.connected(peer) {
-            Some(
-                "Connect both Codex and Claude for mixed research, or use /research without mixed.",
-            )
+            Some("Connect two providers for mixed research, or use /research without mixed.")
         } else {
             None
         };

@@ -311,6 +311,7 @@ impl Board {
         let provider_name = match provider {
             "codex" => Some("Codex"),
             "claude" => Some("Claude Code"),
+            "grok" => Some("Grok Build"),
             _ => None,
         };
         let mut marker = row().w(px(16.)).flex_none().justify_center();

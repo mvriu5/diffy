@@ -94,7 +94,9 @@ impl Board {
     ) -> Div {
         let mut cards = row().gap(px(8.));
         for (i, (provider, model)) in [self.chat_model(t), (p, m)].into_iter().enumerate() {
-            let tab = if provider == "claude" {
+            let tab = if provider == "grok" {
+                "grok"
+            } else if provider == "claude" {
                 "claude"
             } else {
                 "codex"

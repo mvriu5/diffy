@@ -161,7 +161,7 @@ impl Job {
         } else {
             (self.request.provider.as_str(), self.request.model.as_str())
         };
-        if !matches!(provider, "codex" | "claude") || !b.connected(provider) {
+        if !matches!(provider, "codex" | "claude" | "grok") || !b.connected(provider) {
             return Err("Connect a subscription account to run this schedule.");
         }
         let now = Timestamp::now();

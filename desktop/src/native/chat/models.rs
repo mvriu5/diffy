@@ -54,7 +54,7 @@ impl Board {
             Mode::Ask => text(&self.settings, "active"),
         };
         let now = jiff::Timestamp::now();
-        let Some(provider) = ["codex", "claude"]
+        let Some(provider) = ["codex", "claude", "grok"]
             .into_iter()
             .filter(|p| self.connected(p))
             .min_by_key(|p| {
@@ -144,6 +144,7 @@ impl Board {
             return match provider {
                 "codex" => "Codex default",
                 "claude" => "Claude default",
+                "grok" => "Grok default",
                 _ => "Model",
             }
             .into();
@@ -166,7 +167,7 @@ impl Board {
         let automatic = self.uses_auto(t);
         let compare = !automatic && t.id == 0 && t.project.is_some() && t.can_edit();
         let peer = compare && t.choosing_peer;
-        let Some(active) = [t.model_tab, current, "codex", "claude"]
+        let Some(active) = [t.model_tab, current, "codex", "claude", "grok"]
             .into_iter()
             .find(|id| !id.is_empty() && self.connected(id))
         else {
@@ -198,7 +199,7 @@ impl Board {
                 cx.notify()
             }));
         }
-        for (provider, caption) in [("codex", "Codex"), ("claude", "Claude")] {
+        for (provider, caption) in [("codex", "Codex"), ("claude", "Claude"), ("grok", "Grok")] {
             if !self.connected(provider) {
                 continue;
             }
@@ -237,7 +238,7 @@ impl Board {
         let mut menu = col().p(px(4.)).gap(px(6.));
         if !peer {
             menu = menu.child(
-                label("Auto may share this chat and its sources with either connected provider. It considers task type and usage limits.", MUTED, 12.)
+                label("Auto may share this chat and its sources with any connected provider. It considers task type and usage limits.", MUTED, 12.)
                     .whitespace_normal().px(px(4.))
             );
         }
@@ -277,7 +278,9 @@ impl Board {
                     .child(switch),
             );
         }
-        let provider = if active == "claude" {
+        let provider = if active == "grok" {
+            "grok"
+        } else if active == "claude" {
             "claude"
         } else {
             "codex"
@@ -293,7 +296,9 @@ impl Board {
                 ids.push(id);
             }
         }
-        let index = usize::from(provider == "claude") + 2 * usize::from(peer);
+        let index = usize::from(provider == "claude")
+            + 2 * usize::from(provider == "grok")
+            + 3 * usize::from(peer);
         let mut list = col()
             .id(("model-choices", index))
             .track_scroll(&self.chat.picker.borrow().scroll)
@@ -409,6 +414,12 @@ fn auto_routes_connected_catalogs_and_avoids_exhausted_providers() {
     assert_eq!(
         b.route_model(Mode::Plan, "Plan", false),
         ("codex", "gpt-main")
+    );
+    b.settings["connected"] = json!(["grok"]);
+    b.settings["models"]["grok"] = json!("grok-build-latest");
+    assert_eq!(
+        b.route_model(Mode::Agent, "Build", false),
+        ("grok", "grok-build-latest")
     );
     b.settings["connected"] = json!([]);
     assert_eq!(b.route_model(Mode::Plan, "Plan", false), ("", ""));

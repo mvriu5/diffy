@@ -208,11 +208,11 @@ pub struct Verified(Provider);
 pub fn verify(name: &str, model: &str) -> Result<Verified, &'static str> {
     let provider = match name {
         "codex" => Provider::Codex,
+        "grok" => Provider::Grok,
         "claude" => Provider::Claude,
         _ => return Err(INVALID),
     };
-    validate_model(provider, model)?;
-    provider.verify()?;
+    verify_model(provider, model)?;
     Ok(Verified(provider))
 }
 #[cfg(windows)]
@@ -916,6 +916,37 @@ impl Progress {
         }
         true
     }
+    fn grok_event(&mut self, v: &Value) -> Result<bool, &'static str> {
+        match v["type"].as_str() {
+            Some("text") => self.text.push_str(v["data"].as_str().ok_or(FAILED)?),
+            Some("tool_call") => self.status(match v["kind"].as_str() {
+                Some("read") => "Reading files",
+                Some("edit") => "Editing files",
+                Some("execute") => COMMAND,
+                _ => "Using tool",
+            }),
+            Some("error") => {
+                return Err(runtime::diagnostic(&v["message"].to_string()).unwrap_or(FAILED));
+            }
+            Some("usage" | "end") => {
+                if let Some(tokens) = v["usage"]["input_tokens"]
+                    .as_u64()
+                    .zip(v["usage"]["output_tokens"].as_u64())
+                {
+                    self.info.tokens = Some(tokens);
+                }
+                if v["type"] == "end" {
+                    if v["stopReason"].as_str().is_some_and(|s| s != "end_turn") {
+                        return Err(FAILED);
+                    }
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
     fn finish(mut self) -> Result<Self, &'static str> {
         if self.text.trim().is_empty() {
             return Err(FAILED);
@@ -1247,6 +1278,22 @@ fn shell_checks_are_scoped_to_agent_mode() {
     assert!(claude_tools(true, true, true).1.iter().any(|s| s == "Bash"));
 }
 
+#[test]
+fn grok_stream_joins_text_and_checks_completion() {
+    let mut p = Progress::default();
+    for kind in ["text", "thought", "text"] {
+        assert!(!p.grok_event(&json!({"type":kind,"data":"hi"})).unwrap());
+    }
+    assert_eq!(p.text, "hihi");
+    assert!(p.grok_event(&json!({"type":"end","stopReason":"end_turn","usage":{"input_tokens":4,"output_tokens":2}})).unwrap());
+    assert_eq!(p.info.tokens, Some((4, 2)));
+    assert!(p.grok_event(&json!({"type":"error"})).is_err());
+    assert!(
+        p.grok_event(&json!({"type":"end","stopReason":"max_tokens"}))
+            .is_err()
+    );
+}
+
 pub fn chat(
     mut req: Invocation,
     cancel: &AtomicBool,
@@ -1274,7 +1321,26 @@ pub fn chat(
             windows_shell(&mut cmd, dir);
         }
     }
+    let _grok_prompt;
     match provider {
+        Provider::Grok => {
+            _grok_prompt = grok::prepare(
+                &mut cmd,
+                req.session_input(),
+                &req.images,
+                &req.model,
+                req.cwd.is_some(),
+                req.write,
+                req.full,
+            )?;
+            cmd.args(["--output-format", "streaming-json"]);
+            if !req.effort.is_empty() {
+                cmd.args(["--effort", &req.effort]);
+            }
+            if let Some(id) = req.resume_id() {
+                cmd.args(["--resume", id]);
+            }
+        }
         Provider::Codex => {
             caps.codex(&mut cmd);
             if req.write {
@@ -1385,6 +1451,8 @@ pub fn chat(
         let stream = rpc.as_mut().unwrap();
         if provider == Provider::Codex {
             writeln!(stream,"{}",json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"diffy","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":req.git_tools.is_some() || caps.approvals}}})).map_err(|_|FAILED)?;
+        } else if provider == Provider::Grok {
+            drop(rpc.take());
         } else {
             let mut input = req.session_input().to_owned();
             if req.git_tools.is_some() {
@@ -1473,7 +1541,9 @@ pub fn chat(
             let line = match rx.recv_timeout(Duration::from_millis(32)) {
                 Ok(line) => line,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) if rpc.is_none() => return progress.finish(),
+                Err(_) if rpc.is_none() && provider == Provider::Claude => {
+                    return progress.finish();
+                }
                 Err(_) => {
                     if dirty {
                         partial(progress.clone());
@@ -1484,6 +1554,14 @@ pub fn chat(
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
+            if provider == Provider::Grok {
+                if progress.grok_event(&v)? {
+                    progress.session = v["sessionId"].as_str().and_then(|id| req.remember(id));
+                    return progress.finish();
+                }
+                dirty = true;
+                continue;
+            }
             if provider == Provider::Codex {
                 let stream = rpc.as_mut().unwrap();
                 if v["method"] == "serverRequest/resolved" {

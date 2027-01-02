@@ -1,5 +1,7 @@
 #[path = "native/chat/cli.rs"]
 pub mod chat_cli;
+#[path = "grok.rs"]
+pub(crate) mod grok;
 #[path = "native/usage.rs"]
 pub mod usage;
 use keyring::{Entry, Error};
@@ -123,6 +125,7 @@ const INSTRUCTIONS: &str = "Write only the Markdown body of a GitHub pull reques
 pub(crate) enum Provider {
     Codex,
     Claude,
+    Grok,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -339,22 +342,29 @@ impl Settings {
         json!({
             "active": self.active, "connected": self.connected, "models": self.models,
             "claudeInstalled": Provider::Claude.executable().is_ok(),
-            "options": {"codex": codex_models(), "claude": cached}
+            "grokInstalled": Provider::Grok.executable().is_ok(),
+            "options": {"codex": codex_models(), "claude": cached, "grok": if self.connected.contains(&Provider::Grok) { grok::options() } else {vec![]}}
         })
         .to_string()
     }
 }
 
-fn validate_model(provider: Provider, model: &str) -> Result<(), &'static str> {
-    if model.is_empty() {
-        return Ok(());
+fn verify_model(provider: Provider, model: &str) -> Result<(), &'static str> {
+    if model.is_empty() && provider != Provider::Grok {
+        return provider.verify();
     }
     let options = match provider {
         Provider::Codex => codex_models(),
         Provider::Claude => claude_models()?,
+        Provider::Grok => grok::models()?,
     };
-    if options.iter().any(|m| m.id == model) {
-        Ok(())
+    if model.is_empty() || options.iter().any(|m| m.id == model) {
+        // Grok reports authentication and available models in the same command.
+        if provider == Provider::Grok {
+            Ok(())
+        } else {
+            provider.verify()
+        }
     } else {
         Err("Model not available. Please choose another model in Settings.")
     }
@@ -415,6 +425,7 @@ pub fn handle(body: &str) -> Result<String, &'static str> {
             let mut cmd = provider.command()?;
             match provider {
                 Provider::Codex => cmd.arg("login"),
+                Provider::Grok => cmd.args(["login", "--oauth"]),
                 Provider::Claude => cmd.args(["auth", "login", "--claudeai"]),
             };
             #[cfg(windows)]
@@ -429,8 +440,7 @@ pub fn handle(body: &str) -> Result<String, &'static str> {
             Ok("{}".into())
         }
         Request::Save { provider, model } => {
-            validate_model(provider, &model)?;
-            provider.verify()?;
+            verify_model(provider, &model)?;
             settings.connect(provider, model);
             entry
                 .set_password(&json!(settings).to_string())
@@ -471,8 +481,7 @@ pub fn handle(body: &str) -> Result<String, &'static str> {
             if context.trim().is_empty() || context.len() > 100_000 {
                 return Err("The input is empty or too large.");
             }
-            validate_model(provider, &model)?;
-            provider.verify()?;
+            verify_model(provider, &model)?;
             let text = provider.generate(&context, &model, task.instructions())?;
             if text.trim().is_empty() {
                 return Err("The agent returned no text.");
@@ -546,10 +555,18 @@ impl Provider {
         let name = match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Grok => "grok",
         };
         let file = format!("{name}{}", env::consts::EXE_SUFFIX);
         let mut paths = Vec::new();
         if let Some(home) = dirs::home_dir() {
+            if self == Self::Grok {
+                let root = env::var_os("GROK_HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .unwrap_or_else(|| home.join(".grok"));
+                paths.push(root.join("bin"));
+            }
             paths.push(home.join(".local/bin"));
         }
         if let Some(path) = env::var_os("PATH") {
@@ -570,6 +587,13 @@ impl Provider {
             let exe = dir.join(&file);
             if exe.is_file() {
                 return Ok(exe);
+            }
+            #[cfg(windows)]
+            if self == Self::Grok {
+                let npm = dir.join("node_modules/@xai-official/grok/bin/grok-native.exe");
+                if npm.is_file() {
+                    return Ok(npm);
+                }
             }
             #[cfg(windows)]
             if self == Self::Codex && dir.join("codex.cmd").is_file() {
@@ -594,9 +618,15 @@ impl Provider {
                 }
             }
         }
+        if self == Self::Grok
+            && let Some(path) = grok::installed_path().filter(|p| p.is_file())
+        {
+            return Ok(path);
+        }
         Err(match self {
             Self::Codex => "Codex CLI is missing. Install Codex and restart Diffy.",
             Self::Claude => CLAUDE_MISSING,
+            Self::Grok => "Grok Build is missing. Install @xai-official/grok and restart Diffy.",
         })
     }
 
@@ -613,6 +643,8 @@ impl Provider {
             let name = key.to_string_lossy().to_ascii_uppercase();
             if name.starts_with("ANTHROPIC_")
                 || name.starts_with("OPENAI_")
+                || name.starts_with("XAI_")
+                || (name.starts_with("GROK_") && name != "GROK_HOME")
                 || name.starts_with("CLAUDE_CODE_USE_")
                 || matches!(
                     name.as_str(),
@@ -636,6 +668,7 @@ impl Provider {
     fn verify(self) -> Result<(), &'static str> {
         let mut cmd = self.command()?;
         match self {
+            Self::Grok => cmd.arg("models"),
             Self::Codex => cmd.args(["login", "status"]),
             Self::Claude => cmd.args(["auth", "status"]),
         };
@@ -649,6 +682,7 @@ impl Provider {
 
     fn authenticated(self, out: &str, err: &str) -> bool {
         match self {
+            Self::Grok => grok::signed_in(out),
             Self::Codex => out
                 .lines()
                 .chain(err.lines())
@@ -676,6 +710,7 @@ impl Provider {
     ) -> Result<String, &'static str> {
         let mut cmd = self.command()?;
         match self {
+            Self::Grok => grok::generate(cmd, &format!("{instructions}\n\n{context}"), model),
             Self::Claude => {
                 cmd.args([
                     "-p",
@@ -908,6 +943,7 @@ mod tests {
         let choices = match provider {
             Provider::Codex => codex_models(),
             Provider::Claude => claude_models().unwrap(),
+            Provider::Grok => grok::models().unwrap(),
         };
         let model = &choices[0].id;
         let text = provider

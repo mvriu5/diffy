@@ -885,6 +885,9 @@ impl Board {
             if req["action"] == "install-claude" {
                 return ai::install_claude().map(|_| json!({"claudeInstalled":true}));
             }
+            if req["action"] == "install-grok" {
+                return ai::grok::install().map(|_| json!({"grokInstalled":true}));
+            }
             ai::handle(&req.to_string())
                 .and_then(|s| serde_json::from_str::<V>(&s).map_err(|_| "Settings not available."))
         });
@@ -902,6 +905,9 @@ impl Board {
                         b.settings = v;
                         b.load_usage(cx);
                         b.select_model(cx)
+                    }
+                    Ok(v) if v["grokInstalled"] == true => {
+                        b.settings["grokInstalled"] = json!(true);
                     }
                     Ok(v) if v["claudeInstalled"] == true => {
                         b.settings["claudeInstalled"] = json!(true);
@@ -1596,7 +1602,6 @@ impl Render for Board {
             cx.defer_in(window, |b, _, _| b.browsers.end_frame());
         }
         let content = self.render_content(window, cx);
-        let divider = self.visible_chat_width(window) > 0. || self.chat.rail.drawer;
         #[cfg(windows)]
         let content = {
             let parts = self.parts(cx);
@@ -1607,22 +1612,13 @@ impl Render for Board {
                 .child(self.tab_header(titlebar(window, tabs, parts.mascot), cx))
                 .child(content)
         };
-        content.relative().when(divider, |root| {
-            root.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(SIDEBAR_WIDTH - 1.))
-                    .w(px(1.))
-                    .bg(rgb(LINE)),
-            )
-        })
+        content.relative()
     }
 }
 
 impl Board {
     fn workspace_row(&mut self, content: Div, window: &Window, cx: &mut Context<Self>) -> Div {
+        let divider = self.visible_chat_width(window) > 0. || self.chat.rail.drawer;
         let mut rail = self.chat_rail_panel(window, cx);
         let docked = self.visible_chat_width(window) > 0. || self.docked_chat_width(window) > 0.;
         row()
@@ -1637,6 +1633,18 @@ impl Board {
             .child(content)
             .children(rail)
             .child(self.parts(cx).sidebar)
+            // Paint the rail boundary with the workspace, below dialogs and popovers.
+            .when(divider, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(SIDEBAR_WIDTH - 1.))
+                        .w(px(1.))
+                        .bg(rgb(LINE)),
+                )
+            })
     }
 
     fn page_frame(&self) -> Div {

@@ -135,7 +135,8 @@ impl Board {
         {
             window.request_animation_frame()
         }
-        let short = content_size(window).height < px(420.);
+        let short =
+            content_size(window).height < px(if self.connected("grok") { 470. } else { 420. });
         let mut rail = col()
             .absolute()
             .left_0()
@@ -179,7 +180,7 @@ impl Board {
             }
             if name == "notifications" {
                 rail = rail.child(div().flex_1());
-                for provider in ["codex", "claude"] {
+                for provider in ["codex", "claude", "grok"] {
                     if ready && self.connected(provider) {
                         rail = rail.child(self.usage_circle(provider, cx));
                     }

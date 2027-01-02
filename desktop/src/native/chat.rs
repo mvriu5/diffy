@@ -396,6 +396,7 @@ impl Thread {
         }
         // Once a message is queued, later messages must not overtake it.
         if !self.queued.is_empty()
+            || live.provider == "grok"
             || self.message_mode(&prompt) != self.mode
             || (self.mode == Mode::Agent
                 && live.provider == "codex"
